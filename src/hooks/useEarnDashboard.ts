@@ -21,7 +21,7 @@ import {
   WithdrawalRequest,
   WithdrawalStatus,
 } from '../types/models';
-import { currentPktDateString, roundPkr, sha256String } from '../utils/crypto';
+import { currentPktDateString, roundPkr, safeNum, safeStr, sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
 import * as adminApi from '../services/adminApi';
 import * as fsService from '../services/firestoreService';
@@ -450,28 +450,31 @@ function mapPaymentMethod(str: string): PaymentMethod {
 }
 
 function mapApiPayout(dto: adminApi.PayoutDto, nowMillis = Date.now()): WithdrawalRequest {
-  const s = (dto.status || '').toLowerCase().trim();
+  const s = safeStr(dto.status).toLowerCase().trim();
   const status =
     s === 'paid' || s === 'approved' || s === 'completed'
       ? WithdrawalStatus.APPROVED
       : s === 'rejected' || s === 'cancelled' || s === 'failed'
         ? WithdrawalStatus.CANCELLED
         : WithdrawalStatus.PROCESSING;
-  const createdMs = Date.parse(dto.createdAt || dto.requestedAt || '') || nowMillis;
-  const deadlineMs = Date.parse(dto.payoutDeadline || '') || createdMs + 86_400_000;
+  const createdMs = Date.parse(safeStr(dto.createdAt) || safeStr(dto.requestedAt)) || nowMillis;
+  const deadlineMs = Date.parse(safeStr(dto.payoutDeadline)) || createdMs + 86_400_000;
   const remaining = Math.max(0, Math.floor((deadlineMs - nowMillis) / 1000));
+  const rawRef = safeStr(dto.transactionRef);
+  const rawDeadline = safeStr(dto.payoutDeadline);
+  const rawNotice = safeStr(dto.userNotice);
   return {
-    id: dto.id,
-    amountPkr: Number(dto.amountPKR || 0),
-    method: mapPaymentMethod(dto.paymentMethod || ''),
-    accountNumber: dto.accountNumber || '',
-    accountTitle: dto.accountTitle || '',
+    id: safeStr(dto.id, `pay_${nowMillis}`),
+    amountPkr: safeNum(dto.amountPKR, 0),
+    method: mapPaymentMethod(safeStr(dto.paymentMethod)),
+    accountNumber: safeStr(dto.accountNumber),
+    accountTitle: safeStr(dto.accountTitle),
     requestedTimestampMillis: createdMs,
     status,
     remainingSeconds: status === WithdrawalStatus.CANCELLED ? 0 : remaining,
-    transactionRef: dto.transactionRef ?? null,
-    payoutDeadlineIso: dto.payoutDeadline ?? null,
-    userNotice: dto.userNotice ?? (status === WithdrawalStatus.APPROVED ? 'Received in 24 Hours' : null),
+    transactionRef: rawRef || null,
+    payoutDeadlineIso: rawDeadline || null,
+    userNotice: rawNotice || (status === WithdrawalStatus.APPROVED ? 'Received in 24 Hours' : null),
   };
 }
 
@@ -748,27 +751,36 @@ export function useEarnDashboard(params: {
       if (liveCampaigns.length && !hasFirestoreFeedRef.current) {
         const w = walletRef.current;
         const mappedTasks: EarningTask[] = liveCampaigns.map((c) => {
-          const category = resolveTaskCategory(c.serviceId, c.platform);
-          const limitGroup = mapServiceToLimitGroup(c.serviceId, category);
-          const reward = c.userRewardPKR && c.userRewardPKR > 0 ? c.userRewardPKR : w.dailyRewardMap[limitGroup];
+          const cid = safeStr(c.id, `cmp_${Math.random().toString(36).slice(2, 8)}`);
+          const svcId = safeStr(c.serviceId, 'yt-views-60s');
+          const plat = safeStr(c.platform);
+          const targetUrl = safeStr(c.targetUrl);
+          const category = resolveTaskCategory(svcId, plat);
+          const limitGroup = mapServiceToLimitGroup(svcId, category);
+          const apiReward = safeNum(c.userRewardPKR, 0);
+          const reward = apiReward > 0 ? apiReward : w.dailyRewardMap[limitGroup];
           const maxPerDay = w.dailyLimitMaxMap[limitGroup];
           const maxEarn = roundPkr(maxPerDay * w.dailyRewardMap[limitGroup]);
+          const payMethod = safeStr(c.paymentMethod);
           const isGift =
             Boolean(c.isGiftCampaign) ||
-            (c.paymentMethod || '').toLowerCase() === 'admin free gift' ||
+            payMethod.toLowerCase() === 'admin free gift' ||
             c.chargedAmountPKR === 0;
+          const titleStr = safeStr(c.title);
+          const serviceNameStr = safeStr(c.serviceName, 'Live Campaign');
+          const channelStr = safeStr(c.channelOrAppName);
           return {
-            id: `campaign_${c.id}`,
-            title: c.title || `${c.serviceName || 'Live Campaign'}: ${c.targetUrl.slice(0, 28)}...`,
+            id: `campaign_${cid}`,
+            title: titleStr || `${serviceNameStr}: ${targetUrl.slice(0, 28)}...`,
             description: 'Live Client Campaign: Complete action honestly & attach original proof.',
             category,
             dailyLimitGroup: limitGroup,
             rewardPkr: reward,
-            sponsorName: c.channelOrAppName || `Boss Client #${c.id}`,
-            targetUrl: c.targetUrl,
-            serviceId: c.serviceId || 'yt-views-60s',
+            sponsorName: channelStr || `Boss Client #${cid}`,
+            targetUrl,
+            serviceId: svcId,
             packageName: category === TaskCategory.APP_DOWNLOAD ? 'com.google.android.youtube' : null,
-            isCompleted: submittedTaskIdsRef.current.has(`campaign_${c.id}`),
+            isCompleted: submittedTaskIdsRef.current.has(`campaign_${cid}`),
             isPendingVerification: false,
             isBoostedCampaign: Boolean(c.isBoostedCampaign),
             isGiftCampaign: isGift,
@@ -801,31 +813,79 @@ export function useEarnDashboard(params: {
         const rDto = walletResp?.referral;
         if (wDto || rDto) {
           const todayDate = currentPktDateString();
-          const isNewDay = Boolean(wDto?.todayLastActiveDate) && wDto?.todayLastActiveDate !== todayDate;
+          const lastActiveStr = safeStr(wDto?.todayLastActiveDate);
+          const isNewDay = Boolean(lastActiveStr) && lastActiveStr !== todayDate;
+          const rawTodayVal = wDto?.todayCompletedTasks;
+          let resolvedTodayTotal: number | null = null;
+          const apiDailyCounts: Partial<Record<DailyLimitGroup, number>> = {};
+
+          if (typeof rawTodayVal === 'number' && Number.isFinite(rawTodayVal)) {
+            resolvedTodayTotal = rawTodayVal;
+          } else if (rawTodayVal && typeof rawTodayVal === 'object' && !Array.isArray(rawTodayVal)) {
+            let sum = 0;
+            Object.entries(rawTodayVal as Record<string, unknown>).forEach(([k, val]) => {
+              const count = safeNum(val, 0);
+              if (count > 0) {
+                sum += count;
+                const g =
+                  Object.values(DailyLimitGroup).find((dg) => dg.toLowerCase() === k.toLowerCase()) ||
+                  mapSingleTaskPlanToGroup(k);
+                if (g) {
+                  apiDailyCounts[g] = (apiDailyCounts[g] || 0) + count;
+                }
+              }
+            });
+            resolvedTodayTotal = sum;
+          }
+
           setWalletState((current) => ({
             ...current,
-            balancePkr: wDto?.balancePKR !== undefined ? wDto.balancePKR : current.balancePkr,
+            balancePkr:
+              wDto?.balancePKR !== undefined ? safeNum(wDto.balancePKR, current.balancePkr) : current.balancePkr,
             pendingEarningsPkr:
-              wDto?.pendingEarningsPKR !== undefined ? wDto.pendingEarningsPKR : current.pendingEarningsPkr,
+              wDto?.pendingEarningsPKR !== undefined
+                ? safeNum(wDto.pendingEarningsPKR, current.pendingEarningsPkr)
+                : current.pendingEarningsPkr,
             totalLifetimeEarnedPkr:
-              wDto?.totalEarnedPKR !== undefined ? wDto.totalEarnedPKR : current.totalLifetimeEarnedPkr,
-            completedTasksCount: wDto?.approvedTasksCount ?? current.completedTasksCount,
-            todayCompletedTasks: isNewDay ? 0 : (wDto?.todayCompletedTasks ?? current.todayCompletedTasks),
-            todayLastActiveDate: isNewDay ? todayDate : wDto?.todayLastActiveDate || current.todayLastActiveDate,
-            dailyTaskCounts: isNewDay ? {} : current.dailyTaskCounts,
+              wDto?.totalEarnedPKR !== undefined
+                ? safeNum(wDto.totalEarnedPKR, current.totalLifetimeEarnedPkr)
+                : current.totalLifetimeEarnedPkr,
+            completedTasksCount:
+              wDto?.approvedTasksCount !== undefined
+                ? safeNum(wDto.approvedTasksCount, current.completedTasksCount)
+                : current.completedTasksCount,
+            todayCompletedTasks: isNewDay
+              ? 0
+              : resolvedTodayTotal !== null
+                ? resolvedTodayTotal
+                : current.todayCompletedTasks,
+            todayLastActiveDate: isNewDay ? todayDate : lastActiveStr || current.todayLastActiveDate,
+            dailyTaskCounts: isNewDay
+              ? {}
+              : Object.keys(apiDailyCounts).length > 0
+                ? apiDailyCounts
+                : current.dailyTaskCounts,
             referralStatus: {
-              referralCode: rDto?.referralCode || wDto?.referralCode || current.referralStatus.referralCode,
-              isMandatory: rDto?.isMandatory ?? false,
-              totalInvited: rDto?.totalInvited ?? wDto?.totalReferrals ?? current.referralStatus.totalInvited,
-              qualifiedReferees:
-                rDto?.qualifiedReferees ?? wDto?.activeReferees ?? current.referralStatus.qualifiedReferees,
-              joiningBonusUnlockedPkr:
-                rDto?.earnedBonusPKR ?? wDto?.referralBonusPKR ?? current.referralStatus.joiningBonusUnlockedPkr,
-              lifetimeCommissionPkr:
-                rDto?.earnedCommissionPKR ??
-                wDto?.referralCommissionPKR ??
-                current.referralStatus.lifetimeCommissionPkr,
-              lifetimeCommissionPercent: rDto?.lifetimeCommissionPercent ?? 10,
+              referralCode:
+                safeStr(rDto?.referralCode) || safeStr(wDto?.referralCode) || current.referralStatus.referralCode,
+              isMandatory: Boolean(rDto?.isMandatory),
+              totalInvited: safeNum(
+                rDto?.totalInvited ?? wDto?.totalReferrals ?? wDto?.totalReferralsCount,
+                current.referralStatus.totalInvited
+              ),
+              qualifiedReferees: safeNum(
+                rDto?.qualifiedReferees ?? wDto?.activeReferees ?? wDto?.activeReferralsCount,
+                current.referralStatus.qualifiedReferees
+              ),
+              joiningBonusUnlockedPkr: safeNum(
+                rDto?.earnedBonusPKR ?? wDto?.referralBonusPKR ?? wDto?.referralBonusEarnedPKR,
+                current.referralStatus.joiningBonusUnlockedPkr
+              ),
+              lifetimeCommissionPkr: safeNum(
+                rDto?.earnedCommissionPKR ?? wDto?.referralCommissionPKR ?? wDto?.referralCommissionEarnedPKR,
+                current.referralStatus.lifetimeCommissionPkr
+              ),
+              lifetimeCommissionPercent: safeNum(rDto?.lifetimeCommissionPercent, 10),
             },
           }));
         }

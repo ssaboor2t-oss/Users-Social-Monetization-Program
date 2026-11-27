@@ -4,12 +4,21 @@ import {
   OfficialGateway,
   SupportInfo,
 } from '../types/models';
+import { safeStr } from '../utils/crypto';
 
 export const VERCEL_BASE_URL = 'https://boss-social-project.vercel.app';
-export const CLOUD_RUN_URL = 'https://ais-pre-vj3ckhite4y7rm5kgl64rc-922661093892.asia-southeast1.run.app';
-export const DEV_URL = 'https://ais-dev-vj3ckhite4y7rm5kgl64rc-922661093892.asia-southeast1.run.app';
 
-const ENDPOINTS = [VERCEL_BASE_URL, CLOUD_RUN_URL, DEV_URL];
+function getApiEndpoints(): string[] {
+  if (
+    typeof window !== 'undefined' &&
+    window.location.protocol.startsWith('http') &&
+    window.location.hostname !== 'appassets.androidplatform.net' &&
+    window.location.hostname !== 'boss-social-project.vercel.app'
+  ) {
+    return [VERCEL_BASE_URL, ''];
+  }
+  return [VERCEL_BASE_URL];
+}
 
 let activeBearerToken: string | null = null;
 
@@ -40,13 +49,17 @@ export interface UserWalletDto {
   approvedTasksCount?: number;
   pendingTasksCount?: number;
   rejectedTasksCount?: number;
-  todayCompletedTasks?: number;
+  todayCompletedTasks?: number | Record<string, unknown>;
   todayLastActiveDate?: string;
   referralCode?: string;
   totalReferrals?: number;
+  totalReferralsCount?: number;
   activeReferees?: number;
+  activeReferralsCount?: number;
   referralBonusPKR?: number;
+  referralBonusEarnedPKR?: number;
   referralCommissionPKR?: number;
+  referralCommissionEarnedPKR?: number;
   minWithdrawalPKR?: number;
 }
 
@@ -170,14 +183,9 @@ async function fetchJsonWithFallback<T>(
   options: RequestInit = {},
   treatClientErrorAsFinal = false
 ): Promise<{ ok: boolean; status: number; data: T | null; errorMessage?: string }> {
-  let lastError: { ok: boolean; status: number; data: T | null; errorMessage?: string } = {
-    ok: false,
-    status: 0,
-    data: null,
-    errorMessage: 'Unable to reach Boss Social server',
-  };
+  let lastError: { ok: boolean; status: number; data: T | null; errorMessage?: string } | null = null;
 
-  for (const base of ENDPOINTS) {
+  for (const base of getApiEndpoints()) {
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 12000);
     try {
@@ -208,28 +216,50 @@ async function fetchJsonWithFallback<T>(
         continue;
       }
 
-      const parsed = JSON.parse(rawText) as T & { error?: string; message?: string; messageRomanUrdu?: string };
+      const parsed = JSON.parse(rawText) as T & {
+        error?: unknown;
+        message?: unknown;
+        messageRomanUrdu?: unknown;
+      };
       if (res.ok) {
         return { ok: true, status: res.status, data: parsed };
       }
 
-      const msg = parsed?.error || parsed?.message || parsed?.messageRomanUrdu || `HTTP ${res.status}`;
+      const msg =
+        safeStr(parsed?.error) ||
+        safeStr(parsed?.message) ||
+        safeStr(parsed?.messageRomanUrdu) ||
+        `HTTP ${res.status}`;
       lastError = { ok: false, status: res.status, data: parsed, errorMessage: msg };
-      if (treatClientErrorAsFinal && res.status >= 400 && res.status < 500 && res.status !== 404) {
+      if (treatClientErrorAsFinal && res.status >= 400 && res.status < 500) {
         return lastError;
       }
     } catch (err) {
       window.clearTimeout(timeoutId);
-      lastError = {
-        ok: false,
-        status: 0,
-        data: null,
-        errorMessage: err instanceof Error ? err.message : 'Network error',
-      };
+      if (!lastError || lastError.status === 0) {
+        const rawErr = err instanceof Error ? err.message : 'Network error';
+        const friendlyErr =
+          rawErr.toLowerCase().includes('failed to fetch')
+            ? 'Server se connection nahi ho saka. Internet check karein ya dobara try karein.'
+            : rawErr;
+        lastError = {
+          ok: false,
+          status: 0,
+          data: null,
+          errorMessage: friendlyErr,
+        };
+      }
     }
   }
 
-  return lastError;
+  return (
+    lastError ?? {
+      ok: false,
+      status: 0,
+      data: null,
+      errorMessage: 'Unable to reach Boss Social server',
+    }
+  );
 }
 
 export async function verifyGoogleSignIn(payload: {
@@ -554,22 +584,35 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
 export async function fetchSupportInfo(): Promise<SupportInfo> {
   const res = await fetchJsonWithFallback<{
     success: boolean;
-    support?: SupportInfo;
+    support?: Partial<SupportInfo>;
     whatsapp?: string;
+    supportWhatsApp?: string;
     whatsappUrl?: string;
+    whatsappDirectUrl?: string;
     email?: string;
+    supportEmail?: string;
     operationsHead?: string;
+    accountHolder?: string;
+    hours?: string;
   }>('/api/support/info');
   if (res.ok && res.data?.success) {
-    return (
-      res.data.support || {
-        whatsapp: res.data.whatsapp || DEFAULT_SUPPORT_INFO.whatsapp,
-        whatsappUrl: res.data.whatsappUrl || DEFAULT_SUPPORT_INFO.whatsappUrl,
-        email: res.data.email || DEFAULT_SUPPORT_INFO.email,
-        operationsHead: res.data.operationsHead || DEFAULT_SUPPORT_INFO.operationsHead,
-        hours: DEFAULT_SUPPORT_INFO.hours,
-      }
-    );
+    const d = res.data;
+    const s = d.support;
+    return {
+      whatsapp: safeStr(s?.whatsapp) || safeStr(d.supportWhatsApp) || safeStr(d.whatsapp) || DEFAULT_SUPPORT_INFO.whatsapp,
+      whatsappUrl:
+        safeStr(s?.whatsappUrl) ||
+        safeStr(d.whatsappDirectUrl) ||
+        safeStr(d.whatsappUrl) ||
+        DEFAULT_SUPPORT_INFO.whatsappUrl,
+      email: safeStr(s?.email) || safeStr(d.supportEmail) || safeStr(d.email) || DEFAULT_SUPPORT_INFO.email,
+      operationsHead:
+        safeStr(s?.operationsHead) ||
+        safeStr(d.accountHolder) ||
+        safeStr(d.operationsHead) ||
+        DEFAULT_SUPPORT_INFO.operationsHead,
+      hours: safeStr(s?.hours) || safeStr(d.hours) || DEFAULT_SUPPORT_INFO.hours,
+    };
   }
   return DEFAULT_SUPPORT_INFO;
 }

@@ -19,6 +19,9 @@
     font-family: var(--font-sans);
     background-color: #020617;
     color: #f8fafc;
+    overflow-x: clip;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
   }
 
   .tabular-nums {
@@ -26,21 +29,32 @@
   }
 }
 
-/* Custom slim scrollbar for dark panels */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+/* Hide all visible scrollbars while preserving wheel, touch, and drag scrolling */
+html,
+body,
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 
-::-webkit-scrollbar-track {
-  background: #020617;
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
-::-webkit-scrollbar-thumb {
-  background: #334155;
-  border-radius: 9999px;
+[data-drag-scroll='x'] {
+  cursor: grab;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: #475569;
+html.is-drag-scrolling,
+html.is-drag-scrolling * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
+

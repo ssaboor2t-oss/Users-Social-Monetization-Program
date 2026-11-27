@@ -50,8 +50,8 @@ export class ErrorBoundary extends Component<Props, State> {
               <h2 className="text-lg font-extrabold text-white">Application Notice</h2>
             </div>
             <p className="text-sm text-slate-300 leading-relaxed">
-              {parsedDetails?.error
-                ? `Cloud operation (${parsedDetails.operationType || 'request'} on ${parsedDetails.path || 'database'}) returned: ${parsedDetails.error}`
+              {typeof parsedDetails?.error === 'string' && parsedDetails.error
+                ? `Cloud operation (${typeof parsedDetails.operationType === 'string' ? parsedDetails.operationType : 'request'} on ${typeof parsedDetails.path === 'string' ? parsedDetails.path : 'database'}) returned: ${parsedDetails.error}`
                 : this.state.errorMessage}
             </p>
             <button

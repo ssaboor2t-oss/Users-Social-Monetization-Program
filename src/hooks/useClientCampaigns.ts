@@ -9,7 +9,7 @@ import {
   MASTER_BOOST_FEE_PKR,
   ServicePlatformGroup,
 } from '../types/models';
-import { roundPkr } from '../utils/crypto';
+import { roundPkr, safeNum, safeStr } from '../utils/crypto';
 import * as adminApi from '../services/adminApi';
 import * as fsService from '../services/firestoreService';
 
@@ -341,40 +341,45 @@ export function useClientCampaigns(params: {
         });
         if (mine.length) {
           const mapped: ClientCampaign[] = mine.map((dto) => {
-            const type = findCampaignTypeByServiceId(dto.serviceId) || CAMPAIGN_TYPES[1];
+            const type = findCampaignTypeByServiceId(safeStr(dto.serviceId)) || CAMPAIGN_TYPES[1];
             const plan = resolvePlan(type, plans);
-            const s = (dto.status || '').toLowerCase();
+            const s = safeStr(dto.status).toLowerCase();
             const status =
               s === 'active' || s === 'running'
                 ? CampaignStatus.RUNNING
                 : s === 'completed'
                   ? CampaignStatus.COMPLETED
                   : CampaignStatus.PENDING_VERIFICATION;
-            const total = dto.chargedAmountPKR ?? dto.totalCostPKR ?? 0;
+            const chargedVal =
+              dto.chargedAmountPKR !== undefined ? safeNum(dto.chargedAmountPKR, 0) : null;
+            const total = chargedVal ?? safeNum(dto.totalCostPKR, 0);
+            const payMethod = safeStr(dto.paymentMethod);
             const isGift =
               Boolean(dto.isGiftCampaign) ||
-              (dto.paymentMethod || '').toLowerCase() === 'admin free gift' ||
-              dto.chargedAmountPKR === 0;
+              payMethod.toLowerCase() === 'admin free gift' ||
+              chargedVal === 0;
+            const proofImg = safeStr(dto.paymentProofImage) || null;
+            const receiptUrl = safeStr(dto.paymentReceiptUrl) || null;
             return {
-              id: dto.id,
+              id: safeStr(dto.id, `cmp_${Math.random().toString(36).slice(2, 8)}`),
               type,
-              targetUrl: dto.targetUrl,
-              targetCount: Math.max(1, dto.targetQuantity ?? 1000),
-              deliveredCount: Math.max(0, dto.currentProgress ?? 0),
-              subtotalPkr: dto.basePricePKR ?? 0,
+              targetUrl: safeStr(dto.targetUrl),
+              targetCount: Math.max(1, safeNum(dto.targetQuantity, 1000)),
+              deliveredCount: Math.max(0, safeNum(dto.currentProgress, 0)),
+              subtotalPkr: safeNum(dto.basePricePKR, 0),
               taxPercent: plan.taxPercent,
-              taxPkr: dto.taxAmountPKR ?? 0,
+              taxPkr: safeNum(dto.taxAmountPKR, 0),
               isBoosted: Boolean(dto.isBoostedCampaign),
-              boostFeePkr: dto.boostingFeePKR ?? 0,
+              boostFeePkr: safeNum(dto.boostingFeePKR, 0),
               totalPricePkr: total,
-              chargedAmountPKR: dto.chargedAmountPKR ?? total,
+              chargedAmountPKR: chargedVal ?? total,
               isGiftCampaign: isGift,
-              paymentMethod: dto.paymentMethod || (isGift ? 'Admin Free Gift' : 'Easypaisa Wallet'),
-              senderAccountTitle: dto.senderAccountTitle || '',
-              senderAccountNumber: dto.senderAccountNumber || '',
-              transactionId: dto.transactionId || '',
-              receiptUploaded: Boolean(dto.paymentProofImage || dto.paymentReceiptUrl),
-              receiptUri: dto.paymentReceiptUrl || dto.paymentProofImage || null,
+              paymentMethod: payMethod || (isGift ? 'Admin Free Gift' : 'Easypaisa Wallet'),
+              senderAccountTitle: safeStr(dto.senderAccountTitle),
+              senderAccountNumber: safeStr(dto.senderAccountNumber),
+              transactionId: safeStr(dto.transactionId),
+              receiptUploaded: Boolean(proofImg || receiptUrl),
+              receiptUri: receiptUrl || proofImg || null,
               status,
               createdAtMillis: Date.now(),
             };

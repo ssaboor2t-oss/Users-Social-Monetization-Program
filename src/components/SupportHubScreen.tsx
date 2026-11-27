@@ -11,6 +11,7 @@ import {
   Mail,
   MessageCircle,
   ShieldCheck,
+  Trash2,
   UserCheck,
 } from 'lucide-react';
 import {
@@ -18,6 +19,7 @@ import {
   LOCKED_OFFICIAL_GATEWAYS,
   SupportInfo,
 } from '../types/models';
+import * as storage from '../utils/storage';
 
 interface SupportHubScreenProps {
   supportInfo: SupportInfo;
@@ -79,23 +81,23 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
           </div>
         </div>
 
-        <div className="mt-4 grid sm:grid-cols-2 gap-3">
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
           <a
             href={supportInfo.whatsappUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center justify-center gap-2 rounded-xl bg-[#25D366] hover:bg-[#1fc25c] text-[#020617] font-extrabold text-sm py-3 px-4 transition-colors"
+            className="flex items-center justify-center gap-2 rounded-xl bg-[#25D366] hover:bg-[#1fc25c] text-[#020617] font-extrabold text-xs sm:text-sm py-3 px-4 transition-colors text-center"
           >
-            <MessageCircle className="w-4 h-4" />
-            <span>WhatsApp Support: {supportInfo.whatsapp}</span>
+            <MessageCircle className="w-4 h-4 shrink-0" />
+            <span className="truncate">WhatsApp Support: {supportInfo.whatsapp}</span>
           </a>
 
           <a
             href={`mailto:${supportInfo.email}?subject=${encodeURIComponent('Boss Social Support Request')}`}
-            className="flex items-center justify-center gap-2 rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-emerald-400/60 text-emerald-400 font-bold text-sm py-3 px-4 transition-colors"
+            className="flex items-center justify-center gap-2 rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-emerald-400/60 text-emerald-400 font-bold text-xs sm:text-sm py-3 px-4 transition-colors text-center"
           >
-            <Mail className="w-4 h-4" />
-            <span>Email: {supportInfo.email}</span>
+            <Mail className="w-4 h-4 shrink-0" />
+            <span className="truncate">Email: {supportInfo.email}</span>
           </a>
         </div>
       </section>
@@ -182,6 +184,28 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
           >
             <LogOut className="w-4 h-4" />
             <span>Sign Out</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (
+                window.confirm(
+                  'Kya aap waqai apna Boss Social account aur saara data delete karna chahte hain? Yeh amal wapas nahi ho sakta.'
+                )
+              ) {
+                storage.clearBackendAuthSession();
+                storage.clearUser();
+                localStorage.removeItem(`boss_social_v2_kyc_profile_${userId}`);
+                storage.clearSecurityPassword(userId);
+                onSignOut();
+                onNotify('Account successfully delete kar diya gaya.');
+              }
+            }}
+            className="flex items-center justify-center gap-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-400/50 text-red-300 font-bold text-xs py-2.5 px-4 transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>Delete Account</span>
           </button>
         </div>
       </section>

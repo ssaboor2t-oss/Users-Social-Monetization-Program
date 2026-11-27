@@ -166,14 +166,14 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
   return (
     <div className="space-y-4">
       {/* 1. Wallet Header Card */}
-      <section className="rounded-2xl bg-gradient-to-br from-[#0F172A] via-[#0F172A] to-[#1E293B] border border-[#334155] p-5 shadow-xl">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
+      <section className="rounded-2xl bg-gradient-to-br from-[#0F172A] via-[#0F172A] to-[#1E293B] border border-[#334155] p-4 sm:p-5 shadow-xl">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+          <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-400">
-              <Wallet className="w-4 h-4" />
+              <Wallet className="w-4 h-4 shrink-0" />
               <span>Available PKR Wallet</span>
             </div>
-            <div className="mt-1 flex items-baseline gap-2">
+            <div className="mt-1 flex flex-wrap items-baseline gap-2">
               <span className="text-3xl sm:text-4xl font-extrabold font-mono text-white tabular-nums">
                 {formatPkrFixed(walletState.balancePkr)}
               </span>
@@ -183,7 +183,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                 </span>
               )}
             </div>
-            <p className="mt-1 text-xs text-slate-400">
+            <p className="mt-1 text-xs text-slate-400 leading-relaxed">
               Lifetime Earned:{' '}
               <span className="text-slate-200 font-semibold font-mono tabular-nums">
                 {formatPkrFixed(walletState.totalLifetimeEarnedPkr)}
@@ -208,7 +208,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
             type="button"
             onClick={onOpenWithdrawalSheet}
             disabled={walletState.isSuspended}
-            className={`px-4 py-3 rounded-xl font-extrabold text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer ${
+            className={`w-full sm:w-auto justify-center px-4 py-3 rounded-xl font-extrabold text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer shrink-0 ${
               walletState.balancePkr >= MASTER_MIN_WITHDRAWAL_PKR && !walletState.isSuspended
                 ? 'bg-emerald-400 hover:bg-emerald-300 text-[#020617] shadow-lg shadow-emerald-500/20'
                 : 'bg-[#1E293B] border border-[#334155] text-slate-300 hover:border-slate-500'
@@ -404,7 +404,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
 
       {/* 4. Task Category Filter Strip */}
       <section className="space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-extrabold text-white flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-emerald-400" />
             Live Earning Tasks ({filteredTasks.length})
@@ -412,7 +412,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
           <span className="text-[11px] text-slate-400">1 User = 1 Task • Boosted at Top</span>
         </div>
 
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        <div data-drag-scroll="x" className="flex items-center gap-2 overflow-x-auto pb-1 select-none">
           {Object.values(TaskCategory).map((cat) => {
             const meta = TASK_CATEGORY_META[cat];
             const active = selectedCategory === cat;
@@ -448,7 +448,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
       </section>
 
       {/* 5. Task Cards Grid */}
-      <section className="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
         {filteredTasks.map((task) => {
           const used = walletState.dailyTaskCounts[task.dailyLimitGroup] ?? 0;
           const max = walletState.dailyLimitMaxMap[task.dailyLimitGroup];
@@ -724,8 +724,8 @@ const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     !submitting;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg rounded-2xl bg-[#0F172A] border border-emerald-400/50 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+      <div className="w-full max-w-lg rounded-2xl bg-[#0F172A] border border-emerald-400/50 shadow-2xl overflow-hidden max-h-[90dvh] flex flex-col">
         <div className="px-5 py-3.5 border-b border-[#334155] flex items-center justify-between">
           <div className="min-w-0">
             <p className="text-[11px] font-extrabold uppercase text-emerald-400">
@@ -980,8 +980,8 @@ const WithdrawalModal: React.FC<WithdrawalModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-2xl bg-[#0F172A] border border-emerald-400/50 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+      <div className="w-full max-w-md rounded-2xl bg-[#0F172A] border border-emerald-400/50 shadow-2xl overflow-hidden max-h-[90dvh] flex flex-col">
         <div className="px-5 py-3.5 border-b border-[#334155] flex items-center justify-between">
           <div>
             <h3 className="text-base font-extrabold text-white">Withdraw PKR</h3>

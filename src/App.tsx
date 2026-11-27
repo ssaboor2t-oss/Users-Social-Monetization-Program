@@ -313,7 +313,13 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
-      showToast(msg);
+      if (msg.includes('auth/unauthorized-domain') && typeof window !== 'undefined') {
+        showToast(
+          `Add "${window.location.hostname}" to Firebase Console -> Authentication -> Authorized domains (gen-lang-client-0326984109).`
+        );
+      } else {
+        showToast(msg);
+      }
     }
   };
 
@@ -413,20 +419,20 @@ export const App: React.FC = () => {
   const isSuspended = earn.walletState.isSuspended || promote.isSuspended;
 
   return (
-    <div className="min-h-screen bg-[#020617] text-slate-50 flex flex-col">
+    <div className="min-h-[100dvh] w-full bg-[#020617] text-slate-50 flex flex-col">
       {/* Top Sticky App Header */}
       <header className="sticky top-0 z-30 bg-[#0F172A]/95 backdrop-blur-md border-b border-[#334155]">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3">
           {/* Brand + Active Subtitle */}
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <img
               src="/boss_social_logo.png"
               alt="Boss Social Logo"
-              className="w-10 h-10 rounded-xl border border-emerald-400/45 object-cover shrink-0 bg-[#1E293B]"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-emerald-400/45 object-cover shrink-0 bg-[#1E293B]"
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-base sm:text-lg font-extrabold text-white tracking-tight truncate">
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <h1 className="text-sm sm:text-lg font-extrabold text-white tracking-tight truncate">
                   Boss Social
                 </h1>
                 <span className="px-1.5 py-0.5 rounded bg-emerald-400/15 border border-emerald-400/45 text-emerald-400 text-[9px] font-black tracking-wide shrink-0">
@@ -440,17 +446,17 @@ export const App: React.FC = () => {
           </div>
 
           {/* Right Header Controls */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
                 setCurrentTab('EARN');
                 earn.openWithdrawalSheet();
               }}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-emerald-400/45 px-3 py-1.5 text-xs font-extrabold text-emerald-400 tabular-nums transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-emerald-400/45 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold text-emerald-400 tabular-nums transition-colors cursor-pointer"
               title="Open PKR Withdrawal"
             >
-              <Wallet className="w-3.5 h-3.5" />
+              <Wallet className="w-3.5 h-3.5 shrink-0" />
               <span>{formatPkr(earn.walletState.balancePkr)}</span>
             </button>
 
@@ -491,50 +497,50 @@ export const App: React.FC = () => {
         </div>
 
         {/* Desktop & Mobile Top Segmented Tab Navigation */}
-        <nav className="max-w-6xl mx-auto px-4 pb-2.5 flex items-center gap-2">
+        <nav className="max-w-7xl mx-auto px-3 sm:px-6 pb-2.5 flex items-center gap-2">
           <button
             type="button"
             onClick={() => setCurrentTab('EARN')}
-            className={`flex-1 sm:flex-initial sm:min-w-[145px] flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold transition-colors cursor-pointer ${
+            className={`flex-1 sm:flex-initial sm:min-w-[145px] flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-4 py-2 text-xs font-extrabold transition-colors cursor-pointer ${
               currentTab === 'EARN'
                 ? 'bg-emerald-400 text-[#020617]'
                 : 'bg-[#1E293B] text-slate-300 hover:text-white border border-[#334155]'
             }`}
           >
-            <Briefcase className="w-4 h-4" />
-            <span>Earn Tasks</span>
+            <Briefcase className="w-4 h-4 shrink-0" />
+            <span className="truncate">Earn Tasks</span>
           </button>
 
           <button
             type="button"
             onClick={() => setCurrentTab('PROMOTE')}
-            className={`flex-1 sm:flex-initial sm:min-w-[145px] flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold transition-colors cursor-pointer ${
+            className={`flex-1 sm:flex-initial sm:min-w-[145px] flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-4 py-2 text-xs font-extrabold transition-colors cursor-pointer ${
               currentTab === 'PROMOTE'
                 ? 'bg-emerald-400 text-[#020617]'
                 : 'bg-[#1E293B] text-slate-300 hover:text-white border border-[#334155]'
             }`}
           >
-            <Megaphone className="w-4 h-4" />
-            <span>Promote</span>
+            <Megaphone className="w-4 h-4 shrink-0" />
+            <span className="truncate">Promote</span>
           </button>
 
           <button
             type="button"
             onClick={() => setCurrentTab('SUPPORT')}
-            className={`flex-1 sm:flex-initial sm:min-w-[145px] flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold transition-colors cursor-pointer ${
+            className={`flex-1 sm:flex-initial sm:min-w-[145px] flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-4 py-2 text-xs font-extrabold transition-colors cursor-pointer ${
               currentTab === 'SUPPORT'
                 ? 'bg-emerald-400 text-[#020617]'
                 : 'bg-[#1E293B] text-slate-300 hover:text-white border border-[#334155]'
             }`}
           >
-            <Headphones className="w-4 h-4" />
-            <span>Support</span>
+            <Headphones className="w-4 h-4 shrink-0" />
+            <span className="truncate">Support</span>
           </button>
         </nav>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-5 space-y-4">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 pb-10">
         {/* Suspended Warning Banner */}
         {isSuspended && (
           <div className="rounded-2xl bg-red-500/15 border border-red-400/60 p-4 flex items-start gap-3">
@@ -704,7 +710,7 @@ export const App: React.FC = () => {
 
       {/* Unified Toast Banner */}
       {uiToast && (
-        <div className="fixed bottom-5 right-5 z-50 max-w-sm rounded-xl bg-[#0F172A] border border-emerald-400/60 px-4 py-3 shadow-2xl flex items-center gap-2.5 text-xs font-semibold text-white">
+        <div className="fixed bottom-4 left-3 right-3 sm:left-auto sm:bottom-5 sm:right-5 z-50 sm:max-w-sm rounded-xl bg-[#0F172A] border border-emerald-400/60 px-4 py-3 shadow-2xl flex items-center gap-2.5 text-xs font-semibold text-white">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span className="flex-1">{uiToast}</span>
           <button

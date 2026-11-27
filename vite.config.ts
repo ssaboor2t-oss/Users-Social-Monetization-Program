@@ -10,6 +10,13 @@ export default defineConfig({
     strictPort: true,
     allowedHosts: true,
     hmr: false,
+    proxy: {
+      '/api': {
+        target: 'https://boss-social-project.vercel.app',
+        changeOrigin: true,
+        secure: true,
+      },
+    },
   },
   preview: {
     host: '0.0.0.0',

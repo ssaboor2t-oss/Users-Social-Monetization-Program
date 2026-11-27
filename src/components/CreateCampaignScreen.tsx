@@ -135,7 +135,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
 
       {/* Platform Filter Chips + 20 Service Cards */}
       <section className="space-y-3">
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        <div data-drag-scroll="x" className="flex items-center gap-2 overflow-x-auto pb-1 select-none">
           {Object.values(ServicePlatformGroup).map((grp) => {
             const active = selectedPlatformGroup === grp;
             return (
@@ -155,7 +155,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
           })}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
           {filteredServices.map((service) => {
             const active = selectedType.id === service.id;
             const resolved = resolvePlan(service);
@@ -550,8 +550,8 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg rounded-2xl bg-[#0F172A] border border-emerald-400/50 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+      <div className="w-full max-w-lg rounded-2xl bg-[#0F172A] border border-emerald-400/50 shadow-2xl overflow-hidden max-h-[90dvh] flex flex-col">
         <div className="px-5 py-3.5 border-b border-[#334155] flex items-center justify-between">
           <div>
             <h3 className="text-base font-extrabold text-white">Send Payment &amp; Submit TID</h3>

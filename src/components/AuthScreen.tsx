@@ -184,8 +184,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       });
     } catch (err) {
       setIsSigningIn(false);
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
-      setErrorMessage(msg);
+      const rawMsg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      if (rawMsg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setErrorMessage(
+          `Google Sign-In blocked (auth/unauthorized-domain). Firebase Console (gen-lang-client-0326984109 → Authentication → Settings → Authorized domains) mein yeh domain add karein: ${host}`
+        );
+      } else if (rawMsg.includes('auth/popup-blocked')) {
+        setErrorMessage('Browser ne Google popup block kar diya hai. Popup allow karein ya Password/OTP login use karein.');
+      } else if (rawMsg.includes('auth/popup-closed-by-user')) {
+        setErrorMessage('Google Sign-In popup band kar diya gaya.');
+      } else {
+        setErrorMessage(rawMsg);
+      }
     }
   };
 
@@ -423,25 +434,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const formEditable = !createChallengeToken;
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-[#020617] via-[#0F172A] to-[#020617] text-slate-100 flex items-center justify-center px-4 py-8">
-      <div className="w-full max-w-md space-y-5">
+    <div className="min-h-[100dvh] w-full bg-gradient-to-b from-[#020617] via-[#0F172A] to-[#020617] text-slate-100 flex items-center justify-center px-3 sm:px-6 py-6 sm:py-10">
+      <div className="w-full max-w-md space-y-4 sm:space-y-5">
         {/* Official Boss Social Brand Header */}
         <div className="flex flex-col items-center text-center">
-          <div className="w-20 h-20 rounded-2xl bg-[#0F172A] border-2 border-emerald-400/70 shadow-lg shadow-emerald-500/10 flex items-center justify-center overflow-hidden p-1.5">
+          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#0F172A] border-2 border-emerald-400/70 shadow-lg shadow-emerald-500/10 flex items-center justify-center overflow-hidden p-1.5">
             <img
               src="/boss_social_logo.png"
               alt="Boss Social Logo"
               className="w-full h-full object-contain rounded-xl"
             />
           </div>
-          <h1 className="mt-3 text-2xl font-extrabold tracking-tight text-white">Boss Social</h1>
+          <h1 className="mt-3 text-xl sm:text-2xl font-extrabold tracking-tight text-white">Boss Social</h1>
           <p className="mt-1 text-xs font-semibold text-emerald-400">
             Client &amp; Earner Portal • PKR Cloud Wallet
           </p>
         </div>
 
         {/* Main Auth Card */}
-        <div className="rounded-3xl bg-[#0F172A] border border-[#334155] p-5 shadow-2xl">
+        <div className="rounded-2xl sm:rounded-3xl bg-[#0F172A] border border-[#334155] p-4 sm:p-5 shadow-2xl">
           {/* Segmented Top Switch: Login | Create ID */}
           <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#020617] border border-[#334155] p-1">
             <button
@@ -619,9 +630,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 )}
 
                 {errorMessage && (
-                  <div className="rounded-xl bg-red-950/90 border border-red-400 p-3 text-xs font-semibold text-red-100 flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                    <span>{errorMessage}</span>
+                  <div className="rounded-xl bg-red-950/90 border border-red-400 p-3 text-xs font-semibold text-red-100 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                      <span>{errorMessage}</span>
+                    </div>
+                    {errorMessage.includes('auth/unauthorized-domain') && typeof window !== 'undefined' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(window.location.hostname);
+                          setInfoMessage(`Domain copied: ${window.location.hostname}`);
+                        }}
+                        className="ml-6 rounded-lg bg-red-400/20 hover:bg-red-400/30 border border-red-300/40 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+                      >
+                        Copy Domain ({window.location.hostname})
+                      </button>
+                    )}
                   </div>
                 )}
 

@@ -4,7 +4,7 @@ import {
   KycProfile,
   UserProfile,
 } from '../types/models';
-import { sha256String } from './crypto';
+import { safeNum, safeStr, sha256String } from './crypto';
 
 const PREFIX = 'boss_social_v2_';
 
@@ -51,14 +51,15 @@ export function getUser(): UserProfile | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<UserProfile>;
-    if (!parsed.userId) return null;
+    const uid = safeStr(parsed.userId);
+    if (!uid) return null;
     return {
-      userId: parsed.userId,
-      name: parsed.name || 'User',
-      identifier: parsed.identifier || '',
-      authType: (parsed.authType as AuthType) || AuthType.GUEST,
-      joinedTimestampMillis: parsed.joinedTimestampMillis || Date.now(),
-      referralCode: parsed.referralCode || 'BOSS-EARN2026',
+      userId: uid,
+      name: safeStr(parsed.name, 'User'),
+      identifier: safeStr(parsed.identifier, ''),
+      authType: (safeStr(parsed.authType) as AuthType) || AuthType.GUEST,
+      joinedTimestampMillis: safeNum(parsed.joinedTimestampMillis, Date.now()),
+      referralCode: safeStr(parsed.referralCode, 'BOSS-EARN2026'),
       isPhoneVerified: Boolean(parsed.isPhoneVerified),
       isGoogleVerified: Boolean(parsed.isGoogleVerified),
     };
@@ -92,8 +93,18 @@ export function getBackendAuthSession(): BackendAuthSession | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as BackendAuthSession;
-    if (!parsed.token || !parsed.userId) return null;
-    return parsed;
+    const token = safeStr(parsed.token);
+    const userId = safeStr(parsed.userId);
+    if (!token || !userId) return null;
+    return {
+      token,
+      userId,
+      ownerUid: safeStr(parsed.ownerUid, userId),
+      email: safeStr(parsed.email),
+      name: safeStr(parsed.name, 'Boss Member'),
+      role: safeStr(parsed.role, 'member'),
+      emailVerified: Boolean(parsed.emailVerified),
+    };
   } catch {
     return null;
   }
@@ -200,7 +211,14 @@ export function getUserKycProfile(uid: string): KycProfile | null {
   const raw = readItem(`kyc_profile_${uid}`);
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as KycProfile;
+    const parsed = JSON.parse(raw) as Partial<KycProfile>;
+    return {
+      fullName: safeStr(parsed.fullName),
+      address: safeStr(parsed.address),
+      phoneNumber: safeStr(parsed.phoneNumber),
+      cnic: safeStr(parsed.cnic),
+      email: safeStr(parsed.email),
+    };
   } catch {
     return null;
   }
