@@ -1,0 +1,6 @@
+{
+  "name": "Boss Social",
+  "description": "Social Media Earning & Monetization Platform with direct client campaigns, verified PKR payouts, and organic tasks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

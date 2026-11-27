@@ -1,0 +1,259 @@
+{
+  "entities": {
+    "PricingPlan": {
+      "title": "PricingPlan",
+      "description": "Live Master Plan V2 service rate configuration",
+      "type": "object",
+      "properties": {
+        "platform": { "type": "string" },
+        "name": { "type": "string" },
+        "unit": { "type": "string" },
+        "unitMultiplier": { "type": "number" },
+        "ratePerActionPKR": { "type": "number" },
+        "minQuantity": { "type": "integer" },
+        "maxQuantity": { "type": "integer" },
+        "dailyLimit": { "type": "integer" },
+        "dailyLimitPerUser": { "type": "integer" },
+        "taxPercent": { "type": "number" },
+        "basePricePKR": { "type": "number" },
+        "totalClientPricePKR": { "type": "number" },
+        "userSharePKR": { "type": "number" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["name", "ratePerActionPKR", "minQuantity"]
+    },
+    "ActiveFeedCampaign": {
+      "title": "ActiveFeedCampaign",
+      "description": "Public earner task feed item filtered by active status and autoHidden=false",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "channelOrAppName": { "type": "string" },
+        "targetUrl": { "type": "string" },
+        "serviceId": { "type": "string" },
+        "platform": { "type": "string" },
+        "targetQuantity": { "type": "integer" },
+        "currentProgress": { "type": "integer" },
+        "userRewardPKR": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "completed", "paused"] },
+        "autoHidden": { "type": "boolean" },
+        "isBoostedCampaign": { "type": "boolean" },
+        "isGiftCampaign": { "type": "boolean" },
+        "paymentMethod": { "type": "string" },
+        "chargedAmountPKR": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "targetUrl", "serviceId", "status", "autoHidden", "isBoostedCampaign"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Client campaign order created with pending_approval and server timestamps",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "title": { "type": "string" },
+        "channelOrAppName": { "type": "string" },
+        "targetUrl": { "type": "string" },
+        "serviceId": { "type": "string" },
+        "platform": { "type": "string" },
+        "quantity": { "type": "integer" },
+        "currentProgress": { "type": "integer" },
+        "basePricePKR": { "type": "number" },
+        "taxPercent": { "type": "number" },
+        "taxAmountPKR": { "type": "number" },
+        "boostingFeePKR": { "type": "number" },
+        "totalPayablePKR": { "type": "number" },
+        "chargedAmountPKR": { "type": "number" },
+        "clientName": { "type": "string" },
+        "clientEmail": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "transactionId": { "type": "string" },
+        "senderAccountTitle": { "type": "string" },
+        "senderAccountNumber": { "type": "string" },
+        "paymentProofImage": { "type": "string" },
+        "paymentReceiptUrl": { "type": "string" },
+        "isBoostedCampaign": { "type": "boolean" },
+        "isGiftCampaign": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending_approval", "active", "completed", "rejected"] },
+        "autoHidden": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Clients must submit FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Clients must submit FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "ownerUid",
+        "title",
+        "targetUrl",
+        "serviceId",
+        "quantity",
+        "currentProgress",
+        "totalPayablePKR",
+        "paymentMethod",
+        "transactionId",
+        "senderAccountTitle",
+        "senderAccountNumber",
+        "status",
+        "autoHidden",
+        "isBoostedCampaign",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TaskSubmission": {
+      "title": "TaskSubmission",
+      "description": "Earner screenshot proof submission written atomically with proofHashes",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "submissionKey": { "type": "string" },
+        "userName": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "campaignId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "serviceId": { "type": "string" },
+        "proofUrl": { "type": "string" },
+        "screenshotUrl": { "type": "string" },
+        "proofNotes": { "type": "string" },
+        "imageHash": { "type": "string" },
+        "rewardAmountPKR": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING_VERIFICATION", "APPROVED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Clients must submit FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Clients must submit FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "campaignId", "serviceId", "imageHash", "status", "rewardAmountPKR", "createdAt"]
+    },
+    "ProofHash": {
+      "title": "ProofHash",
+      "description": "SHA-256 duplicate screenshot blocker key",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "imageHash": { "type": "string" },
+        "submissionId": { "type": "string" },
+        "campaignId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Clients must submit FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "imageHash", "submissionId", "campaignId", "createdAt"]
+    },
+    "UserWallet": {
+      "title": "UserWallet",
+      "description": "Earner wallet and daily task counters scoped strictly to ownerUid",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "userName": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "referralCode": { "type": "string" },
+        "referredByCode": { "type": "string" },
+        "balancePKR": { "type": "number" },
+        "pendingEarningsPKR": { "type": "number" },
+        "totalEarnedPKR": { "type": "number" },
+        "approvedTasksCount": { "type": "integer" },
+        "pendingTasksCount": { "type": "integer" },
+        "rejectedTasksCount": { "type": "integer" },
+        "todayCompletedTasks": { "type": "integer" },
+        "todayLastActiveDate": { "type": "string" },
+        "totalReferrals": { "type": "integer" },
+        "activeReferees": { "type": "integer" },
+        "referralBonusPKR": { "type": "number" },
+        "referralCommissionPKR": { "type": "number" },
+        "dailyTaskCounts": { "type": "object" },
+        "unfollowPenaltyCount": { "type": "integer" },
+        "penaltyFinesPKR": { "type": "number" },
+        "totalFinesDeductedPKR": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "referralCode", "balancePKR", "pendingEarningsPKR", "totalEarnedPKR", "createdAt", "updatedAt"]
+    },
+    "Payout": {
+      "title": "Payout",
+      "description": "PKR withdrawal request (min Rs. 100, status Pending -> Paid)",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "userName": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "amountPKR": { "type": "number" },
+        "currency": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "accountTitle": { "type": "string" },
+        "accountNumber": { "type": "string" },
+        "status": { "type": "string", "enum": ["Pending", "Paid", "Rejected"] },
+        "userNotice": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "amountPKR", "currency", "paymentMethod", "accountTitle", "accountNumber", "status", "createdAt", "updatedAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Trusted admin role registry",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" }
+      },
+      "required": ["email"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Owner-isolated user account record with suspension status",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "email": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string" },
+        "accountType": { "type": "string" },
+        "authProvider": { "type": "string" },
+        "emailVerified": { "type": "boolean" },
+        "isSuspended": { "type": "boolean" },
+        "lastLoginAt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "ownerUid", "email", "role", "emailVerified", "isSuspended", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/pricingCatalog/{serviceId}": {
+      "schema": { "$ref": "#/entities/PricingPlan" },
+      "description": "Live Master Plan V2 service rates"
+    },
+    "/activeFeedCampaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/ActiveFeedCampaign" },
+      "description": "Live campaigns visible in earner feed when active and not autoHidden"
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Client campaign orders scoped to ownerUid"
+    },
+    "/taskSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/TaskSubmission" },
+      "description": "Earner screenshot proof submissions written atomically with proofHashes"
+    },
+    "/proofHashes/{imageHash}": {
+      "schema": { "$ref": "#/entities/ProofHash" },
+      "description": "SHA-256 hash lock preventing duplicate proof screenshots"
+    },
+    "/userWallets/{userId}": {
+      "schema": { "$ref": "#/entities/UserWallet" },
+      "description": "Private user wallet balances, referral info, and daily limits"
+    },
+    "/payouts/{payoutId}": {
+      "schema": { "$ref": "#/entities/Payout" },
+      "description": "User withdrawal requests and status transitions"
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Admin ACL records"
+    },
+    "/userAccounts/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Owner-isolated user account records"
+    }
+  }
+}

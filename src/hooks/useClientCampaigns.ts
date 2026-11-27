@@ -1,0 +1,763 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CAMPAIGN_TYPES,
+  CampaignStatus,
+  CampaignTypeConfig,
+  ClientCampaign,
+  DEFAULT_TAX_PERCENT,
+  findCampaignTypeByServiceId,
+  MASTER_BOOST_FEE_PKR,
+  ServicePlatformGroup,
+} from '../types/models';
+import { roundPkr } from '../utils/crypto';
+import * as adminApi from '../services/adminApi';
+import * as fsService from '../services/firestoreService';
+
+export interface ResolvedPlanConfig {
+  serviceId: string;
+  ratePerActionPKR: number;
+  taxPercent: number;
+  minQuantity: number;
+  maxQuantity: number;
+  step: number;
+  unitLabel: string;
+  userSharePKR: number;
+  dailyLimitPerUser: number;
+  unitMultiplier: number;
+  packageBasePricePKR: number;
+  isPackagePlan: boolean;
+}
+
+export type AutoApprovalState =
+  | { kind: 'idle' }
+  | {
+      kind: 'polling';
+      campaignId: string;
+      transactionId: string;
+      paymentMethod: string;
+      amountPkr: number;
+      serviceTitle: string;
+      elapsedSeconds: number;
+      totalWaitSeconds: number;
+      statusMessage: string;
+    }
+  | {
+      kind: 'verified';
+      campaignId: string;
+      transactionId: string;
+      serviceTitle: string;
+      targetQuantity: number;
+      message: string;
+    }
+  | {
+      kind: 'pending_manual';
+      campaignId: string;
+      transactionId: string;
+      reason: string;
+    };
+
+export function resolveQuantityStep(serviceId: string, maxQuantity: number): number {
+  if (serviceId.toLowerCase().includes('combo')) return 1000;
+  if (maxQuantity <= 200) return 1;
+  return 100;
+}
+
+export function resolvePlanFromDto(
+  type: CampaignTypeConfig,
+  dto?: adminApi.PricingPlanDto | null
+): ResolvedPlanConfig {
+  const minQ = dto?.minQuantity && dto.minQuantity > 0 ? dto.minQuantity : type.minCount;
+  const maxQ = dto?.maxQuantity && dto.maxQuantity >= minQ ? dto.maxQuantity : Math.max(type.maxCount, minQ);
+  const resolvedId = dto?.id || type.serviceId;
+  const step = resolveQuantityStep(resolvedId, maxQ);
+  const unitStr = dto?.unit || type.unitLabel;
+  const isPkg = Boolean(
+    dto &&
+      ((dto.minQuantity && dto.minQuantity > 0 && dto.minQuantity === dto.maxQuantity && (dto.basePricePKR ?? 0) > 0) ||
+        unitStr.toLowerCase().startsWith('package') ||
+        ((dto.ratePerActionPKR ?? 0) <= 0 && (dto.basePricePKR ?? 0) > 0))
+  );
+  const multiplier =
+    dto?.unitMultiplier && dto.unitMultiplier > 0 ? dto.unitMultiplier : isPkg ? Math.max(1, minQ) : 1;
+  const pkgBase =
+    dto?.basePricePKR && dto.basePricePKR > 0 ? dto.basePricePKR : isPkg ? roundPkr(minQ * type.basePricePkr) : 0;
+  const rate =
+    dto?.ratePerActionPKR && dto.ratePerActionPKR > 0
+      ? dto.ratePerActionPKR
+      : isPkg && pkgBase > 0
+        ? roundPkr(pkgBase / Math.max(1, multiplier))
+        : type.basePricePkr;
+  const taxPercent =
+    typeof dto?.taxPercent === 'number'
+      ? Math.min(100, Math.max(0, dto.taxPercent))
+      : DEFAULT_TAX_PERCENT;
+
+  return {
+    serviceId: resolvedId,
+    ratePerActionPKR: rate,
+    taxPercent,
+    minQuantity: minQ,
+    maxQuantity: maxQ,
+    step,
+    unitLabel: type.unitLabel,
+    userSharePKR: dto?.userSharePKR ?? 0,
+    dailyLimitPerUser: dto?.dailyLimitPerUser ?? dto?.dailyLimit ?? 0,
+    unitMultiplier: multiplier,
+    packageBasePricePKR: pkgBase,
+    isPackagePlan: isPkg,
+  };
+}
+
+export function calculateBasePricePKR(quantity: number, plan: ResolvedPlanConfig): number {
+  if (quantity <= 0) return 0;
+  if (plan.isPackagePlan && plan.packageBasePricePKR > 0) {
+    const units = Math.max(1, quantity / Math.max(1, plan.unitMultiplier));
+    return roundPkr(plan.packageBasePricePKR * units);
+  }
+  if (plan.packageBasePricePKR > 0 && plan.unitMultiplier > 1 && plan.ratePerActionPKR <= 0) {
+    return roundPkr(plan.packageBasePricePKR * (quantity / plan.unitMultiplier));
+  }
+  return roundPkr(quantity * plan.ratePerActionPKR);
+}
+
+const DEMO_INITIAL_CAMPAIGNS: ClientCampaign[] = [
+  {
+    id: 'CMP-8941',
+    type: CAMPAIGN_TYPES[3], // YT_SUBSCRIBERS
+    targetUrl: 'https://youtube.com/@PakTechLive',
+    targetCount: 1000,
+    deliveredCount: 620,
+    subtotalPkr: 1500,
+    taxPercent: 15,
+    taxPkr: 225,
+    isBoosted: true,
+    boostFeePkr: 150,
+    totalPricePkr: 1875,
+    chargedAmountPKR: 1875,
+    isGiftCampaign: false,
+    paymentMethod: 'Easypaisa Wallet',
+    senderAccountTitle: 'Syed Ahmad',
+    senderAccountNumber: '03011223344',
+    transactionId: 'EP-7831920',
+    receiptUploaded: true,
+    receiptUri: null,
+    status: CampaignStatus.RUNNING,
+    createdAtMillis: Date.now() - 3600_000,
+  },
+  {
+    id: 'CMP-9204',
+    type: CAMPAIGN_TYPES[1], // YT_VIEWS_60S
+    targetUrl: 'https://youtube.com/watch?v=demoVideo123',
+    targetCount: 1000,
+    deliveredCount: 0,
+    subtotalPkr: 500,
+    taxPercent: 15,
+    taxPkr: 75,
+    isBoosted: false,
+    boostFeePkr: 0,
+    totalPricePkr: 575,
+    chargedAmountPKR: 575,
+    isGiftCampaign: false,
+    paymentMethod: 'Bank Islami Pakistan Limited',
+    senderAccountTitle: 'Ali Raza',
+    senderAccountNumber: '03099887766',
+    transactionId: 'BI-99238471',
+    receiptUploaded: true,
+    receiptUri: null,
+    status: CampaignStatus.PENDING_VERIFICATION,
+    createdAtMillis: Date.now() - 1800_000,
+  },
+];
+
+export function useClientCampaigns(params: {
+  userId: string | null;
+  userName: string | null;
+  userEmail: string | null;
+  deviceId: string;
+  isFirebaseUser: boolean;
+}) {
+  const { userId, userName, userEmail, deviceId, isFirebaseUser } = params;
+
+  const [serverPricingPlans, setServerPricingPlans] = useState<adminApi.PricingPlanDto[]>([]);
+  const [serverQuote, setServerQuote] = useState<adminApi.PricingQuoteDto | null>(null);
+  const [selectedPlatformGroup, setSelectedPlatformGroup] = useState<ServicePlatformGroup>(
+    ServicePlatformGroup.ALL
+  );
+  const [selectedType, setSelectedType] = useState<CampaignTypeConfig>(CAMPAIGN_TYPES[1]); // YT_VIEWS_60S
+  const [targetUrl, setTargetUrl] = useState('');
+  const [targetCount, setTargetCount] = useState(CAMPAIGN_TYPES[1].minCount);
+  const [targetCountString, setTargetCountString] = useState(String(CAMPAIGN_TYPES[1].minCount));
+  const [isBoosted, setIsBoosted] = useState(false);
+  const [isSuspended, setIsSuspended] = useState(false);
+  const [showPaymentDialog, setShowPaymentDialog] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [autoApprovalState, setAutoApprovalState] = useState<AutoApprovalState>({ kind: 'idle' });
+  const [campaigns, setCampaigns] = useState<ClientCampaign[]>(() =>
+    userId ? [] : DEMO_INITIAL_CAMPAIGNS
+  );
+
+  const pollingCancelRef = useRef(false);
+  const autoApprovalRef = useRef(autoApprovalState);
+  autoApprovalRef.current = autoApprovalState;
+
+  useEffect(() => {
+    setCampaigns(userId ? [] : DEMO_INITIAL_CAMPAIGNS);
+  }, [userId]);
+
+  const resolvePlan = useCallback(
+    (type: CampaignTypeConfig, plans: adminApi.PricingPlanDto[] = serverPricingPlans): ResolvedPlanConfig => {
+      const dto = plans.find(
+        (p) =>
+          p.id.toLowerCase() === type.serviceId.toLowerCase() ||
+          findCampaignTypeByServiceId(p.id)?.id === type.id
+      );
+      return resolvePlanFromDto(type, dto);
+    },
+    [serverPricingPlans]
+  );
+
+  const activePlanConfig = useMemo(() => resolvePlan(selectedType), [resolvePlan, selectedType]);
+  const subtotalPrice = useMemo(
+    () => calculateBasePricePKR(targetCount, activePlanConfig),
+    [targetCount, activePlanConfig]
+  );
+  const taxPrice = useMemo(
+    () => roundPkr(subtotalPrice * (activePlanConfig.taxPercent / 100)),
+    [subtotalPrice, activePlanConfig.taxPercent]
+  );
+  const boostFee = isBoosted ? MASTER_BOOST_FEE_PKR : 0;
+  const totalPrice = useMemo(
+    () => roundPkr(subtotalPrice + taxPrice + boostFee),
+    [subtotalPrice, taxPrice, boostFee]
+  );
+
+  // Live Firestore pricing & campaigns observers
+  useEffect(() => {
+    const unsubs: (() => void)[] = [];
+    unsubs.push(
+      fsService.observePricingCatalog((fsPlans) => {
+        const active = fsPlans.filter((p) => p.isActive);
+        if (active.length) {
+          setServerPricingPlans(active);
+        }
+      })
+    );
+
+    if (isFirebaseUser && userId && fsService.isCloudUserVerified(userId)) {
+      unsubs.push(
+        fsService.observeUserAccount(userId, (account) => {
+          setIsSuspended(account?.isSuspended === true);
+        })
+      );
+      unsubs.push(
+        fsService.observeUserCampaigns(userId, (fsCampaigns) => {
+          const mapped: ClientCampaign[] = fsCampaigns.map((fc) => {
+            const type = findCampaignTypeByServiceId(fc.serviceId) || CAMPAIGN_TYPES[1];
+            const plan = resolvePlan(type);
+            const s = fc.status.toLowerCase();
+            const status =
+              s === 'active' || s === 'running'
+                ? CampaignStatus.RUNNING
+                : s === 'completed'
+                  ? CampaignStatus.COMPLETED
+                  : CampaignStatus.PENDING_VERIFICATION;
+            const isGift =
+              fc.isGiftCampaign ||
+              fc.paymentMethod.toLowerCase() === 'admin free gift' ||
+              fc.chargedAmountPKR === 0;
+            return {
+              id: fc.id,
+              type,
+              targetUrl: fc.targetUrl,
+              targetCount: Math.max(1, fc.quantity),
+              deliveredCount: Math.max(0, fc.currentProgress),
+              subtotalPkr: fc.basePricePKR,
+              taxPercent: fc.taxPercent ?? plan.taxPercent,
+              taxPkr: fc.taxAmountPKR,
+              isBoosted: fc.isBoostedCampaign,
+              boostFeePkr: fc.boostingFeePKR,
+              totalPricePkr: fc.totalPayablePKR,
+              chargedAmountPKR: fc.chargedAmountPKR ?? fc.totalPayablePKR,
+              isGiftCampaign: isGift,
+              paymentMethod: fc.paymentMethod || (isGift ? 'Admin Free Gift' : 'Easypaisa Wallet'),
+              senderAccountTitle: fc.senderAccountTitle || fc.clientName,
+              senderAccountNumber: fc.senderAccountNumber,
+              transactionId: fc.transactionId,
+              receiptUploaded: Boolean(fc.paymentProofImage || fc.paymentReceiptUrl),
+              receiptUri: fc.paymentReceiptUrl || fc.paymentProofImage || null,
+              status,
+              createdAtMillis: fc.createdAt ? fc.createdAt.toDate().getTime() : Date.now(),
+            };
+          });
+          setCampaigns(mapped);
+
+          const curPoll = autoApprovalRef.current;
+          if (curPoll.kind === 'polling') {
+            const liveMatch = mapped.find(
+              (c) =>
+                (c.id.toLowerCase() === curPoll.campaignId.toLowerCase() ||
+                  c.transactionId.toLowerCase() === curPoll.transactionId.toLowerCase()) &&
+                c.status === CampaignStatus.RUNNING
+            );
+            if (liveMatch) {
+              pollingCancelRef.current = true;
+              setAutoApprovalState({
+                kind: 'verified',
+                campaignId: liveMatch.id,
+                transactionId: liveMatch.transactionId,
+                serviceTitle: liveMatch.type.title,
+                targetQuantity: liveMatch.targetCount,
+                message: '✅ Payment Verified! Aapki campaign live chal chuki hai!',
+              });
+            }
+          }
+        })
+      );
+    }
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [userId, isFirebaseUser, resolvePlan]);
+
+  // API Pricing & user campaigns fallback
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const plans = await adminApi.fetchPricingPlans();
+      if (!cancelled && plans.length) {
+        setServerPricingPlans(plans);
+      }
+      if (!isFirebaseUser && userId) {
+        const remote = await adminApi.fetchAllCampaigns();
+        if (cancelled) return;
+        const mine = remote.filter((dto) => {
+          const matchesUid = Boolean(dto.ownerUid && dto.ownerUid === userId);
+          const matchesEmail = Boolean(
+            dto.clientEmail && userEmail && dto.clientEmail.toLowerCase() === userEmail.toLowerCase()
+          );
+          const noOwner = !dto.ownerUid && !dto.clientEmail;
+          return matchesUid || matchesEmail || noOwner;
+        });
+        if (mine.length) {
+          const mapped: ClientCampaign[] = mine.map((dto) => {
+            const type = findCampaignTypeByServiceId(dto.serviceId) || CAMPAIGN_TYPES[1];
+            const plan = resolvePlan(type, plans);
+            const s = (dto.status || '').toLowerCase();
+            const status =
+              s === 'active' || s === 'running'
+                ? CampaignStatus.RUNNING
+                : s === 'completed'
+                  ? CampaignStatus.COMPLETED
+                  : CampaignStatus.PENDING_VERIFICATION;
+            const total = dto.chargedAmountPKR ?? dto.totalCostPKR ?? 0;
+            const isGift =
+              Boolean(dto.isGiftCampaign) ||
+              (dto.paymentMethod || '').toLowerCase() === 'admin free gift' ||
+              dto.chargedAmountPKR === 0;
+            return {
+              id: dto.id,
+              type,
+              targetUrl: dto.targetUrl,
+              targetCount: Math.max(1, dto.targetQuantity ?? 1000),
+              deliveredCount: Math.max(0, dto.currentProgress ?? 0),
+              subtotalPkr: dto.basePricePKR ?? 0,
+              taxPercent: plan.taxPercent,
+              taxPkr: dto.taxAmountPKR ?? 0,
+              isBoosted: Boolean(dto.isBoostedCampaign),
+              boostFeePkr: dto.boostingFeePKR ?? 0,
+              totalPricePkr: total,
+              chargedAmountPKR: dto.chargedAmountPKR ?? total,
+              isGiftCampaign: isGift,
+              paymentMethod: dto.paymentMethod || (isGift ? 'Admin Free Gift' : 'Easypaisa Wallet'),
+              senderAccountTitle: dto.senderAccountTitle || '',
+              senderAccountNumber: dto.senderAccountNumber || '',
+              transactionId: dto.transactionId || '',
+              receiptUploaded: Boolean(dto.paymentProofImage || dto.paymentReceiptUrl),
+              receiptUri: dto.paymentReceiptUrl || dto.paymentProofImage || null,
+              status,
+              createdAtMillis: Date.now(),
+            };
+          });
+          setCampaigns((prev) => {
+            const byId = new Set(mapped.map((m) => m.id));
+            return [...mapped, ...prev.filter((p) => !byId.has(p.id))];
+          });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, userEmail, isFirebaseUser, resolvePlan]);
+
+  // Debounced server quote refresh
+  useEffect(() => {
+    if (targetCount <= 0) return;
+    const handle = window.setTimeout(() => {
+      void adminApi
+        .fetchPricingQuote(activePlanConfig.serviceId, targetCount, isBoosted)
+        .then((quote) => {
+          if (quote) setServerQuote(quote);
+        });
+    }, 260);
+    return () => window.clearTimeout(handle);
+  }, [activePlanConfig.serviceId, targetCount, isBoosted]);
+
+  const selectCampaignType = useCallback(
+    (type: CampaignTypeConfig) => {
+      setSelectedType(type);
+      const resolved = resolvePlan(type);
+      setTargetCount(resolved.minQuantity);
+      setTargetCountString(String(resolved.minQuantity));
+    },
+    [resolvePlan]
+  );
+
+  const onTargetCountStringChanged = useCallback(
+    (input: string) => {
+      const digits = input.replace(/\D/g, '');
+      setTargetCountString(digits);
+      const parsed = parseInt(digits, 10);
+      if (!Number.isNaN(parsed) && parsed > 0) {
+        setTargetCount(Math.min(parsed, activePlanConfig.maxQuantity));
+      } else if (!digits) {
+        setTargetCount(0);
+      }
+    },
+    [activePlanConfig.maxQuantity]
+  );
+
+  const onSliderQuantityChanged = useCallback(
+    (rawVal: number) => {
+      const { minQuantity, maxQuantity, step } = activePlanConfig;
+      const safeStep = Math.max(1, step);
+      const stepsFromMin = Math.round((rawVal - minQuantity) / safeStep);
+      const snapped = Math.min(maxQuantity, Math.max(minQuantity, minQuantity + stepsFromMin * safeStep));
+      setTargetCount(snapped);
+      setTargetCountString(String(snapped));
+    },
+    [activePlanConfig]
+  );
+
+  const addCountPreset = useCallback(
+    (delta: number) => {
+      const next = Math.min(
+        activePlanConfig.maxQuantity,
+        Math.max(activePlanConfig.minQuantity, targetCount + delta)
+      );
+      setTargetCount(next);
+      setTargetCountString(String(next));
+    },
+    [activePlanConfig, targetCount]
+  );
+
+  const openPaymentModal = useCallback(() => {
+    if (isSuspended) {
+      setToastMessage('Account suspended: Support se rabta karein (03355918981 / ssaboor2t@gmail.com)');
+      return;
+    }
+    if (!targetUrl.trim()) {
+      setToastMessage('Please enter target link / URL');
+      return;
+    }
+    if (targetCount < activePlanConfig.minQuantity) {
+      setToastMessage(`Minimum quantity is ${activePlanConfig.minQuantity} ${activePlanConfig.unitLabel}`);
+      return;
+    }
+    setShowPaymentDialog(true);
+  }, [isSuspended, targetUrl, targetCount, activePlanConfig]);
+
+  const markCampaignActive = useCallback((localId: string, serverId: string) => {
+    setCampaigns((prev) =>
+      prev.map((c) =>
+        c.id === localId || c.id === serverId
+          ? {
+              ...c,
+              id: serverId,
+              status: CampaignStatus.RUNNING,
+              deliveredCount: Math.max(1, Math.floor(c.targetCount * 0.05)),
+            }
+          : c
+      )
+    );
+  }, []);
+
+  const submitCampaignOrder = useCallback(
+    async (paramsSubmit: {
+      paymentMethod: string;
+      transactionId: string;
+      receiptUploaded: boolean;
+      senderAccountNumber: string;
+      senderAccountTitle: string;
+      receiptUri: string | null;
+    }) => {
+      if (isSuspended) {
+        setToastMessage('Account suspended: Support se rabta karein (03355918981 / ssaboor2t@gmail.com)');
+        return;
+      }
+      if (!paramsSubmit.transactionId.trim()) {
+        setToastMessage('Please enter Transaction ID (TID)');
+        return;
+      }
+      if (!paramsSubmit.senderAccountNumber.trim()) {
+        setToastMessage('Please enter your Sender Mobile/Account Number');
+        return;
+      }
+
+      const orderedQuantity = Math.max(targetCount, activePlanConfig.minQuantity);
+      const subtotal = calculateBasePricePKR(orderedQuantity, activePlanConfig);
+      const taxPct = activePlanConfig.taxPercent;
+      const tax = roundPkr(subtotal * (taxPct / 100));
+      const boost = isBoosted ? MASTER_BOOST_FEE_PKR : 0;
+      const total = roundPkr(subtotal + tax + boost);
+      const localDocId = `cmp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+
+      const newCampaign: ClientCampaign = {
+        id: localDocId,
+        type: selectedType,
+        targetUrl: targetUrl.trim(),
+        targetCount: orderedQuantity,
+        deliveredCount: 0,
+        subtotalPkr: subtotal,
+        taxPercent: taxPct,
+        taxPkr: tax,
+        isBoosted,
+        boostFeePkr: boost,
+        totalPricePkr: total,
+        chargedAmountPKR: total,
+        isGiftCampaign: false,
+        paymentMethod: paramsSubmit.paymentMethod,
+        senderAccountTitle: paramsSubmit.senderAccountTitle.trim() || 'Client Title',
+        senderAccountNumber: paramsSubmit.senderAccountNumber.trim(),
+        transactionId: paramsSubmit.transactionId.trim(),
+        receiptUploaded: paramsSubmit.receiptUploaded,
+        receiptUri: paramsSubmit.receiptUri,
+        status: CampaignStatus.PENDING_VERIFICATION,
+        createdAtMillis: Date.now(),
+      };
+
+      setCampaigns((prev) => [newCampaign, ...prev]);
+      setShowPaymentDialog(false);
+      setTargetUrl('');
+
+      pollingCancelRef.current = false;
+      setAutoApprovalState({
+        kind: 'polling',
+        campaignId: newCampaign.id,
+        transactionId: newCampaign.transactionId,
+        paymentMethod: paramsSubmit.paymentMethod,
+        amountPkr: total,
+        serviceTitle: selectedType.title,
+        elapsedSeconds: 0,
+        totalWaitSeconds: 60,
+        statusMessage:
+          'Payment check ho rahi hai... Barah-e-karam 30 se 60 seconds intezar karein. Aapka order bank email verify hote hi khud ba khud Live ho jayega.',
+      });
+
+      const proofImage =
+        paramsSubmit.receiptUri && paramsSubmit.receiptUri.startsWith('data:image')
+          ? paramsSubmit.receiptUri
+          : `data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/proof_${newCampaign.transactionId}`;
+
+      const quote = await adminApi.fetchPricingQuote(
+        activePlanConfig.serviceId,
+        orderedQuantity,
+        isBoosted
+      );
+      if (quote) {
+        setServerQuote(quote);
+        const quotedTotal = quote.totalPayablePKR || quote.totalCostPKR || 0;
+        if (quotedTotal > 0) {
+          setAutoApprovalState((prev) =>
+            prev.kind === 'polling' ? { ...prev, amountPkr: roundPkr(quotedTotal) } : prev
+          );
+        }
+      }
+
+      if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
+        void fsService
+          .createCampaignInFirestore(
+            {
+              title: `${selectedType.title} Promotion`,
+              channelOrAppName: userName || '@BossClient',
+              targetUrl: newCampaign.targetUrl,
+              serviceId: activePlanConfig.serviceId,
+              platform: selectedType.platformGroup.toLowerCase(),
+              quantity: orderedQuantity,
+              currentProgress: 0,
+              basePricePKR: subtotal,
+              taxPercent: taxPct,
+              taxAmountPKR: tax,
+              boostingFeePKR: boost,
+              totalPayablePKR: total,
+              chargedAmountPKR: total,
+              clientName: userName || newCampaign.senderAccountTitle,
+              clientEmail: userEmail || '',
+              paymentMethod: paramsSubmit.paymentMethod,
+              transactionId: newCampaign.transactionId,
+              senderAccountTitle: newCampaign.senderAccountTitle,
+              senderAccountNumber: newCampaign.senderAccountNumber,
+              paymentProofImage: proofImage,
+              paymentReceiptUrl:
+                paramsSubmit.receiptUri && paramsSubmit.receiptUri.startsWith('http')
+                  ? paramsSubmit.receiptUri
+                  : undefined,
+              isBoostedCampaign: isBoosted,
+              isGiftCampaign: false,
+              status: 'pending_approval',
+              autoHidden: false,
+            },
+            localDocId
+          )
+          .catch(() => {});
+      }
+
+      let serverId = localDocId;
+      try {
+        const created = await adminApi.submitCampaignApi({
+          title: `${selectedType.title} Promotion`,
+          channelOrAppName: '@MyChannel',
+          targetUrl: newCampaign.targetUrl,
+          serviceId: activePlanConfig.serviceId,
+          quantity: orderedQuantity,
+          targetQuantity: orderedQuantity,
+          clientName: userName || newCampaign.senderAccountTitle,
+          clientEmail: userEmail || 'client@gmail.com',
+          paymentMethod: paramsSubmit.paymentMethod,
+          transactionId: newCampaign.transactionId,
+          senderAccountTitle: newCampaign.senderAccountTitle,
+          senderAccountNumber: newCampaign.senderAccountNumber,
+          paymentProofImage: proofImage,
+          isBoostedCampaign: isBoosted,
+          platform: selectedType.platformGroup.toLowerCase(),
+          planId: activePlanConfig.serviceId,
+          isBoosted,
+          paymentReceiptUrl: paramsSubmit.receiptUri,
+          clientAppVersion: '2.0.0',
+          deviceId: deviceId || undefined,
+        });
+        if (created.id) serverId = created.id;
+      } catch {
+        // queued locally + Firestore
+      }
+
+      let elapsed = 0;
+      let isLive = false;
+      while (elapsed < 60 && !pollingCancelRef.current) {
+        await new Promise((r) => window.setTimeout(r, 1000));
+        if (pollingCancelRef.current) break;
+        elapsed += 1;
+        setAutoApprovalState((prev) =>
+          prev.kind === 'polling'
+            ? { ...prev, campaignId: serverId, elapsedSeconds: elapsed }
+            : prev
+        );
+        if (elapsed === 5 || elapsed % 10 === 0) {
+          const st = await adminApi.checkCampaignStatusApi(serverId, newCampaign.transactionId);
+          if (st && (st.toLowerCase() === 'active' || st.toLowerCase() === 'running')) {
+            isLive = true;
+            break;
+          }
+        }
+      }
+
+      if (pollingCancelRef.current) return;
+      if (isLive) {
+        markCampaignActive(localDocId, serverId);
+        setAutoApprovalState({
+          kind: 'verified',
+          campaignId: serverId,
+          transactionId: newCampaign.transactionId,
+          serviceTitle: selectedType.title,
+          targetQuantity: newCampaign.targetCount,
+          message: '✅ Payment Verified! Aapki campaign live chal chuki hai!',
+        });
+      } else {
+        setAutoApprovalState((prev) =>
+          prev.kind === 'polling'
+            ? {
+                kind: 'pending_manual',
+                campaignId: serverId,
+                transactionId: newCampaign.transactionId,
+                reason:
+                  "Aapka order 'Pending' par save kar liya gaya hai. Chunkay TID bank email se foran match nahi hui, yeh order Admin panel par chala gaya hai jahan Syed Saboor Nawab manual review kar ke approve karein ge.",
+              }
+            : prev
+        );
+      }
+    },
+    [
+      isSuspended,
+      targetCount,
+      activePlanConfig,
+      isBoosted,
+      selectedType,
+      targetUrl,
+      isFirebaseUser,
+      userId,
+      userName,
+      userEmail,
+      deviceId,
+      markCampaignActive,
+    ]
+  );
+
+  const simulateAutoApproval = useCallback(() => {
+    const cur = autoApprovalRef.current;
+    const pending = campaigns.find((c) => c.status === CampaignStatus.PENDING_VERIFICATION);
+    const campId = cur.kind === 'polling' ? cur.campaignId : pending?.id || 'CMP-LIVE';
+    const tid = cur.kind === 'polling' ? cur.transactionId : pending?.transactionId || 'EP-99881122';
+    const title = cur.kind === 'polling' ? cur.serviceTitle : pending?.type.title || 'YouTube Views (60s)';
+    const qty = cur.kind === 'polling' ? targetCount : pending?.targetCount || 1000;
+
+    pollingCancelRef.current = true;
+    markCampaignActive(campId, campId);
+    setAutoApprovalState({
+      kind: 'verified',
+      campaignId: campId,
+      transactionId: tid,
+      serviceTitle: title,
+      targetQuantity: qty,
+      message: '✅ Payment Verified! Aapki campaign live chal chuki hai!',
+    });
+  }, [campaigns, targetCount, markCampaignActive]);
+
+  const dismissAutoApprovalDialog = useCallback(() => {
+    pollingCancelRef.current = true;
+    setAutoApprovalState({ kind: 'idle' });
+  }, []);
+
+  return {
+    campaigns,
+    selectedPlatformGroup,
+    setSelectedPlatformGroup,
+    selectedType,
+    selectCampaignType,
+    targetUrl,
+    setTargetUrl,
+    targetCount,
+    targetCountString,
+    onTargetCountStringChanged,
+    onSliderQuantityChanged,
+    addCountPreset,
+    isBoosted,
+    setIsBoosted,
+    activePlanConfig,
+    subtotalPrice,
+    taxPrice,
+    boostFee,
+    totalPrice,
+    serverQuote,
+    showPaymentDialog,
+    openPaymentModal,
+    closePaymentModal: useCallback(() => setShowPaymentDialog(false), []),
+    submitCampaignOrder,
+    autoApprovalState,
+    simulateAutoApproval,
+    dismissAutoApprovalDialog,
+    resolvePlan,
+    isSuspended,
+    toastMessage,
+    clearToast: useCallback(() => setToastMessage(null), []),
+  };
+}

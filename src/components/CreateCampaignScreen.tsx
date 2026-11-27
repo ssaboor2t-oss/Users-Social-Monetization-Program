@@ -1,0 +1,791 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  BadgeCheck,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Flame,
+  Gift,
+  ImagePlus,
+  Link2,
+  Loader2,
+  Rocket,
+  ShieldCheck,
+  Sparkles,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  calculateStrikeThroughTotal,
+  CAMPAIGN_STATUS_META,
+  CAMPAIGN_TYPES,
+  CampaignTypeConfig,
+  ClientCampaign,
+  isAdminGiftCampaignDisplay,
+  LOCKED_OFFICIAL_GATEWAYS,
+  MASTER_BOOST_FEE_PKR,
+  SERVICE_PLATFORM_LABELS,
+  ServicePlatformGroup,
+} from '../types/models';
+import { AutoApprovalState, ResolvedPlanConfig } from '../hooks/useClientCampaigns';
+import { fileToCompressedDataUrl, formatPkr, roundPkr } from '../utils/crypto';
+
+interface CreateCampaignScreenProps {
+  campaigns: ClientCampaign[];
+  selectedPlatformGroup: ServicePlatformGroup;
+  onSelectPlatformGroup: (group: ServicePlatformGroup) => void;
+  selectedType: CampaignTypeConfig;
+  onSelectType: (type: CampaignTypeConfig) => void;
+  resolvePlan: (type: CampaignTypeConfig) => ResolvedPlanConfig;
+  activePlanConfig: ResolvedPlanConfig;
+  targetUrl: string;
+  onTargetUrlChange: (url: string) => void;
+  targetCount: number;
+  targetCountString: string;
+  onTargetCountStringChange: (val: string) => void;
+  onSliderQuantityChange: (val: number) => void;
+  onAddCountPreset: (delta: number) => void;
+  isBoosted: boolean;
+  onBoostedChange: (boost: boolean) => void;
+  subtotalPrice: number;
+  taxPrice: number;
+  boostFee: number;
+  totalPrice: number;
+  showPaymentDialog: boolean;
+  onOpenPaymentModal: () => void;
+  onClosePaymentModal: () => void;
+  onSubmitOrder: (params: {
+    paymentMethod: string;
+    transactionId: string;
+    receiptUploaded: boolean;
+    senderAccountNumber: string;
+    senderAccountTitle: string;
+    receiptUri: string | null;
+  }) => Promise<void>;
+  autoApprovalState: AutoApprovalState;
+  onSimulateAutoApproval: () => void;
+  onDismissAutoApproval: () => void;
+  isSuspended: boolean;
+  onNotify: (msg: string) => void;
+}
+
+export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
+  campaigns,
+  selectedPlatformGroup,
+  onSelectPlatformGroup,
+  selectedType,
+  onSelectType,
+  resolvePlan,
+  activePlanConfig,
+  targetUrl,
+  onTargetUrlChange,
+  targetCount,
+  targetCountString,
+  onTargetCountStringChange,
+  onSliderQuantityChange,
+  onAddCountPreset,
+  isBoosted,
+  onBoostedChange,
+  subtotalPrice,
+  taxPrice,
+  boostFee,
+  totalPrice,
+  showPaymentDialog,
+  onOpenPaymentModal,
+  onClosePaymentModal,
+  onSubmitOrder,
+  autoApprovalState,
+  onSimulateAutoApproval,
+  onDismissAutoApproval,
+  isSuspended,
+  onNotify,
+}) => {
+  const filteredServices = useMemo(() => {
+    if (selectedPlatformGroup === ServicePlatformGroup.ALL) return CAMPAIGN_TYPES;
+    return CAMPAIGN_TYPES.filter((t) => t.platformGroup === selectedPlatformGroup);
+  }, [selectedPlatformGroup]);
+
+  const strikeTotal = useMemo(() => calculateStrikeThroughTotal(totalPrice), [totalPrice]);
+
+  return (
+    <div className="space-y-5">
+      {/* Header Banner */}
+      <section className="rounded-2xl bg-gradient-to-br from-[#0F172A] to-[#1E293B] border border-[#334155] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-400/15 border border-emerald-400/40 text-emerald-400 text-[11px] font-extrabold">
+              <Rocket className="w-3.5 h-3.5" />
+              MASTER PLAN V2 • 20 ORGANIC SERVICES
+            </span>
+            <h2 className="text-lg sm:text-xl font-extrabold text-white mt-2">
+              Promote Your Channel, App, or Brand
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              100% Real Pakistani Users • Pure PKR Pricing • Instant Bank Robot Auto-Approval
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#020617] border border-amber-400/40 px-3.5 py-2 text-right">
+            <p className="text-[10px] font-bold uppercase text-amber-400">33% Promo Active</p>
+            <p className="text-xs font-extrabold text-white">Live Rate Sync</p>
+          </div>
+        </div>
+      </section>
+
+      {/* Platform Filter Chips + 20 Service Cards */}
+      <section className="space-y-3">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {Object.values(ServicePlatformGroup).map((grp) => {
+            const active = selectedPlatformGroup === grp;
+            return (
+              <button
+                key={grp}
+                type="button"
+                onClick={() => onSelectPlatformGroup(grp)}
+                className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                  active
+                    ? 'bg-emerald-400 text-[#020617] border-emerald-400 font-extrabold'
+                    : 'bg-[#0F172A] text-slate-300 border-[#334155] hover:border-slate-500'
+                }`}
+              >
+                {SERVICE_PLATFORM_LABELS[grp]}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
+          {filteredServices.map((service) => {
+            const active = selectedType.id === service.id;
+            const resolved = resolvePlan(service);
+            const sampleQty = resolved.minQuantity;
+            const sampleBase = roundPkr(sampleQty * resolved.ratePerActionPKR);
+            const sampleTotal = roundPkr(sampleBase * (1 + resolved.taxPercent / 100));
+            const sampleStrike = calculateStrikeThroughTotal(sampleTotal);
+
+            return (
+              <button
+                key={service.id}
+                type="button"
+                onClick={() => onSelectType(service)}
+                className={`p-3.5 rounded-2xl border text-left transition cursor-pointer flex flex-col justify-between gap-2 ${
+                  active
+                    ? 'bg-emerald-400/10 border-emerald-400 ring-1 ring-emerald-400/50'
+                    : 'bg-[#0F172A] border-[#334155] hover:border-slate-500'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded"
+                      style={{ backgroundColor: `${service.brandColor}22`, color: service.brandColor }}
+                    >
+                      {SERVICE_PLATFORM_LABELS[service.platformGroup]}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400 line-through tabular-nums">
+                      {formatPkr(sampleStrike)}
+                    </span>
+                  </div>
+                  <h3 className="text-sm font-extrabold text-white mt-1.5">{service.title}</h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">{service.subtitle}</p>
+                </div>
+
+                <div className="pt-2 border-t border-[#334155]/60 flex items-center justify-between text-xs">
+                  <span className="text-slate-400 font-semibold">{service.userShareLabel}</span>
+                  <span className="font-mono font-extrabold text-emerald-400 tabular-nums">
+                    {formatPkr(sampleTotal)} / {sampleQty}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Order Configurator + Live Dynamic Pricing Card */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Left: Target URL & Quantity Controls */}
+        <section className="lg:col-span-7 rounded-2xl bg-[#0F172A] border border-[#334155] p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-extrabold text-white">Configure Order: {selectedType.title}</h3>
+            <span className="text-[11px] font-mono text-emerald-400 font-bold">
+              Min {activePlanConfig.minQuantity} • Max {activePlanConfig.maxQuantity.toLocaleString()}
+            </span>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-300 mb-1.5">
+              Target Link / Channel / App URL *
+            </label>
+            <div className="relative">
+              <Link2 className="w-4 h-4 text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="url"
+                value={targetUrl}
+                onChange={(e) => onTargetUrlChange(e.target.value)}
+                placeholder={selectedType.urlPlaceholder}
+                className="w-full h-11 pl-10 pr-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-sm text-white placeholder:text-slate-500"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold text-slate-300">
+                Quantity ({activePlanConfig.unitLabel})
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={targetCountString}
+                onChange={(e) => onTargetCountStringChange(e.target.value)}
+                className="w-32 h-9 px-3 rounded-lg bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-sm font-mono font-bold text-right text-emerald-400 tabular-nums"
+              />
+            </div>
+
+            <input
+              type="range"
+              min={activePlanConfig.minQuantity}
+              max={activePlanConfig.maxQuantity}
+              step={activePlanConfig.step}
+              value={Math.min(activePlanConfig.maxQuantity, Math.max(activePlanConfig.minQuantity, targetCount))}
+              onChange={(e) => onSliderQuantityChange(Number(e.target.value))}
+              className="w-full accent-emerald-400 cursor-pointer"
+            />
+
+            <div className="flex flex-wrap gap-2">
+              {[1, 2, 5, 10].map((mult) => {
+                const delta = activePlanConfig.step * mult;
+                return (
+                  <button
+                    key={mult}
+                    type="button"
+                    onClick={() => onAddCountPreset(delta)}
+                    className="px-3 py-1 rounded-lg bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-xs font-mono font-bold text-slate-200 cursor-pointer"
+                  >
+                    +{delta.toLocaleString()}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Optional +Rs. 150 Boost Campaign Ad Checkbox */}
+          <label
+            className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 cursor-pointer transition ${
+              isBoosted
+                ? 'bg-amber-400/10 border-amber-400'
+                : 'bg-[#020617] border-[#334155] hover:border-slate-500'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-400/20 flex items-center justify-center text-amber-400">
+                <Flame className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-xs font-extrabold text-white">
+                  Boost Campaign Ad (Pinned at TOP of Earn Feed)
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  3x faster organic completion • One-time fee +{formatPkr(MASTER_BOOST_FEE_PKR)}
+                </p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={isBoosted}
+              onChange={(e) => onBoostedChange(e.target.checked)}
+              className="w-5 h-5 accent-amber-400"
+            />
+          </label>
+        </section>
+
+        {/* Right: Dynamic Pricing Card */}
+        <section className="lg:col-span-5 rounded-2xl bg-[#0F172A] border border-emerald-400/40 p-5 flex flex-col justify-between space-y-4">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-extrabold uppercase text-emerald-400 flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4" />
+                Live PKR Summary
+              </span>
+              <span className="px-2 py-0.5 rounded bg-emerald-400/20 text-emerald-300 text-[10px] font-extrabold">
+                33% OFF APPLIED
+              </span>
+            </div>
+
+            <div className="space-y-2 text-xs pt-2 border-t border-[#334155]">
+              <div className="flex justify-between">
+                <span className="text-slate-400">
+                  Base Rate ({targetCount.toLocaleString()} × {formatPkr(activePlanConfig.ratePerActionPKR)})
+                </span>
+                <span className="font-mono font-bold text-white tabular-nums">
+                  {formatPkr(subtotalPrice)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">
+                  Admin Tax ({activePlanConfig.taxPercent.toFixed(1).replace(/\.0$/, '')}%)
+                </span>
+                <span className="font-mono font-bold text-white tabular-nums">
+                  {formatPkr(taxPrice)}
+                </span>
+              </div>
+              {isBoosted && (
+                <div className="flex justify-between text-amber-400">
+                  <span>Boosted Feed Placement</span>
+                  <span className="font-mono font-bold tabular-nums">+{formatPkr(boostFee)}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-[#334155] flex items-end justify-between">
+              <div>
+                <p className="text-[11px] text-slate-400">Total Payable (PKR)</p>
+                <p className="text-xs font-mono text-slate-500 line-through tabular-nums">
+                  {formatPkr(strikeTotal)}
+                </p>
+              </div>
+              <p className="text-2xl font-extrabold font-mono text-emerald-400 tabular-nums">
+                {formatPkr(totalPrice)}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={isSuspended}
+            onClick={onOpenPaymentModal}
+            className="w-full h-12 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] font-extrabold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+          >
+            <Wallet className="w-4 h-4" />
+            Pay &amp; Launch Campaign
+          </button>
+        </section>
+      </div>
+
+      {/* Client Campaigns List */}
+      <section className="rounded-2xl bg-[#0F172A] border border-[#334155] p-5 space-y-3">
+        <h3 className="text-sm font-extrabold text-white">
+          Your Campaigns ({campaigns.length})
+        </h3>
+        {campaigns.length === 0 ? (
+          <p className="text-xs text-slate-400 py-4 text-center">
+            No campaigns ordered yet. Select a service above to launch your first campaign!
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {campaigns.map((c) => {
+              const statusMeta = CAMPAIGN_STATUS_META[c.status];
+              const pct = c.targetCount > 0 ? Math.min(100, Math.round((c.deliveredCount / c.targetCount) * 100)) : 0;
+              const isGift = isAdminGiftCampaignDisplay(c);
+              return (
+                <div
+                  key={c.id}
+                  className="rounded-xl bg-[#020617] border border-[#334155] p-3.5 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-extrabold text-white">{c.type.title}</span>
+                      {c.isBoosted && (
+                        <span className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 text-[10px] font-extrabold">
+                          BOOSTED
+                        </span>
+                      )}
+                      {isGift && (
+                        <span className="px-2 py-0.5 rounded bg-purple-400/20 text-purple-300 text-[10px] font-extrabold flex items-center gap-1">
+                          <Gift className="w-3 h-3" /> FREE GIFT
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className="px-2.5 py-0.5 rounded-md text-[11px] font-extrabold"
+                      style={{ backgroundColor: `${statusMeta.color}22`, color: statusMeta.color }}
+                    >
+                      {statusMeta.label}
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] text-slate-400 truncate font-mono">{c.targetUrl}</p>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-slate-300 font-mono tabular-nums">
+                      <span>
+                        Progress: {c.deliveredCount.toLocaleString()} / {c.targetCount.toLocaleString()}
+                      </span>
+                      <span>{pct}%</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-[#1E293B] overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-400 transition-all"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 pt-1">
+                    <span>
+                      {c.paymentMethod} • TID: <strong className="text-slate-200">{c.transactionId}</strong>
+                    </span>
+                    <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                      {isGift ? 'Rs. 0 (Gift)' : formatPkr(c.totalPricePkr)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Payment Instruction Modal (3 Locked Official Accounts) */}
+      {showPaymentDialog && (
+        <PaymentInstructionModal
+          totalPrice={totalPrice}
+          serviceTitle={selectedType.title}
+          onDismiss={onClosePaymentModal}
+          onSubmit={onSubmitOrder}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* Bank Robot Auto-Approval Polling Modal */}
+      {autoApprovalState.kind !== 'idle' && (
+        <AutoApprovalModal
+          state={autoApprovalState}
+          onSimulateInstantMatch={onSimulateAutoApproval}
+          onDismiss={onDismissAutoApproval}
+        />
+      )}
+    </div>
+  );
+};
+
+/* =================== PAYMENT INSTRUCTION MODAL =================== */
+
+interface PaymentInstructionModalProps {
+  totalPrice: number;
+  serviceTitle: string;
+  onDismiss: () => void;
+  onSubmit: (params: {
+    paymentMethod: string;
+    transactionId: string;
+    receiptUploaded: boolean;
+    senderAccountNumber: string;
+    senderAccountTitle: string;
+    receiptUri: string | null;
+  }) => Promise<void>;
+  onNotify: (msg: string) => void;
+}
+
+const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
+  totalPrice,
+  serviceTitle,
+  onDismiss,
+  onSubmit,
+  onNotify,
+}) => {
+  const [selectedGatewayId, setSelectedGatewayId] = useState(LOCKED_OFFICIAL_GATEWAYS[0].id);
+  const [senderAccountNumber, setSenderAccountNumber] = useState('');
+  const [senderAccountTitle, setSenderAccountTitle] = useState('');
+  const [transactionId, setTransactionId] = useState('');
+  const [receiptDataUrl, setReceiptDataUrl] = useState<string | null>(null);
+  const [receiptName, setReceiptName] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const selectedGateway =
+    LOCKED_OFFICIAL_GATEWAYS.find((g) => g.id === selectedGatewayId) || LOCKED_OFFICIAL_GATEWAYS[0];
+
+  const handleCopy = (text: string, id: string) => {
+    void navigator.clipboard?.writeText(text);
+    setCopiedId(id);
+    onNotify(`Copied: ${text}`);
+    window.setTimeout(() => setCopiedId(null), 1600);
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const compressed = await fileToCompressedDataUrl(file);
+    setReceiptDataUrl(compressed);
+    setReceiptName(file.name);
+    setErrorMsg(null);
+  };
+
+  const handleQuickTestAttach = () => {
+    setReceiptDataUrl('data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/BossSocialPaymentProof');
+    setReceiptName('Quick_Test_Receipt.jpg');
+    setErrorMsg(null);
+  };
+
+  const handleConfirm = async () => {
+    if (!senderAccountNumber.trim() || senderAccountNumber.trim().length < 4) {
+      setErrorMsg('Sender Mobile / Account Number lazmi darj karein.');
+      return;
+    }
+    if (!senderAccountTitle.trim()) {
+      setErrorMsg('Sender Account Title lazmi darj karein.');
+      return;
+    }
+    if (!transactionId.trim() || transactionId.trim().length < 3) {
+      setErrorMsg('Transaction ID (TID) darj karein.');
+      return;
+    }
+    if (!receiptDataUrl) {
+      setErrorMsg('Payment screenshot proof attach karna lazmi hai.');
+      return;
+    }
+    setSubmitting(true);
+    await onSubmit({
+      paymentMethod: selectedGateway.name,
+      transactionId: transactionId.trim(),
+      receiptUploaded: true,
+      senderAccountNumber: senderAccountNumber.trim(),
+      senderAccountTitle: senderAccountTitle.trim(),
+      receiptUri: receiptDataUrl,
+    });
+    setSubmitting(false);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-lg rounded-2xl bg-[#0F172A] border border-emerald-400/50 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+        <div className="px-5 py-3.5 border-b border-[#334155] flex items-center justify-between">
+          <div>
+            <h3 className="text-base font-extrabold text-white">Send Payment &amp; Submit TID</h3>
+            <p className="text-[11px] text-emerald-400 font-semibold">
+              {serviceTitle} • Payable: {formatPkr(totalPrice)}
+            </p>
+          </div>
+          <button type="button" onClick={onDismiss} className="text-slate-400 hover:text-white p-1 cursor-pointer">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 overflow-y-auto">
+          <div className="space-y-2">
+            <p className="text-xs font-bold text-slate-300">
+              Select Official Receiving Account (Locked):
+            </p>
+            {LOCKED_OFFICIAL_GATEWAYS.map((gw) => {
+              const active = gw.id === selectedGatewayId;
+              return (
+                <div
+                  key={gw.id}
+                  onClick={() => setSelectedGatewayId(gw.id)}
+                  className={`rounded-xl border p-3 flex items-center justify-between gap-2 cursor-pointer transition ${
+                    active
+                      ? 'bg-emerald-400/10 border-emerald-400'
+                      : 'bg-[#020617] border-[#334155] hover:border-slate-500'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-white">{gw.name}</p>
+                    <p className="text-[11px] text-slate-400">Title: {gw.accountTitle}</p>
+                    <p className="text-xs font-mono font-bold text-emerald-400 mt-0.5 break-all">
+                      {gw.accountNumberOrIBAN}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCopy(gw.accountNumberOrIBAN, gw.id);
+                    }}
+                    className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#1E293B] border border-[#334155] text-xs font-bold text-slate-200 flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedId === gw.id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    Copy
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                Your Sender Number *
+              </label>
+              <input
+                type="text"
+                value={senderAccountNumber}
+                onChange={(e) => setSenderAccountNumber(e.target.value)}
+                placeholder="03001234567"
+                className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-xs font-mono text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                Sender Account Title *
+              </label>
+              <input
+                type="text"
+                value={senderAccountTitle}
+                onChange={(e) => setSenderAccountTitle(e.target.value)}
+                placeholder="Your Account Name"
+                className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-xs text-white"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-300 mb-1">
+              Transaction ID (TID) *
+            </label>
+            <input
+              type="text"
+              value={transactionId}
+              onChange={(e) => setTransactionId(e.target.value)}
+              placeholder="e.g. EP-98431209"
+              className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-xs font-mono text-white"
+            />
+          </div>
+
+          <div className="rounded-xl bg-[#020617] border border-[#334155] p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-white">Payment Screenshot Proof *</span>
+              {receiptDataUrl && <BadgeCheck className="w-4 h-4 text-emerald-400" />}
+            </div>
+            {receiptName && (
+              <p className="text-[11px] font-mono text-emerald-400 truncate">Attached: {receiptName}</p>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <label className="h-9 rounded-lg bg-[#1E293B] border border-[#334155] text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer">
+                <ImagePlus className="w-4 h-4 text-emerald-400" />
+                Upload Receipt
+                <input type="file" accept="image/*" onChange={(e) => void handleFileChange(e)} className="hidden" />
+              </label>
+              <button
+                type="button"
+                onClick={handleQuickTestAttach}
+                className="h-9 rounded-lg border border-amber-400/50 text-amber-300 text-xs font-bold cursor-pointer"
+              >
+                Quick Test Attach
+              </button>
+            </div>
+          </div>
+
+          {errorMsg && (
+            <p className="text-xs font-semibold text-red-400 flex items-center gap-1.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              {errorMsg}
+            </p>
+          )}
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-[#334155] flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="flex-1 h-11 rounded-xl border border-[#334155] text-slate-300 text-xs font-bold cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => void handleConfirm()}
+            className="flex-[2] h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold cursor-pointer"
+          >
+            {submitting ? 'Submitting Order...' : `Confirm & Verify (${formatPkr(totalPrice)})`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* =================== AUTO-APPROVAL MODAL =================== */
+
+interface AutoApprovalModalProps {
+  state: Exclude<AutoApprovalState, { kind: 'idle' }>;
+  onSimulateInstantMatch: () => void;
+  onDismiss: () => void;
+}
+
+const AutoApprovalModal: React.FC<AutoApprovalModalProps> = ({
+  state,
+  onSimulateInstantMatch,
+  onDismiss,
+}) => {
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-md rounded-2xl bg-[#0F172A] border border-emerald-400/50 p-6 shadow-2xl space-y-4 text-center">
+        {state.kind === 'polling' && (
+          <>
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-400/15 border border-emerald-400/40 flex items-center justify-center text-emerald-400">
+              <Loader2 className="w-7 h-7 animate-spin" />
+            </div>
+            <div>
+              <h3 className="text-base font-extrabold text-white">Bank Robot Auto-Verification</h3>
+              <p className="text-xs font-mono text-amber-400 font-bold mt-1 tabular-nums">
+                {state.elapsedSeconds}s / {state.totalWaitSeconds}s • TID: {state.transactionId}
+              </p>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">{state.statusMessage}</p>
+            <div className="space-y-2 pt-2">
+              <button
+                type="button"
+                onClick={onSimulateInstantMatch}
+                className="w-full h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                Simulate Bank TID Match (Instant Live)
+              </button>
+              <button
+                type="button"
+                onClick={onDismiss}
+                className="w-full h-10 rounded-xl border border-[#334155] text-slate-300 text-xs font-semibold cursor-pointer"
+              >
+                Continue in Background
+              </button>
+            </div>
+          </>
+        )}
+
+        {state.kind === 'verified' && (
+          <>
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-400/20 border border-emerald-400 flex items-center justify-center text-emerald-400">
+              <CheckCircle2 className="w-8 h-8" />
+            </div>
+            <h3 className="text-lg font-extrabold text-white">Campaign Live!</h3>
+            <p className="text-xs text-emerald-300 font-semibold">{state.message}</p>
+            <p className="text-xs text-slate-400 font-mono">
+              {state.serviceTitle} • {state.targetQuantity.toLocaleString()} units • TID {state.transactionId}
+            </p>
+            <button
+              type="button"
+              onClick={onDismiss}
+              className="w-full h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold cursor-pointer"
+            >
+              Done
+            </button>
+          </>
+        )}
+
+        {state.kind === 'pending_manual' && (
+          <>
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-400/15 border border-amber-400/50 flex items-center justify-center text-amber-400">
+              <Clock className="w-7 h-7" />
+            </div>
+            <h3 className="text-base font-extrabold text-white">Pending Admin Manual Review</h3>
+            <p className="text-xs text-slate-300 leading-relaxed">{state.reason}</p>
+            <p className="text-[11px] font-mono text-slate-400">
+              Order ID: {state.campaignId} • TID: {state.transactionId}
+            </p>
+            <button
+              type="button"
+              onClick={onDismiss}
+              className="w-full h-11 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#020617] text-xs font-extrabold cursor-pointer"
+            >
+              Okay, Got It
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

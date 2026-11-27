@@ -1,0 +1,427 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny everything unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'ssaboor2t@gmail.com'
+      );
+    }
+
+    // --- SCHEMA VALIDATION HELPERS ---
+
+    function isValidPricingPlan(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.ratePerActionPKR is number && data.ratePerActionPKR >= 0 &&
+             data.minQuantity is int && data.minQuantity >= 1 &&
+             (!('platform' in data) || (data.platform is string && data.platform.size() <= 60)) &&
+             (!('unit' in data) || (data.unit is string && data.unit.size() <= 80)) &&
+             (!('unitMultiplier' in data) || (data.unitMultiplier is number && data.unitMultiplier > 0)) &&
+             (!('maxQuantity' in data) || (data.maxQuantity is int && data.maxQuantity >= data.minQuantity)) &&
+             (!('dailyLimit' in data) || (data.dailyLimit is int && data.dailyLimit >= 0)) &&
+             (!('dailyLimitPerUser' in data) || (data.dailyLimitPerUser is int && data.dailyLimitPerUser >= 0)) &&
+             (!('taxPercent' in data) || (data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 100)) &&
+             (!('basePricePKR' in data) || (data.basePricePKR is number && data.basePricePKR >= 0)) &&
+             (!('totalClientPricePKR' in data) || (data.totalClientPricePKR is number && data.totalClientPricePKR >= 0)) &&
+             (!('userSharePKR' in data) || (data.userSharePKR is number && data.userSharePKR >= 0)) &&
+             (!('isActive' in data) || data.isActive is bool);
+    }
+
+    function isValidActiveFeedCampaign(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+             data.targetUrl is string && data.targetUrl.size() >= 1 && data.targetUrl.size() <= 1000 &&
+             data.serviceId is string && data.serviceId.size() >= 1 && data.serviceId.size() <= 80 &&
+             data.status in ['active', 'completed', 'paused'] &&
+             data.autoHidden is bool &&
+             data.isBoostedCampaign is bool &&
+             (!('isGiftCampaign' in data) || data.isGiftCampaign is bool) &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 80)) &&
+             (!('chargedAmountPKR' in data) || (data.chargedAmountPKR is number && data.chargedAmountPKR >= 0)) &&
+             (!('channelOrAppName' in data) || (data.channelOrAppName is string && data.channelOrAppName.size() <= 140)) &&
+             (!('platform' in data) || (data.platform is string && data.platform.size() <= 60)) &&
+             (!('targetQuantity' in data) || (data.targetQuantity is int && data.targetQuantity >= 1)) &&
+             (!('currentProgress' in data) || (data.currentProgress is int && data.currentProgress >= 0)) &&
+             (!('userRewardPKR' in data) || (data.userRewardPKR is number && data.userRewardPKR >= 0));
+    }
+
+    function isValidCampaign(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+             data.targetUrl is string && data.targetUrl.size() >= 4 && data.targetUrl.size() <= 1000 &&
+             data.serviceId is string && data.serviceId.size() >= 1 && data.serviceId.size() <= 80 &&
+             data.quantity is int && data.quantity >= 1 && data.quantity <= 1000000 &&
+             data.currentProgress is int && data.currentProgress >= 0 &&
+             data.totalPayablePKR is number && data.totalPayablePKR >= 0 &&
+             data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 80 &&
+             data.transactionId is string && data.transactionId.size() >= 2 && data.transactionId.size() <= 120 &&
+             data.senderAccountTitle is string && data.senderAccountTitle.size() >= 1 && data.senderAccountTitle.size() <= 120 &&
+             data.senderAccountNumber is string && data.senderAccountNumber.size() >= 3 && data.senderAccountNumber.size() <= 80 &&
+             data.isBoostedCampaign is bool &&
+             data.status in ['pending_approval', 'active', 'completed', 'rejected'] &&
+             data.autoHidden is bool &&
+             (!('isGiftCampaign' in data) || data.isGiftCampaign is bool) &&
+             (!('chargedAmountPKR' in data) || (data.chargedAmountPKR is number && data.chargedAmountPKR >= 0)) &&
+             (!('taxPercent' in data) || (data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 100)) &&
+             (!('channelOrAppName' in data) || (data.channelOrAppName is string && data.channelOrAppName.size() <= 140)) &&
+             (!('platform' in data) || (data.platform is string && data.platform.size() <= 60)) &&
+             (!('basePricePKR' in data) || (data.basePricePKR is number && data.basePricePKR >= 0)) &&
+             (!('taxAmountPKR' in data) || (data.taxAmountPKR is number && data.taxAmountPKR >= 0)) &&
+             (!('boostingFeePKR' in data) || (data.boostingFeePKR is number && data.boostingFeePKR >= 0)) &&
+             (!('clientName' in data) || (data.clientName is string && data.clientName.size() <= 120)) &&
+             (!('clientEmail' in data) || (data.clientEmail is string && data.clientEmail.size() <= 160)) &&
+             (!('paymentProofImage' in data) || (data.paymentProofImage is string && data.paymentProofImage.size() <= 700000)) &&
+             (!('paymentReceiptUrl' in data) || (data.paymentReceiptUrl is string && data.paymentReceiptUrl.size() <= 1000));
+    }
+
+    function isValidProofHash(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.imageHash is string && data.imageHash.size() >= 16 && data.imageHash.size() <= 128 &&
+             data.submissionId is string && isValidId(data.submissionId) &&
+             data.campaignId is string && data.campaignId.size() >= 1 && data.campaignId.size() <= 128;
+    }
+
+    function isValidTaskSubmission(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.campaignId is string && data.campaignId.size() >= 1 && data.campaignId.size() <= 128 &&
+             data.serviceId is string && data.serviceId.size() >= 1 && data.serviceId.size() <= 80 &&
+             data.imageHash is string && data.imageHash.size() >= 16 && data.imageHash.size() <= 128 &&
+             data.rewardAmountPKR is number && data.rewardAmountPKR >= 0 && data.rewardAmountPKR <= 10000 &&
+             data.status in ['PENDING_VERIFICATION', 'APPROVED', 'REJECTED'] &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128)) &&
+             (!('submissionKey' in data) || (data.submissionKey is string && data.submissionKey.size() >= 1 && data.submissionKey.size() <= 200)) &&
+             (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+             (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+             (!('taskId' in data) || (data.taskId is string && data.taskId.size() <= 128)) &&
+             (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 1000)) &&
+             (!('screenshotUrl' in data) || (data.screenshotUrl is string && data.screenshotUrl.size() <= 700000)) &&
+             (!('proofNotes' in data) || (data.proofNotes is string && data.proofNotes.size() <= 500));
+    }
+
+    function isValidUserAccount(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128)) &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 120)) &&
+             (!('role' in data) || data.role in ['user', 'member', 'admin']) &&
+             (!('accountType' in data) || data.accountType in ['earner', 'channel_owner', 'both']) &&
+             (!('authProvider' in data) || data.authProvider in ['google', 'gmail_otp']) &&
+             (!('emailVerified' in data) || data.emailVerified is bool) &&
+             (!('isSuspended' in data) || data.isSuspended is bool) &&
+             (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64));
+    }
+
+    function isValidUserWallet(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.referralCode is string && data.referralCode.size() >= 3 && data.referralCode.size() <= 40 &&
+             data.balancePKR is number && data.balancePKR >= 0 &&
+             data.pendingEarningsPKR is number && data.pendingEarningsPKR >= 0 &&
+             data.totalEarnedPKR is number && data.totalEarnedPKR >= 0 &&
+             (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128)) &&
+             (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+             (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 240)) &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
+             (!('cnic' in data) || (data.cnic is string && data.cnic.size() <= 20)) &&
+             (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&
+             (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 40)) &&
+             (!('approvedTasksCount' in data) || (data.approvedTasksCount is int && data.approvedTasksCount >= 0)) &&
+             (!('pendingTasksCount' in data) || (data.pendingTasksCount is int && data.pendingTasksCount >= 0)) &&
+             (!('rejectedTasksCount' in data) || (data.rejectedTasksCount is int && data.rejectedTasksCount >= 0)) &&
+             (!('todayCompletedTasks' in data) || (data.todayCompletedTasks is int && data.todayCompletedTasks >= 0)) &&
+             (!('todayLastActiveDate' in data) || (data.todayLastActiveDate is string && data.todayLastActiveDate.size() <= 20)) &&
+             (!('totalReferrals' in data) || (data.totalReferrals is int && data.totalReferrals >= 0)) &&
+             (!('activeReferees' in data) || (data.activeReferees is int && data.activeReferees >= 0)) &&
+             (!('referralBonusPKR' in data) || (data.referralBonusPKR is number && data.referralBonusPKR >= 0)) &&
+             (!('referralCommissionPKR' in data) || (data.referralCommissionPKR is number && data.referralCommissionPKR >= 0)) &&
+             (!('dailyTaskCounts' in data) || data.dailyTaskCounts is map) &&
+             (!('unfollowPenaltyCount' in data) || (data.unfollowPenaltyCount is int && data.unfollowPenaltyCount >= 0)) &&
+             (!('penaltyFinesPKR' in data) || (data.penaltyFinesPKR is number && data.penaltyFinesPKR >= 0)) &&
+             (!('totalFinesDeductedPKR' in data) || (data.totalFinesDeductedPKR is number && data.totalFinesDeductedPKR >= 0));
+    }
+
+    function isValidPayout(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.amountPKR is number && data.amountPKR >= 100 && data.amountPKR <= 1000000 &&
+             data.currency == 'PKR' &&
+             data.paymentMethod is string && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 80 &&
+             data.accountTitle is string && data.accountTitle.size() >= 2 && data.accountTitle.size() <= 120 &&
+             data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 80 &&
+             data.status in ['Pending', 'Paid', 'Rejected'] &&
+             (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+             (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+             (!('userNotice' in data) || (data.userNotice is string && data.userNotice.size() <= 300));
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /admins/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    match /userAccounts/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) &&
+                    (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+                       isValidId(uid) &&
+                       request.auth.uid == uid &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().role == 'user' &&
+                       incoming().isSuspended == false &&
+                       incoming().emailVerified == true &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().keys().hasAll([
+                         'userId', 'ownerUid', 'email', 'role', 'emailVerified', 'isSuspended', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'ownerUid', 'email', 'name', 'role', 'accountType',
+                         'authProvider', 'emailVerified', 'isSuspended', 'lastLoginAt',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserAccount(incoming());
+      allow update: if isValidId(uid) &&
+                       isValidUserAccount(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isVerifiedUser() &&
+                           request.auth.uid == uid &&
+                           incoming().ownerUid == existing().ownerUid &&
+                           incoming().userId == existing().userId &&
+                           incoming().role == existing().role &&
+                           incoming().isSuspended == existing().isSuspended &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'email', 'accountType', 'authProvider', 'lastLoginAt', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if false;
+    }
+
+    match /pricingCatalog/{serviceId} {
+      // PII-free public service catalog for live pricing & daily limits even when Admin tab is closed
+      allow get: if isValidId(serviceId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(serviceId) && isValidPricingPlan(incoming());
+      allow delete: if false;
+    }
+
+    match /activeFeedCampaigns/{campaignId} {
+      // PII-free public active earner feed strictly filtered to status == 'active' && autoHidden == false
+      allow get: if isValidId(campaignId) &&
+                    ((existing().status == 'active' && existing().autoHidden == false) || isAdmin());
+      allow list: if (existing().status == 'active' && existing().autoHidden == false) || isAdmin();
+      allow create, update: if isAdmin() && isValidId(campaignId) && isValidActiveFeedCampaign(incoming());
+      allow delete: if isAdmin() && isValidId(campaignId);
+    }
+
+    match /campaigns/{campaignId} {
+      allow get: if isVerifiedUser() && isValidId(campaignId) &&
+                    (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+                     (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(campaignId) &&
+                       isValidCampaign(incoming()) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         isAdmin() ||
+                         (
+                           isVerifiedUser() &&
+                           incoming().ownerUid == request.auth.uid &&
+                           incoming().status == 'pending_approval' &&
+                           incoming().currentProgress == 0 &&
+                           incoming().autoHidden == false &&
+                           incoming().totalPayablePKR > 0 &&
+                           (!('isGiftCampaign' in incoming()) || incoming().isGiftCampaign == false) &&
+                           (!('chargedAmountPKR' in incoming()) || incoming().chargedAmountPKR > 0) &&
+                           incoming().keys().hasAll([
+                             'ownerUid', 'title', 'targetUrl', 'serviceId', 'quantity',
+                             'currentProgress', 'totalPayablePKR', 'paymentMethod', 'transactionId',
+                             'senderAccountTitle', 'senderAccountNumber', 'status', 'autoHidden',
+                             'isBoostedCampaign', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'ownerUid', 'title', 'channelOrAppName', 'targetUrl', 'serviceId',
+                             'platform', 'quantity', 'currentProgress', 'basePricePKR', 'taxPercent',
+                             'taxAmountPKR', 'boostingFeePKR', 'totalPayablePKR', 'chargedAmountPKR',
+                             'clientName', 'clientEmail', 'paymentMethod', 'transactionId',
+                             'senderAccountTitle', 'senderAccountNumber', 'paymentProofImage',
+                             'paymentReceiptUrl', 'isBoostedCampaign', 'isGiftCampaign',
+                             'status', 'autoHidden', 'createdAt', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow update: if isAdmin() &&
+                       isValidId(campaignId) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidCampaign(incoming());
+      allow delete: if false;
+    }
+
+    match /proofHashes/{imageHash} {
+      allow get: if isVerifiedUser() && isValidId(imageHash);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+                       isValidId(imageHash) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().imageHash == imageHash &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().keys().hasAll(['userId', 'imageHash', 'submissionId', 'campaignId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'imageHash', 'submissionId', 'campaignId', 'createdAt']) &&
+                       isValidProofHash(incoming()) &&
+                       existsAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().submissionId));
+      allow update, delete: if false;
+    }
+
+    match /taskSubmissions/{submissionId} {
+      allow get: if isVerifiedUser() && isValidId(submissionId) &&
+                    (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+                     (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+                       isValidId(submissionId) &&
+                       incoming().userId == request.auth.uid &&
+                       (!('ownerUid' in incoming()) || incoming().ownerUid == request.auth.uid) &&
+                       incoming().status == 'PENDING_VERIFICATION' &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
+                       incoming().keys().hasAll([
+                         'userId', 'campaignId', 'serviceId', 'imageHash',
+                         'status', 'rewardAmountPKR', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'ownerUid', 'submissionKey', 'userName', 'userEmail',
+                         'campaignId', 'taskId', 'serviceId', 'proofUrl', 'screenshotUrl',
+                         'proofNotes', 'imageHash', 'rewardAmountPKR', 'status',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTaskSubmission(incoming()) &&
+                       existsAfter(/databases/$(database)/documents/proofHashes/$(incoming().imageHash));
+      allow update: if isAdmin() &&
+                       isValidId(submissionId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTaskSubmission(incoming());
+      allow delete: if false;
+    }
+
+    match /userWallets/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) &&
+                    (request.auth.uid == uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+                     (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+                       isValidId(uid) &&
+                       request.auth.uid == uid &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().balancePKR == 0 &&
+                       incoming().pendingEarningsPKR == 0 &&
+                       incoming().totalEarnedPKR == 0 &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().keys().hasAll([
+                         'ownerUid', 'referralCode', 'balancePKR',
+                         'pendingEarningsPKR', 'totalEarnedPKR', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'ownerUid', 'userName', 'userEmail', 'address', 'phoneNumber', 'cnic',
+                         'deviceId', 'referralCode', 'referredByCode', 'balancePKR',
+                         'pendingEarningsPKR', 'totalEarnedPKR', 'approvedTasksCount',
+                         'pendingTasksCount', 'rejectedTasksCount', 'todayCompletedTasks',
+                         'todayLastActiveDate', 'totalReferrals',
+                         'activeReferees', 'referralBonusPKR', 'referralCommissionPKR',
+                         'dailyTaskCounts', 'unfollowPenaltyCount', 'penaltyFinesPKR',
+                         'totalFinesDeductedPKR', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserWallet(incoming());
+      allow update: if isValidId(uid) &&
+                       isValidUserWallet(incoming()) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         isAdmin() ||
+                         (
+                           isVerifiedUser() &&
+                           request.auth.uid == uid &&
+                           incoming().balancePKR == existing().balancePKR &&
+                           incoming().pendingEarningsPKR == existing().pendingEarningsPKR &&
+                           incoming().totalEarnedPKR == existing().totalEarnedPKR &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'userName', 'userEmail', 'address', 'phoneNumber', 'cnic',
+                             'deviceId', 'referredByCode', 'todayCompletedTasks',
+                             'todayLastActiveDate', 'dailyTaskCounts', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if false;
+    }
+
+    match /payouts/{payoutId} {
+      allow get: if isVerifiedUser() && isValidId(payoutId) &&
+                    (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+                     (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+                       isValidId(payoutId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().amountPKR is number && incoming().amountPKR >= 100 &&
+                       incoming().currency == 'PKR' &&
+                       incoming().status == 'Pending' &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().keys().hasAll([
+                         'ownerUid', 'amountPKR', 'currency', 'paymentMethod',
+                         'accountTitle', 'accountNumber', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerUid', 'userName', 'userEmail', 'amountPKR', 'currency',
+                         'paymentMethod', 'accountTitle', 'accountNumber', 'status',
+                         'userNotice', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidPayout(incoming());
+      allow update: if isAdmin() &&
+                       isValidId(payoutId) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidPayout(incoming());
+      allow delete: if false;
+    }
+  }
+}
