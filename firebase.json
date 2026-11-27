@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-socialclintapp-1b922d75-8b5e-46e3-95d4-e439d9a14d70",
+      "database": "ai-studio-monetizeprosocia-54b23ab1-2fc4-4def-a39d-b9fb38b8588c",
       "rules": "firestore.rules"
     }
   ],

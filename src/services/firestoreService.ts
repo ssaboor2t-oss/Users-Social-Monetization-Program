@@ -160,6 +160,9 @@ function requireVerifiedUid(): string {
 }
 
 export function observePricingCatalog(onData: (plans: FsPricingPlan[]) => void): Unsubscribe {
+  if (!auth.currentUser) {
+    return () => {};
+  }
   const path = 'pricingCatalog';
   return onSnapshot(
     collection(db, path),
@@ -194,6 +197,9 @@ export function observePricingCatalog(onData: (plans: FsPricingPlan[]) => void):
 }
 
 export function observeActiveFeedCampaigns(onData: (items: FsActiveFeedCampaign[]) => void): Unsubscribe {
+  if (!auth.currentUser) {
+    return () => {};
+  }
   const path = 'activeFeedCampaigns';
   const q = query(
     collection(db, path),

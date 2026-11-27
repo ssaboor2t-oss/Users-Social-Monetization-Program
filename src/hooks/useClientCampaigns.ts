@@ -231,8 +231,11 @@ export function useClientCampaigns(params: {
     [subtotalPrice, taxPrice, boostFee]
   );
 
-  // Live Firestore pricing & campaigns observers
+  // Live Firestore pricing & campaigns observers (authenticated Firebase user only)
   useEffect(() => {
+    if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+      return;
+    }
     const unsubs: (() => void)[] = [];
     unsubs.push(
       fsService.observePricingCatalog((fsPlans) => {
@@ -243,12 +246,11 @@ export function useClientCampaigns(params: {
       })
     );
 
-    if (isFirebaseUser && userId && fsService.isCloudUserVerified(userId)) {
-      unsubs.push(
-        fsService.observeUserAccount(userId, (account) => {
-          setIsSuspended(account?.isSuspended === true);
-        })
-      );
+    unsubs.push(
+      fsService.observeUserAccount(userId, (account) => {
+        setIsSuspended(account?.isSuspended === true);
+      })
+    );
       unsubs.push(
         fsService.observeUserCampaigns(userId, (fsCampaigns) => {
           const mapped: ClientCampaign[] = fsCampaigns.map((fc) => {
@@ -313,7 +315,6 @@ export function useClientCampaigns(params: {
           }
         })
       );
-    }
     return () => {
       unsubs.forEach((u) => u());
     };

@@ -575,8 +575,11 @@ export function useEarnDashboard(params: {
     });
   }, []);
 
-  // Firestore real-time streams + API fallback
+  // Firestore real-time streams (authenticated Firebase user only; REST API serves fallback/public feed)
   useEffect(() => {
+    if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+      return;
+    }
     const unsubs: (() => void)[] = [];
 
     unsubs.push(
@@ -640,13 +643,12 @@ export function useEarnDashboard(params: {
       })
     );
 
-    if (isFirebaseUser && userId && fsService.isCloudUserVerified(userId)) {
-      void fsService.upsertUserAccount({
-        email: userEmail || '',
-        name: userName || 'Boss Earner',
-        accountType: 'both',
-        authProvider: 'google',
-      });
+    void fsService.upsertUserAccount({
+      email: userEmail || '',
+      name: userName || 'Boss Earner',
+      accountType: 'both',
+      authProvider: 'google',
+    });
       void fsService.ensureUserWalletInitialized({
         deviceId,
         userName: userName || 'Boss Earner',
@@ -725,7 +727,6 @@ export function useEarnDashboard(params: {
           }));
         })
       );
-    }
 
     return () => {
       unsubs.forEach((u) => u());
