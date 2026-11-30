@@ -51,6 +51,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   onNotify,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const handleCopy = (id: string, text: string, label: string) => {
     void navigator.clipboard?.writeText(text);
@@ -186,27 +187,46 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
             <span>Sign Out</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (
-                window.confirm(
-                  'Kya aap waqai apna Boss Social account aur saara data delete karna chahte hain? Yeh amal wapas nahi ho sakta.'
-                )
-              ) {
-                storage.clearBackendAuthSession();
-                storage.clearUser();
-                localStorage.removeItem(`boss_social_v2_kyc_profile_${userId}`);
-                storage.clearSecurityPassword(userId);
-                onSignOut();
-                onNotify('Account successfully delete kar diya gaya.');
-              }
-            }}
-            className="flex items-center justify-center gap-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-400/50 text-red-300 font-bold text-xs py-2.5 px-4 transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-4 h-4" />
-            <span>Delete Account</span>
-          </button>
+          {!confirmDelete ? (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              className="flex items-center justify-center gap-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-400/50 text-red-300 font-bold text-xs py-2.5 px-4 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Delete Account</span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  storage.clearBackendAuthSession(true);
+                  storage.clearUser();
+                  try {
+                    window.localStorage.removeItem(`boss_social_v2_kyc_profile_${userId}`);
+                  } catch {
+                    // ignore
+                  }
+                  storage.clearSecurityPassword(userId);
+                  setConfirmDelete(false);
+                  onSignOut();
+                  onNotify('Account successfully delete kar diya gaya.');
+                }}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-red-500 hover:bg-red-400 text-white font-extrabold text-xs py-2.5 px-3.5 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Confirm Delete</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(false)}
+                className="rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-[#334155] text-slate-300 font-bold text-xs py-2.5 px-3 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
         </div>
       </section>
 

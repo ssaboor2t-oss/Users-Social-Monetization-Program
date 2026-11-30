@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  increment,
   onSnapshot,
   query,
   serverTimestamp,
@@ -14,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { currentPktDateString, safeNum, safeStr } from '../utils/crypto';
+import * as storage from '../utils/storage';
 
 export interface FsPricingPlan {
   id: string;
@@ -23,7 +25,7 @@ export interface FsPricingPlan {
   unitMultiplier?: number;
   ratePerActionPKR: number;
   basePricePKR: number;
-  taxPKR: number;
+  taxAmountPKR: number;
   taxPercent?: number;
   totalClientPricePKR: number;
   minQuantity: number;
@@ -39,6 +41,7 @@ export interface FsActiveFeedCampaign {
   title: string;
   channelOrAppName: string;
   targetUrl: string;
+  targetUrls?: string[];
   serviceId: string;
   platform: string;
   targetQuantity: number;
@@ -59,9 +62,10 @@ export interface FsCampaign {
   title: string;
   channelOrAppName: string;
   targetUrl: string;
+  targetUrls?: string[];
   serviceId: string;
   platform: string;
-  quantity: number;
+  targetQuantity: number;
   currentProgress: number;
   basePricePKR: number;
   taxPercent?: number;
@@ -111,6 +115,7 @@ export interface FsUserWallet {
   deviceId: string;
   referralCode: string;
   referredByCode?: string;
+  referredByUid?: string;
   balancePKR: number;
   pendingEarningsPKR: number;
   totalEarnedPKR: number;
@@ -119,14 +124,28 @@ export interface FsUserWallet {
   rejectedTasksCount: number;
   todayCompletedTasks: number;
   todayLastActiveDate: string;
-  totalReferrals: number;
+  totalReferralsCount: number;
   activeReferees: number;
-  referralBonusPKR: number;
+  referralBonusEarnedPKR: number;
   referralCommissionPKR: number;
   dailyTaskCounts: Record<string, number>;
   unfollowPenaltyCount: number;
   penaltyFinesPKR: number;
   totalFinesDeductedPKR: number;
+  hasPurchasedMin200Package: boolean;
+}
+
+export interface FsReferral {
+  id: string;
+  refereeUid: string;
+  refereeName: string;
+  referrerUid: string;
+  referralCode: string;
+  status: 'active' | 'qualified' | 'pending';
+  isActive: boolean;
+  referralBonusEarnedPKR: number;
+  approvedTasksCount: number;
+  createdAt?: Timestamp | null;
 }
 
 export interface FsPayout {
@@ -159,6 +178,20 @@ function requireVerifiedUid(): string {
   return user.uid;
 }
 
+function isPermissionDeniedError(error: unknown): boolean {
+  if (!error) return false;
+  const code =
+    typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code || '') : '';
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    code.includes('permission-denied') ||
+    msg.toLowerCase().includes('missing or insufficient permissions') ||
+    msg.toLowerCase().includes('permission_denied')
+  );
+}
+
+let userAccountsPermissionDenied = false;
+
 export function observePricingCatalog(onData: (plans: FsPricingPlan[]) => void): Unsubscribe {
   if (!auth.currentUser) {
     return () => {};
@@ -177,7 +210,7 @@ export function observePricingCatalog(onData: (plans: FsPricingPlan[]) => void):
           unitMultiplier: typeof raw.unitMultiplier === 'number' ? raw.unitMultiplier : undefined,
           ratePerActionPKR: safeNum(raw.ratePerActionPKR, 0),
           basePricePKR: safeNum(raw.basePricePKR, 0),
-          taxPKR: safeNum(raw.taxPKR, 0),
+          taxAmountPKR: safeNum(raw.taxAmountPKR, 0),
           taxPercent: typeof raw.taxPercent === 'number' ? raw.taxPercent : undefined,
           totalClientPricePKR: safeNum(raw.totalClientPricePKR, 0),
           minQuantity: safeNum(raw.minQuantity, 100),
@@ -191,7 +224,9 @@ export function observePricingCatalog(onData: (plans: FsPricingPlan[]) => void):
       onData(plans);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path, false);
+      if (!isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.LIST, path, false);
+      }
     }
   );
 }
@@ -212,11 +247,19 @@ export function observeActiveFeedCampaigns(onData: (items: FsActiveFeedCampaign[
       const list: FsActiveFeedCampaign[] = snapshot.docs
         .map((d) => {
           const raw = d.data();
+          const parsedUrls = Array.isArray(raw.targetUrls)
+            ? raw.targetUrls
+                .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+                .map((u) => u.trim().slice(0, 1000))
+                .slice(0, 10)
+            : undefined;
+          const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
           return {
             id: d.id,
             title: safeStr(raw.title),
             channelOrAppName: safeStr(raw.channelOrAppName),
-            targetUrl: safeStr(raw.targetUrl),
+            targetUrl: primaryUrl,
+            targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
             serviceId: safeStr(raw.serviceId),
             platform: safeStr(raw.platform, 'youtube'),
             targetQuantity: safeNum(raw.targetQuantity, 1000),
@@ -241,7 +284,9 @@ export function observeActiveFeedCampaigns(onData: (items: FsActiveFeedCampaign[
       onData(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path, false);
+      if (!isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.LIST, path, false);
+      }
     }
   );
 }
@@ -255,15 +300,23 @@ export function observeUserCampaigns(ownerUid: string, onData: (items: FsCampaig
       const list: FsCampaign[] = snapshot.docs
         .map((d) => {
           const raw = d.data();
+          const parsedUrls = Array.isArray(raw.targetUrls)
+            ? raw.targetUrls
+                .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+                .map((u) => u.trim().slice(0, 1000))
+                .slice(0, 10)
+            : undefined;
+          const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
           return {
             id: d.id,
             ownerUid: safeStr(raw.ownerUid),
             title: safeStr(raw.title),
             channelOrAppName: safeStr(raw.channelOrAppName),
-            targetUrl: safeStr(raw.targetUrl),
+            targetUrl: primaryUrl,
+            targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
             serviceId: safeStr(raw.serviceId),
             platform: safeStr(raw.platform, 'youtube'),
-            quantity: safeNum(raw.quantity, 1000),
+            targetQuantity: safeNum(raw.targetQuantity, 1000),
             currentProgress: safeNum(raw.currentProgress, 0),
             basePricePKR: safeNum(raw.basePricePKR, 0),
             taxPercent: typeof raw.taxPercent === 'number' ? raw.taxPercent : undefined,
@@ -291,7 +344,7 @@ export function observeUserCampaigns(ownerUid: string, onData: (items: FsCampaig
       onData(list);
     },
     (error) => {
-      if (auth.currentUser?.uid === ownerUid) {
+      if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
         handleFirestoreError(error, OperationType.LIST, path, false);
       }
     }
@@ -308,14 +361,21 @@ export async function createCampaignInFirestore(
       ? documentId
       : `cmp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const docRef = doc(db, 'campaigns', safeDocId);
+  const cleanTargetUrls = Array.isArray(campaign.targetUrls)
+    ? campaign.targetUrls
+        .filter((u): u is string => typeof u === 'string' && u.trim().length >= 4)
+        .map((u) => u.trim().slice(0, 1000))
+        .slice(0, 10)
+    : [];
+  const primaryUrl = (cleanTargetUrls[0] || campaign.targetUrl).slice(0, 1000);
   const payload: Record<string, unknown> = {
     ownerUid: uid,
     title: campaign.title.slice(0, 180),
     channelOrAppName: (campaign.channelOrAppName || '@BossClient').slice(0, 140),
-    targetUrl: campaign.targetUrl.slice(0, 1000),
+    targetUrl: primaryUrl,
     serviceId: campaign.serviceId.slice(0, 80),
     platform: campaign.platform.slice(0, 60),
-    quantity: Math.max(1, Math.round(campaign.quantity)),
+    targetQuantity: Math.max(1, Math.round(campaign.targetQuantity)),
     currentProgress: 0,
     basePricePKR: campaign.basePricePKR,
     taxAmountPKR: campaign.taxAmountPKR,
@@ -334,6 +394,9 @@ export async function createCampaignInFirestore(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (cleanTargetUrls.length > 0) {
+    payload.targetUrls = cleanTargetUrls;
+  }
   if (typeof campaign.taxPercent === 'number') payload.taxPercent = campaign.taxPercent;
   if (campaign.clientEmail) payload.clientEmail = campaign.clientEmail.slice(0, 160);
   if (campaign.paymentProofImage && campaign.paymentProofImage.length <= 650000) {
@@ -354,6 +417,9 @@ export async function createCampaignInFirestore(
 
 export async function submitTaskProofAtomic(params: {
   campaignId: string;
+  campaignTitle: string;
+  platform: string;
+  metric: string;
   taskId: string;
   serviceId: string;
   proofUrl: string;
@@ -387,6 +453,9 @@ export async function submitTaskProofAtomic(params: {
     userName: (params.userName || 'Earner').slice(0, 120),
     userEmail: (params.userEmail || 'earner@gmail.com').slice(0, 160),
     campaignId: params.campaignId.slice(0, 128),
+    campaignTitle: (params.campaignTitle || 'Boss Social Campaign').slice(0, 180),
+    platform: (params.platform || 'youtube').slice(0, 60),
+    metric: (params.metric || 'views').slice(0, 80),
     taskId: params.taskId.slice(0, 128),
     serviceId: params.serviceId.slice(0, 80),
     proofUrl: params.proofUrl.slice(0, 1000),
@@ -435,6 +504,7 @@ export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWalle
         deviceId: safeStr(raw.deviceId),
         referralCode: safeStr(raw.referralCode),
         referredByCode: typeof raw.referredByCode === 'string' ? raw.referredByCode : undefined,
+        referredByUid: typeof raw.referredByUid === 'string' ? raw.referredByUid : undefined,
         balancePKR: safeNum(raw.balancePKR, 0),
         pendingEarningsPKR: safeNum(raw.pendingEarningsPKR, 0),
         totalEarnedPKR: safeNum(raw.totalEarnedPKR, 0),
@@ -443,18 +513,19 @@ export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWalle
         rejectedTasksCount: safeNum(raw.rejectedTasksCount, 0),
         todayCompletedTasks: safeNum(raw.todayCompletedTasks, 0),
         todayLastActiveDate: safeStr(raw.todayLastActiveDate),
-        totalReferrals: safeNum(raw.totalReferrals, 0),
+        totalReferralsCount: safeNum(raw.totalReferralsCount, 0),
         activeReferees: safeNum(raw.activeReferees, 0),
-        referralBonusPKR: safeNum(raw.referralBonusPKR, 0),
+        referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR, 0),
         referralCommissionPKR: safeNum(raw.referralCommissionPKR, 0),
         dailyTaskCounts,
         unfollowPenaltyCount: safeNum(raw.unfollowPenaltyCount, 0),
         penaltyFinesPKR: safeNum(raw.penaltyFinesPKR, 0),
         totalFinesDeductedPKR: safeNum(raw.totalFinesDeductedPKR, 0),
+        hasPurchasedMin200Package: Boolean(raw.hasPurchasedMin200Package),
       });
     },
     (error) => {
-      if (auth.currentUser?.uid === ownerUid) {
+      if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
         handleFirestoreError(error, OperationType.GET, path, false);
       }
     }
@@ -462,6 +533,9 @@ export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWalle
 }
 
 export function observeUserAccount(ownerUid: string, onData: (account: FsUserAccount | null) => void): Unsubscribe {
+  if (userAccountsPermissionDenied || !isCloudUserVerified(ownerUid)) {
+    return () => {};
+  }
   const path = `userAccounts/${ownerUid}`;
   return onSnapshot(
     doc(db, 'userAccounts', ownerUid),
@@ -486,6 +560,11 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
       });
     },
     (error) => {
+      if (isPermissionDeniedError(error)) {
+        userAccountsPermissionDenied = true;
+        onData(null);
+        return;
+      }
       if (auth.currentUser?.uid === ownerUid) {
         handleFirestoreError(error, OperationType.GET, path, false);
       }
@@ -499,6 +578,7 @@ export async function upsertUserAccount(params: {
   accountType?: 'earner' | 'channel_owner' | 'both';
   authProvider?: 'google' | 'gmail_otp';
 }): Promise<void> {
+  if (userAccountsPermissionDenied || !isCloudUserVerified()) return;
   const uid = requireVerifiedUid();
   const docRef = doc(db, 'userAccounts', uid);
   const safeEmail = (params.email.trim() || auth.currentUser?.email || 'user@gmail.com').slice(0, 160);
@@ -535,8 +615,81 @@ export async function upsertUserAccount(params: {
       });
     }
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      userAccountsPermissionDenied = true;
+      return;
+    }
     handleFirestoreError(error, OperationType.WRITE, `userAccounts/${uid}`, false);
   }
+}
+
+async function ensureReferralCodeRegistered(
+  rawCode: string,
+  ownerUid: string,
+  ownerName: string
+): Promise<void> {
+  const code = storage.normalizeReferralCode(rawCode);
+  if (!code || !/^[a-zA-Z0-9_-]+$/.test(code)) return;
+  try {
+    const codeRef = doc(db, 'referralCodes', code);
+    const snap = await getDoc(codeRef);
+    if (!snap.exists()) {
+      await setDoc(codeRef, {
+        code,
+        ownerUid,
+        ownerName: (ownerName.trim() || 'Boss Member').slice(0, 120),
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // non-fatal lookup cache registration
+  }
+}
+
+export function observeUserReferrals(
+  referrerUid: string,
+  onData: (items: FsReferral[]) => void
+): Unsubscribe {
+  if (!isCloudUserVerified(referrerUid)) {
+    return () => {};
+  }
+  const path = 'referrals';
+  const q = query(collection(db, path), where('referrerUid', '==', referrerUid));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: FsReferral[] = snapshot.docs
+        .map((d) => {
+          const raw = d.data();
+          const rawStatus = safeStr(raw.status, 'active').toLowerCase();
+          const status: FsReferral['status'] =
+            rawStatus === 'qualified'
+              ? 'qualified'
+              : rawStatus === 'pending'
+                ? 'pending'
+                : 'active';
+          return {
+            id: d.id,
+            refereeUid: safeStr(raw.refereeUid, d.id),
+            refereeName: safeStr(raw.refereeName, 'Boss Member'),
+            referrerUid: safeStr(raw.referrerUid, referrerUid),
+            referralCode: safeStr(raw.referralCode),
+            status,
+            isActive: raw.isActive !== false,
+            referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR, 0),
+            approvedTasksCount: safeNum(raw.approvedTasksCount, 0),
+            createdAt: (raw.createdAt as Timestamp | null) ?? null,
+          };
+        })
+        .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      onData(list);
+    },
+    (error) => {
+      if (auth.currentUser?.uid === referrerUid && !isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.LIST, path, false);
+      }
+    }
+  );
 }
 
 export async function ensureUserWalletInitialized(params: {
@@ -548,16 +701,40 @@ export async function ensureUserWalletInitialized(params: {
   const uid = requireVerifiedUid();
   const docRef = doc(db, 'userWallets', uid);
   const todayDate = currentPktDateString();
+  const myDefaultCode = `BOSS-${uid.slice(-6).toUpperCase()}`;
+  const safeName = (params.userName || 'Boss Earner').slice(0, 120);
+
   try {
     const snap = await getDoc(docRef);
     if (!snap.exists()) {
+      const candidateRefCode = storage.normalizeReferralCode(
+        params.referredByCode || storage.getPendingReferralCode()
+      );
+      const validExternalRefCode =
+        candidateRefCode && candidateRefCode !== myDefaultCode ? candidateRefCode : null;
+
+      let resolvedInviterUid: string | null = null;
+      if (validExternalRefCode) {
+        try {
+          const codeSnap = await getDoc(doc(db, 'referralCodes', validExternalRefCode));
+          if (codeSnap.exists()) {
+            const ownerUid = safeStr(codeSnap.get('ownerUid'));
+            if (ownerUid && ownerUid !== uid) {
+              resolvedInviterUid = ownerUid;
+            }
+          }
+        } catch {
+          // ignore lookup failure and still persist referredByCode if available
+        }
+      }
+
       const payload: Record<string, unknown> = {
         userId: uid,
         ownerUid: uid,
-        userName: (params.userName || 'Boss Earner').slice(0, 120),
+        userName: safeName,
         userEmail: (params.userEmail || 'user@gmail.com').slice(0, 160),
         deviceId: params.deviceId.slice(0, 128),
-        referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
+        referralCode: myDefaultCode,
         balancePKR: 0,
         pendingEarningsPKR: 0,
         totalEarnedPKR: 0,
@@ -566,29 +743,71 @@ export async function ensureUserWalletInitialized(params: {
         rejectedTasksCount: 0,
         todayCompletedTasks: 0,
         todayLastActiveDate: todayDate,
-        totalReferrals: 0,
+        totalReferralsCount: 0,
         activeReferees: 0,
-        referralBonusPKR: 0,
+        referralBonusEarnedPKR: 0,
         referralCommissionPKR: 0,
         dailyTaskCounts: {},
         unfollowPenaltyCount: 0,
         penaltyFinesPKR: 0,
         totalFinesDeductedPKR: 0,
+        hasPurchasedMin200Package: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      if (params.referredByCode) {
-        payload.referredByCode = params.referredByCode.slice(0, 40);
+      if (validExternalRefCode) {
+        payload.referredByCode = validExternalRefCode;
       }
-      await setDoc(docRef, payload);
-    } else if (!snap.get('deviceId') && params.deviceId) {
-      await updateDoc(docRef, {
-        deviceId: params.deviceId.slice(0, 128),
-        updatedAt: serverTimestamp(),
-      });
+      if (resolvedInviterUid) {
+        payload.referredByUid = resolvedInviterUid;
+      }
+
+      if (validExternalRefCode && resolvedInviterUid) {
+        try {
+          const batch = writeBatch(db);
+          batch.set(docRef, payload);
+          batch.set(doc(db, 'referrals', uid), {
+            refereeUid: uid,
+            refereeName: safeName,
+            referrerUid: resolvedInviterUid,
+            referralCode: validExternalRefCode,
+            status: 'active',
+            isActive: true,
+            referralBonusEarnedPKR: 0,
+            approvedTasksCount: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'userWallets', resolvedInviterUid), {
+            totalReferralsCount: increment(1),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        } catch {
+          await setDoc(docRef, payload);
+        }
+      } else {
+        await setDoc(docRef, payload);
+      }
+
+      if (validExternalRefCode) {
+        storage.clearPendingReferralCode();
+      }
+      await ensureReferralCodeRegistered(myDefaultCode, uid, safeName);
+    } else {
+      const existingCode = safeStr(snap.get('referralCode')) || myDefaultCode;
+      if (!snap.get('deviceId') && params.deviceId) {
+        await updateDoc(docRef, {
+          deviceId: params.deviceId.slice(0, 128),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await ensureReferralCodeRegistered(existingCode, uid, safeStr(snap.get('userName')) || safeName);
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `userWallets/${uid}`, false);
+    if (!isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.WRITE, `userWallets/${uid}`, false);
+    }
   }
 }
 
@@ -614,7 +833,9 @@ export async function updateUserWalletDailyActivity(params: {
     }
     await updateDoc(docRef, updates);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `userWallets/${uid}`, false);
+    if (!isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.UPDATE, `userWallets/${uid}`, false);
+    }
   }
 }
 
@@ -625,43 +846,22 @@ export async function updateUserKycProfileInFirestore(params: {
   phoneNumber: string;
   cnic: string;
   deviceId: string;
+  referredByCode?: string | null;
 }): Promise<void> {
   const uid = requireVerifiedUid();
   const docRef = doc(db, 'userWallets', uid);
-  const todayDate = currentPktDateString();
   try {
-    const snap = await getDoc(docRef);
+    let snap = await getDoc(docRef);
     if (!snap.exists()) {
-      await setDoc(docRef, {
-        userId: uid,
-        ownerUid: uid,
-        userName: (params.userName.trim() || 'Boss Member').slice(0, 120),
-        userEmail: (params.userEmail.trim() || 'user@gmail.com').slice(0, 160),
-        address: params.address.trim().slice(0, 240),
-        phoneNumber: params.phoneNumber.trim().slice(0, 30),
-        cnic: params.cnic.trim().slice(0, 20),
-        deviceId: params.deviceId.trim().slice(0, 128),
-        referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
-        balancePKR: 0,
-        pendingEarningsPKR: 0,
-        totalEarnedPKR: 0,
-        approvedTasksCount: 0,
-        pendingTasksCount: 0,
-        rejectedTasksCount: 0,
-        todayCompletedTasks: 0,
-        todayLastActiveDate: todayDate,
-        totalReferrals: 0,
-        activeReferees: 0,
-        referralBonusPKR: 0,
-        referralCommissionPKR: 0,
-        dailyTaskCounts: {},
-        unfollowPenaltyCount: 0,
-        penaltyFinesPKR: 0,
-        totalFinesDeductedPKR: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      await ensureUserWalletInitialized({
+        deviceId: params.deviceId,
+        userName: params.userName,
+        userEmail: params.userEmail,
+        referredByCode: params.referredByCode,
       });
-    } else {
+      snap = await getDoc(docRef);
+    }
+    if (snap.exists()) {
       await updateDoc(docRef, {
         userName: (params.userName.trim() || 'Boss Member').slice(0, 120),
         userEmail: (params.userEmail.trim() || 'user@gmail.com').slice(0, 160),
@@ -672,7 +872,9 @@ export async function updateUserKycProfileInFirestore(params: {
       });
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `userWallets/${uid}`, false);
+    if (!isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.WRITE, `userWallets/${uid}`, false);
+    }
   }
 }
 
@@ -705,7 +907,7 @@ export function observeUserPayouts(ownerUid: string, onData: (payouts: FsPayout[
       onData(list);
     },
     (error) => {
-      if (auth.currentUser?.uid === ownerUid) {
+      if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
         handleFirestoreError(error, OperationType.LIST, path, false);
       }
     }

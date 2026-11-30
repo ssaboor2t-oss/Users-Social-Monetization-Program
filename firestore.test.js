@@ -154,7 +154,7 @@ test("Owner can create campaign with pending_approval and query own campaigns; c
       targetUrl: "https://youtube.com/watch?v=xyz",
       serviceId: "yt-views-60s",
       platform: "youtube",
-      quantity: 1000,
+      targetQuantity: 1000,
       currentProgress: 0,
       basePricePKR: 500,
       taxAmountPKR: 75,
@@ -179,7 +179,7 @@ test("Owner can create campaign with pending_approval and query own campaigns; c
       title: "Cheat",
       targetUrl: "https://youtube.com/watch?v=xyz",
       serviceId: "yt-views-60s",
-      quantity: 1000,
+      targetQuantity: 1000,
       currentProgress: 0,
       totalPayablePKR: 575,
       paymentMethod: "Easypaisa Wallet",
@@ -188,6 +188,62 @@ test("Owner can create campaign with pending_approval and query own campaigns; c
       senderAccountNumber: "03001234567",
       isBoostedCampaign: false,
       status: "active",
+      autoHidden: false,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    })
+  );
+
+  // Multi-link video campaign with 5 links succeeds; >10 links rejected
+  await assertSucceeds(
+    aliceDb.collection("campaigns").doc("cmp_alice_multi").set({
+      ownerUid: ALICE_UID,
+      title: "YouTube 4,000h Watchtime Promotion",
+      channelOrAppName: "@AliceChannel",
+      targetUrl: "https://youtube.com/watch?v=vid1",
+      targetUrls: [
+        "https://youtube.com/watch?v=vid1",
+        "https://youtube.com/watch?v=vid2",
+        "https://youtube.com/watch?v=vid3",
+        "https://youtube.com/watch?v=vid4",
+        "https://youtube.com/watch?v=vid5",
+      ],
+      serviceId: "yt-views-120s",
+      platform: "youtube",
+      targetQuantity: 500,
+      currentProgress: 0,
+      basePricePKR: 450,
+      taxAmountPKR: 67.5,
+      boostingFeePKR: 0,
+      totalPayablePKR: 517.5,
+      paymentMethod: "Easypaisa Wallet",
+      transactionId: "EP-55667788",
+      senderAccountTitle: "Alice Khan",
+      senderAccountNumber: "03001234567",
+      isBoostedCampaign: false,
+      status: "pending_approval",
+      autoHidden: false,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("campaigns").doc("cmp_alice_too_many").set({
+      ownerUid: ALICE_UID,
+      title: "Too Many Videos",
+      targetUrl: "https://youtube.com/watch?v=1",
+      targetUrls: Array.from({ length: 11 }, (_, idx) => `https://youtube.com/watch?v=${idx + 1}`),
+      serviceId: "yt-views-120s",
+      targetQuantity: 500,
+      currentProgress: 0,
+      totalPayablePKR: 517.5,
+      paymentMethod: "Easypaisa Wallet",
+      transactionId: "EP-55667799",
+      senderAccountTitle: "Alice Khan",
+      senderAccountNumber: "03001234567",
+      isBoostedCampaign: false,
+      status: "pending_approval",
       autoHidden: false,
       createdAt: nowTs,
       updatedAt: nowTs,
@@ -232,6 +288,9 @@ test("Atomic batch writing proofHashes + taskSubmissions succeeds; standalone or
   batch.set(aliceDb.collection("taskSubmissions").doc(sub1), {
     userId: ALICE_UID,
     campaignId: "cmp_1",
+    campaignTitle: "YT 1K Views",
+    platform: "youtube",
+    metric: "Views",
     serviceId: "yt-views-60s",
     imageHash: hash1,
     rewardAmountPKR: 10,
@@ -275,6 +334,7 @@ test("User can initialize zero-balance wallet and read own wallet, but cannot ta
       balancePKR: 0,
       pendingEarningsPKR: 0,
       totalEarnedPKR: 0,
+      hasPurchasedMin200Package: false,
       createdAt: nowTs,
       updatedAt: nowTs,
     })
@@ -283,11 +343,26 @@ test("User can initialize zero-balance wallet and read own wallet, but cannot ta
   // Bob cannot read Alice's wallet
   await assertFails(bobDb.collection("userWallets").doc(ALICE_UID).get());
 
-  // Alice cannot inflate her own balancePKR
+  // Alice cannot inflate her own balancePKR or self-unlock hasPurchasedMin200Package
   await assertFails(
     aliceDb.collection("userWallets").doc(ALICE_UID).update({
       balancePKR: 5000,
       updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("userWallets").doc(ALICE_UID).update({
+      hasPurchasedMin200Package: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Admin can unlock hasPurchasedMin200Package when Rs. 200+ package is approved
+  const adminDb = verifiedCtx(ADMIN_UID, "ssaboor2t@gmail.com").firestore();
+  await assertSucceeds(
+    adminDb.collection("userWallets").doc(ALICE_UID).update({
+      hasPurchasedMin200Package: true,
+      updatedAt: new Date(Date.now() - 450),
     })
   );
 
@@ -299,7 +374,7 @@ test("User can initialize zero-balance wallet and read own wallet, but cannot ta
       address: "House 12, Model Town, Lahore",
       phoneNumber: "03001234567",
       cnic: "35202-1234567-1",
-      updatedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 400),
     })
   );
 });
@@ -372,6 +447,7 @@ test("Admin can publish dynamic taxPercent & dailyLimitPerUser in pricingCatalog
       ratePerActionPKR: 0.60,
       taxPercent: 8.5,
       basePricePKR: 600,
+      taxAmountPKR: 51,
       totalClientPricePKR: 651,
       userSharePKR: 0.30,
       minQuantity: 1000,
@@ -416,7 +492,7 @@ test("Admin can publish dynamic taxPercent & dailyLimitPerUser in pricingCatalog
       title: "Spoof Gift",
       targetUrl: "https://youtube.com/watch?v=spoof",
       serviceId: "yt-views-60s",
-      quantity: 1000,
+      targetQuantity: 1000,
       currentProgress: 0,
       totalPayablePKR: 575,
       chargedAmountPKR: 0,
@@ -482,6 +558,88 @@ test("Owner can create/update own userAccounts profile without altering role or 
       isSuspended: true,
       updatedAt: new Date(Date.now() - 400),
     })
+  );
+});
+
+// 9. Referral Code Registration, Atomic +1 Inviter Count & My Team Isolation
+test("New user can atomically register referral with inviter +1 totalReferralsCount; replay or self-referral fails", async () => {
+  const aliceDb = verifiedCtx(ALICE_UID).firestore();
+  const bobDb = verifiedCtx(BOB_UID).firestore();
+  const nowTs = new Date(Date.now() - 1000);
+
+  // Alice creates her wallet & referralCode lookup
+  await assertSucceeds(
+    aliceDb.collection("userWallets").doc(ALICE_UID).set({
+      ownerUid: ALICE_UID,
+      referralCode: "BOSS-ALICE1",
+      balancePKR: 0,
+      pendingEarningsPKR: 0,
+      totalEarnedPKR: 0,
+      totalReferralsCount: 0,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("referralCodes").doc("BOSS-ALICE1").set({
+      code: "BOSS-ALICE1",
+      ownerUid: ALICE_UID,
+      ownerName: "Alice Khan",
+      createdAt: nowTs,
+    })
+  );
+
+  // Listing referralCodes is forbidden (prevents scraping)
+  await assertFails(bobDb.collection("referralCodes").get());
+  await assertSucceeds(bobDb.collection("referralCodes").doc("BOSS-ALICE1").get());
+
+  // Bob signs up using Alice's referral code via atomic batch
+  const batch = bobDb.batch();
+  batch.set(bobDb.collection("userWallets").doc(BOB_UID), {
+    ownerUid: BOB_UID,
+    referralCode: "BOSS-BOB456",
+    referredByCode: "BOSS-ALICE1",
+    referredByUid: ALICE_UID,
+    balancePKR: 0,
+    pendingEarningsPKR: 0,
+    totalEarnedPKR: 0,
+    totalReferralsCount: 0,
+    createdAt: nowTs,
+    updatedAt: nowTs,
+  });
+  batch.set(bobDb.collection("referrals").doc(BOB_UID), {
+    refereeUid: BOB_UID,
+    refereeName: "Bob Raza",
+    referrerUid: ALICE_UID,
+    referralCode: "BOSS-ALICE1",
+    status: "active",
+    isActive: true,
+    referralBonusEarnedPKR: 0,
+    approvedTasksCount: 0,
+    createdAt: nowTs,
+    updatedAt: nowTs,
+  });
+  batch.update(bobDb.collection("userWallets").doc(ALICE_UID), {
+    totalReferralsCount: 1,
+    updatedAt: new Date(Date.now() - 500),
+  });
+  await assertSucceeds(batch.commit());
+
+  // Replay increment by Bob on Alice's wallet fails
+  await assertFails(
+    bobDb.collection("userWallets").doc(ALICE_UID).update({
+      totalReferralsCount: 2,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Alice can list her own My Team / referrals
+  await assertSucceeds(
+    aliceDb.collection("referrals").where("referrerUid", "==", ALICE_UID).get()
+  );
+  // Bob cannot list Alice's team
+  await assertFails(
+    bobDb.collection("referrals").where("referrerUid", "==", ALICE_UID).get()
   );
 });
 

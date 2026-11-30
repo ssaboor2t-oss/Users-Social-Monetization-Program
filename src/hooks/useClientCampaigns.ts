@@ -6,8 +6,12 @@ import {
   ClientCampaign,
   DEFAULT_TAX_PERCENT,
   findCampaignTypeByServiceId,
+  mapPlatformGroupToApiString,
   MASTER_BOOST_FEE_PKR,
+  MAX_MULTI_VIDEO_LINKS,
+  normalizeTargetUrlsList,
   ServicePlatformGroup,
+  supportsMultipleVideoLinks,
 } from '../types/models';
 import { roundPkr, safeNum, safeStr } from '../utils/crypto';
 import * as adminApi from '../services/adminApi';
@@ -91,6 +95,13 @@ export function resolvePlanFromDto(
     typeof dto?.taxPercent === 'number'
       ? Math.min(100, Math.max(0, dto.taxPercent))
       : DEFAULT_TAX_PERCENT;
+  const fiftyPercentShare = roundPkr(rate * 0.5);
+  const resolvedUserShare =
+    resolvedId.toLowerCase() === 'static-banner-ad-7d'
+      ? 0
+      : dto?.userSharePKR && dto.userSharePKR > 0
+        ? Math.max(roundPkr(dto.userSharePKR), fiftyPercentShare)
+        : fiftyPercentShare;
 
   return {
     serviceId: resolvedId,
@@ -100,7 +111,7 @@ export function resolvePlanFromDto(
     maxQuantity: maxQ,
     step,
     unitLabel: type.unitLabel,
-    userSharePKR: dto?.userSharePKR ?? 0,
+    userSharePKR: resolvedUserShare,
     dailyLimitPerUser: dto?.dailyLimitPerUser ?? dto?.dailyLimit ?? 0,
     unitMultiplier: multiplier,
     packageBasePricePKR: pkgBase,
@@ -184,7 +195,11 @@ export function useClientCampaigns(params: {
     ServicePlatformGroup.ALL
   );
   const [selectedType, setSelectedType] = useState<CampaignTypeConfig>(CAMPAIGN_TYPES[1]); // YT_VIEWS_60S
-  const [targetUrl, setTargetUrl] = useState('');
+  const [targetUrls, setTargetUrls] = useState<string[]>(['']);
+  const targetUrl = targetUrls[0] || '';
+  const setTargetUrl = useCallback((url: string) => {
+    setTargetUrls((prev) => [url, ...prev.slice(1)]);
+  }, []);
   const [targetCount, setTargetCount] = useState(CAMPAIGN_TYPES[1].minCount);
   const [targetCountString, setTargetCountString] = useState(String(CAMPAIGN_TYPES[1].minCount));
   const [isBoosted, setIsBoosted] = useState(false);
@@ -199,14 +214,17 @@ export function useClientCampaigns(params: {
   const pollingCancelRef = useRef(false);
   const autoApprovalRef = useRef(autoApprovalState);
   autoApprovalRef.current = autoApprovalState;
+  const serverPricingPlansRef = useRef<adminApi.PricingPlanDto[]>(serverPricingPlans);
+  serverPricingPlansRef.current = serverPricingPlans;
 
   useEffect(() => {
     setCampaigns(userId ? [] : DEMO_INITIAL_CAMPAIGNS);
   }, [userId]);
 
   const resolvePlan = useCallback(
-    (type: CampaignTypeConfig, plans: adminApi.PricingPlanDto[] = serverPricingPlans): ResolvedPlanConfig => {
-      const dto = plans.find(
+    (type: CampaignTypeConfig, plans?: adminApi.PricingPlanDto[]): ResolvedPlanConfig => {
+      const source = plans ?? serverPricingPlans;
+      const dto = source.find(
         (p) =>
           p.id.toLowerCase() === type.serviceId.toLowerCase() ||
           findCampaignTypeByServiceId(p.id)?.id === type.id
@@ -214,6 +232,19 @@ export function useClientCampaigns(params: {
       return resolvePlanFromDto(type, dto);
     },
     [serverPricingPlans]
+  );
+
+  const resolvePlanStable = useCallback(
+    (type: CampaignTypeConfig, plans?: adminApi.PricingPlanDto[]): ResolvedPlanConfig => {
+      const source = plans ?? serverPricingPlansRef.current;
+      const dto = source.find(
+        (p) =>
+          p.id.toLowerCase() === type.serviceId.toLowerCase() ||
+          findCampaignTypeByServiceId(p.id)?.id === type.id
+      );
+      return resolvePlanFromDto(type, dto);
+    },
+    []
   );
 
   const activePlanConfig = useMemo(() => resolvePlan(selectedType), [resolvePlan, selectedType]);
@@ -255,7 +286,7 @@ export function useClientCampaigns(params: {
         fsService.observeUserCampaigns(userId, (fsCampaigns) => {
           const mapped: ClientCampaign[] = fsCampaigns.map((fc) => {
             const type = findCampaignTypeByServiceId(fc.serviceId) || CAMPAIGN_TYPES[1];
-            const plan = resolvePlan(type);
+            const plan = resolvePlanStable(type);
             const s = fc.status.toLowerCase();
             const status =
               s === 'active' || s === 'running'
@@ -267,11 +298,13 @@ export function useClientCampaigns(params: {
               fc.isGiftCampaign ||
               fc.paymentMethod.toLowerCase() === 'admin free gift' ||
               fc.chargedAmountPKR === 0;
+            const urls = normalizeTargetUrlsList(fc.targetUrls, fc.targetUrl);
             return {
               id: fc.id,
               type,
-              targetUrl: fc.targetUrl,
-              targetCount: Math.max(1, fc.quantity),
+              targetUrl: urls[0] || fc.targetUrl,
+              targetUrls: urls.length > 0 ? urls : undefined,
+              targetCount: Math.max(1, fc.targetQuantity),
               deliveredCount: Math.max(0, fc.currentProgress),
               subtotalPkr: fc.basePricePKR,
               taxPercent: fc.taxPercent ?? plan.taxPercent,
@@ -318,7 +351,7 @@ export function useClientCampaigns(params: {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [userId, isFirebaseUser, resolvePlan]);
+  }, [userId, isFirebaseUser, resolvePlanStable]);
 
   // API Pricing & user campaigns fallback
   useEffect(() => {
@@ -342,7 +375,7 @@ export function useClientCampaigns(params: {
         if (mine.length) {
           const mapped: ClientCampaign[] = mine.map((dto) => {
             const type = findCampaignTypeByServiceId(safeStr(dto.serviceId)) || CAMPAIGN_TYPES[1];
-            const plan = resolvePlan(type, plans);
+            const plan = resolvePlanStable(type, plans);
             const s = safeStr(dto.status).toLowerCase();
             const status =
               s === 'active' || s === 'running'
@@ -360,10 +393,12 @@ export function useClientCampaigns(params: {
               chargedVal === 0;
             const proofImg = safeStr(dto.paymentProofImage) || null;
             const receiptUrl = safeStr(dto.paymentReceiptUrl) || null;
+            const urls = normalizeTargetUrlsList(dto.targetUrls, safeStr(dto.targetUrl));
             return {
               id: safeStr(dto.id, `cmp_${Math.random().toString(36).slice(2, 8)}`),
               type,
-              targetUrl: safeStr(dto.targetUrl),
+              targetUrl: urls[0] || safeStr(dto.targetUrl),
+              targetUrls: urls.length > 0 ? urls : undefined,
               targetCount: Math.max(1, safeNum(dto.targetQuantity, 1000)),
               deliveredCount: Math.max(0, safeNum(dto.currentProgress, 0)),
               subtotalPkr: safeNum(dto.basePricePKR, 0),
@@ -394,7 +429,7 @@ export function useClientCampaigns(params: {
     return () => {
       cancelled = true;
     };
-  }, [userId, userEmail, isFirebaseUser, resolvePlan]);
+  }, [userId, userEmail, isFirebaseUser, resolvePlanStable]);
 
   // Debounced server quote refresh
   useEffect(() => {
@@ -415,9 +450,30 @@ export function useClientCampaigns(params: {
       const resolved = resolvePlan(type);
       setTargetCount(resolved.minQuantity);
       setTargetCountString(String(resolved.minQuantity));
+      if (!supportsMultipleVideoLinks(type.serviceId)) {
+        setTargetUrls((prev) => [prev[0] || '']);
+      }
     },
     [resolvePlan]
   );
+
+  const updateTargetUrlAt = useCallback((index: number, value: string) => {
+    setTargetUrls((prev) => prev.map((item, idx) => (idx === index ? value : item)));
+  }, []);
+
+  const addTargetUrlInput = useCallback(() => {
+    setTargetUrls((prev) => {
+      if (prev.length >= MAX_MULTI_VIDEO_LINKS) return prev;
+      return [...prev, ''];
+    });
+  }, []);
+
+  const removeTargetUrlInput = useCallback((index: number) => {
+    setTargetUrls((prev) => {
+      if (prev.length <= 1) return [''];
+      return prev.filter((_, idx) => idx !== index);
+    });
+  }, []);
 
   const onTargetCountStringChanged = useCallback(
     (input: string) => {
@@ -462,8 +518,19 @@ export function useClientCampaigns(params: {
       setToastMessage('Account suspended: Support se rabta karein (03355918981 / ssaboor2t@gmail.com)');
       return;
     }
-    if (!targetUrl.trim()) {
-      setToastMessage('Please enter target link / URL');
+    const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
+    const activeSlice = isMulti ? targetUrls : [targetUrls[0] || ''];
+    const cleanedUrls = normalizeTargetUrlsList(activeSlice);
+    if (cleanedUrls.length === 0) {
+      setToastMessage(
+        isMulti
+          ? 'Kam az kam 1 Video / Reel link darj karein (5 se 10 links recommended hain).'
+          : 'Please enter target link / URL'
+      );
+      return;
+    }
+    if (cleanedUrls.some((u) => u.length < 4)) {
+      setToastMessage('Har link valid URL hona chahiye (e.g. https://...)');
       return;
     }
     if (targetCount < activePlanConfig.minQuantity) {
@@ -471,7 +538,7 @@ export function useClientCampaigns(params: {
       return;
     }
     setShowPaymentDialog(true);
-  }, [isSuspended, targetUrl, targetCount, activePlanConfig]);
+  }, [isSuspended, targetUrls, targetCount, activePlanConfig]);
 
   const markCampaignActive = useCallback((localId: string, serverId: string) => {
     setCampaigns((prev) =>
@@ -517,11 +584,18 @@ export function useClientCampaigns(params: {
       const boost = isBoosted ? MASTER_BOOST_FEE_PKR : 0;
       const total = roundPkr(subtotal + tax + boost);
       const localDocId = `cmp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
+      const cleanedTargetUrls = normalizeTargetUrlsList(
+        isMulti ? targetUrls : [targetUrls[0] || ''],
+        targetUrl.trim()
+      );
+      const primaryTargetUrl = cleanedTargetUrls[0] || targetUrl.trim();
 
       const newCampaign: ClientCampaign = {
         id: localDocId,
         type: selectedType,
-        targetUrl: targetUrl.trim(),
+        targetUrl: primaryTargetUrl,
+        targetUrls: cleanedTargetUrls,
         targetCount: orderedQuantity,
         deliveredCount: 0,
         subtotalPkr: subtotal,
@@ -544,7 +618,7 @@ export function useClientCampaigns(params: {
 
       setCampaigns((prev) => [newCampaign, ...prev]);
       setShowPaymentDialog(false);
-      setTargetUrl('');
+      setTargetUrls(['']);
 
       pollingCancelRef.current = false;
       setAutoApprovalState({
@@ -587,9 +661,10 @@ export function useClientCampaigns(params: {
               title: `${selectedType.title} Promotion`,
               channelOrAppName: userName || '@BossClient',
               targetUrl: newCampaign.targetUrl,
+              targetUrls: cleanedTargetUrls,
               serviceId: activePlanConfig.serviceId,
-              platform: selectedType.platformGroup.toLowerCase(),
-              quantity: orderedQuantity,
+              platform: mapPlatformGroupToApiString(selectedType.platformGroup),
+              targetQuantity: orderedQuantity,
               currentProgress: 0,
               basePricePKR: subtotal,
               taxPercent: taxPct,
@@ -624,8 +699,8 @@ export function useClientCampaigns(params: {
           title: `${selectedType.title} Promotion`,
           channelOrAppName: '@MyChannel',
           targetUrl: newCampaign.targetUrl,
+          targetUrls: cleanedTargetUrls,
           serviceId: activePlanConfig.serviceId,
-          quantity: orderedQuantity,
           targetQuantity: orderedQuantity,
           clientName: userName || newCampaign.senderAccountTitle,
           clientEmail: userEmail || 'client@gmail.com',
@@ -635,7 +710,7 @@ export function useClientCampaigns(params: {
           senderAccountNumber: newCampaign.senderAccountNumber,
           paymentProofImage: proofImage,
           isBoostedCampaign: isBoosted,
-          platform: selectedType.platformGroup.toLowerCase(),
+          platform: mapPlatformGroupToApiString(selectedType.platformGroup),
           planId: activePlanConfig.serviceId,
           isBoosted,
           paymentReceiptUrl: paramsSubmit.receiptUri,
@@ -699,6 +774,7 @@ export function useClientCampaigns(params: {
       isBoosted,
       selectedType,
       targetUrl,
+      targetUrls,
       isFirebaseUser,
       userId,
       userName,
@@ -741,6 +817,10 @@ export function useClientCampaigns(params: {
     selectCampaignType,
     targetUrl,
     setTargetUrl,
+    targetUrls,
+    updateTargetUrlAt,
+    addTargetUrlInput,
+    removeTargetUrlInput,
     targetCount,
     targetCountString,
     onTargetCountStringChanged,

@@ -16,6 +16,7 @@
         "dailyLimitPerUser": { "type": "integer" },
         "taxPercent": { "type": "number" },
         "basePricePKR": { "type": "number" },
+        "taxAmountPKR": { "type": "number" },
         "totalClientPricePKR": { "type": "number" },
         "userSharePKR": { "type": "number" },
         "isActive": { "type": "boolean" }
@@ -30,6 +31,7 @@
         "title": { "type": "string" },
         "channelOrAppName": { "type": "string" },
         "targetUrl": { "type": "string" },
+        "targetUrls": { "type": "array" },
         "serviceId": { "type": "string" },
         "platform": { "type": "string" },
         "targetQuantity": { "type": "integer" },
@@ -54,9 +56,10 @@
         "title": { "type": "string" },
         "channelOrAppName": { "type": "string" },
         "targetUrl": { "type": "string" },
+        "targetUrls": { "type": "array" },
         "serviceId": { "type": "string" },
         "platform": { "type": "string" },
-        "quantity": { "type": "integer" },
+        "targetQuantity": { "type": "integer" },
         "currentProgress": { "type": "integer" },
         "basePricePKR": { "type": "number" },
         "taxPercent": { "type": "number" },
@@ -84,7 +87,7 @@
         "title",
         "targetUrl",
         "serviceId",
-        "quantity",
+        "targetQuantity",
         "currentProgress",
         "totalPayablePKR",
         "paymentMethod",
@@ -109,6 +112,9 @@
         "userName": { "type": "string" },
         "userEmail": { "type": "string" },
         "campaignId": { "type": "string" },
+        "campaignTitle": { "type": "string" },
+        "platform": { "type": "string" },
+        "metric": { "type": "string" },
         "taskId": { "type": "string" },
         "serviceId": { "type": "string" },
         "proofUrl": { "type": "string" },
@@ -120,7 +126,7 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Clients must submit FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Clients must submit FieldValue.serverTimestamp()" }
       },
-      "required": ["userId", "campaignId", "serviceId", "imageHash", "status", "rewardAmountPKR", "createdAt"]
+      "required": ["userId", "campaignId", "campaignTitle", "platform", "metric", "serviceId", "imageHash", "status", "rewardAmountPKR", "createdAt"]
     },
     "ProofHash": {
       "title": "ProofHash",
@@ -147,6 +153,7 @@
         "deviceId": { "type": "string" },
         "referralCode": { "type": "string" },
         "referredByCode": { "type": "string" },
+        "referredByUid": { "type": "string" },
         "balancePKR": { "type": "number" },
         "pendingEarningsPKR": { "type": "number" },
         "totalEarnedPKR": { "type": "number" },
@@ -155,14 +162,15 @@
         "rejectedTasksCount": { "type": "integer" },
         "todayCompletedTasks": { "type": "integer" },
         "todayLastActiveDate": { "type": "string" },
-        "totalReferrals": { "type": "integer" },
+        "totalReferralsCount": { "type": "integer" },
         "activeReferees": { "type": "integer" },
-        "referralBonusPKR": { "type": "number" },
+        "referralBonusEarnedPKR": { "type": "number" },
         "referralCommissionPKR": { "type": "number" },
         "dailyTaskCounts": { "type": "object" },
         "unfollowPenaltyCount": { "type": "integer" },
         "penaltyFinesPKR": { "type": "number" },
         "totalFinesDeductedPKR": { "type": "number" },
+        "hasPurchasedMin200Package": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -216,6 +224,36 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "ownerUid", "email", "role", "emailVerified", "isSuspended", "createdAt", "updatedAt"]
+    },
+    "ReferralCode": {
+      "title": "ReferralCode",
+      "description": "PII-free referral code lookup mapping unique BOSS-XXXX code to inviter ownerUid",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "ownerUid", "createdAt"]
+    },
+    "Referral": {
+      "title": "Referral",
+      "description": "Invited friend record scoped to referrerUid and refereeUid for live My Team commission tracking",
+      "type": "object",
+      "properties": {
+        "refereeUid": { "type": "string" },
+        "refereeName": { "type": "string" },
+        "referrerUid": { "type": "string" },
+        "referralCode": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "active", "qualified"] },
+        "isActive": { "type": "boolean" },
+        "referralBonusEarnedPKR": { "type": "number" },
+        "approvedTasksCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["refereeUid", "referrerUid", "referralCode", "status", "isActive", "referralBonusEarnedPKR", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -254,6 +292,14 @@
     "/userAccounts/{uid}": {
       "schema": { "$ref": "#/entities/UserAccount" },
       "description": "Owner-isolated user account records"
+    },
+    "/referralCodes/{code}": {
+      "schema": { "$ref": "#/entities/ReferralCode" },
+      "description": "PII-free referral code lookup index"
+    },
+    "/referrals/{refereeUid}": {
+      "schema": { "$ref": "#/entities/Referral" },
+      "description": "Invited friends list and per-friend commission tracking"
     }
   }
 }

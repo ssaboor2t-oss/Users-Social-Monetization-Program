@@ -11,9 +11,11 @@ import {
   ImagePlus,
   Link2,
   Loader2,
+  Plus,
   Rocket,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Wallet,
   X,
 } from 'lucide-react';
@@ -26,8 +28,11 @@ import {
   isAdminGiftCampaignDisplay,
   LOCKED_OFFICIAL_GATEWAYS,
   MASTER_BOOST_FEE_PKR,
+  MAX_MULTI_VIDEO_LINKS,
+  RECOMMENDED_MIN_VIDEO_LINKS,
   SERVICE_PLATFORM_LABELS,
   ServicePlatformGroup,
+  supportsMultipleVideoLinks,
 } from '../types/models';
 import { AutoApprovalState, ResolvedPlanConfig } from '../hooks/useClientCampaigns';
 import { fileToCompressedDataUrl, formatPkr, roundPkr } from '../utils/crypto';
@@ -42,6 +47,10 @@ interface CreateCampaignScreenProps {
   activePlanConfig: ResolvedPlanConfig;
   targetUrl: string;
   onTargetUrlChange: (url: string) => void;
+  targetUrls: string[];
+  onTargetUrlAtChange: (index: number, url: string) => void;
+  onAddTargetUrl: () => void;
+  onRemoveTargetUrl: (index: number) => void;
   targetCount: number;
   targetCountString: string;
   onTargetCountStringChange: (val: string) => void;
@@ -81,6 +90,10 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
   activePlanConfig,
   targetUrl,
   onTargetUrlChange,
+  targetUrls,
+  onTargetUrlAtChange,
+  onAddTargetUrl,
+  onRemoveTargetUrl,
   targetCount,
   targetCountString,
   onTargetCountStringChange,
@@ -108,6 +121,8 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
   }, [selectedPlatformGroup]);
 
   const strikeTotal = useMemo(() => calculateStrikeThroughTotal(totalPrice), [totalPrice]);
+  const isMultiLinkVideoService = supportsMultipleVideoLinks(activePlanConfig.serviceId);
+  const filledLinksCount = targetUrls.filter((u) => u.trim().length > 0).length;
 
   return (
     <div className="space-y-5">
@@ -191,9 +206,13 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                   <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">{service.subtitle}</p>
                 </div>
 
-                <div className="pt-2 border-t border-[#334155]/60 flex items-center justify-between text-xs">
-                  <span className="text-slate-400 font-semibold">{service.userShareLabel}</span>
-                  <span className="font-mono font-extrabold text-emerald-400 tabular-nums">
+                <div className="pt-2 border-t border-[#334155]/60 flex items-center justify-between gap-1 text-xs">
+                  <span className="text-slate-400 font-semibold truncate">
+                    {service.serviceId === 'static-banner-ad-7d'
+                      ? 'Banner Placement'
+                      : `50% Share: Rs. ${Math.max(1, resolved.userSharePKR).toFixed(2).replace(/\.00$/, '')}`}
+                  </span>
+                  <span className="font-mono font-extrabold text-emerald-400 tabular-nums shrink-0">
                     {formatPkr(sampleTotal)} / {sampleQty}
                   </span>
                 </div>
@@ -214,21 +233,86 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
             </span>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-300 mb-1.5">
-              Target Link / Channel / App URL *
-            </label>
-            <div className="relative">
-              <Link2 className="w-4 h-4 text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="url"
-                value={targetUrl}
-                onChange={(e) => onTargetUrlChange(e.target.value)}
-                placeholder={selectedType.urlPlaceholder}
-                className="w-full h-11 pl-10 pr-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-sm text-white placeholder:text-slate-500"
-              />
+          {isMultiLinkVideoService ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-bold text-slate-200">
+                  Video / Reel Links * ({filledLinksCount}/{MAX_MULTI_VIDEO_LINKS} added)
+                </label>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                    filledLinksCount >= RECOMMENDED_MIN_VIDEO_LINKS
+                      ? 'bg-emerald-400/20 text-emerald-300 border border-emerald-400/40'
+                      : 'bg-cyan-400/15 text-cyan-300 border border-cyan-400/35'
+                  }`}
+                >
+                  {RECOMMENDED_MIN_VIDEO_LINKS}–{MAX_MULTI_VIDEO_LINKS} Videos Recommended
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Safe organic growth aur monetization ke liye 5 se 10 alag video/reel links add karein — har earner ko random link open hoga.
+              </p>
+
+              <div className="space-y-2">
+                {targetUrls.map((urlVal, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Link2 className="w-4 h-4 text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="url"
+                        value={urlVal}
+                        onChange={(e) => onTargetUrlAtChange(idx, e.target.value)}
+                        placeholder={`Video/Reel #${idx + 1}: ${selectedType.urlPlaceholder}`}
+                        className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-xs sm:text-sm text-white placeholder:text-slate-500"
+                      />
+                    </div>
+                    {targetUrls.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveTargetUrl(idx)}
+                        className="h-10 w-10 shrink-0 rounded-xl bg-[#020617] border border-[#334155] hover:border-red-400/70 text-slate-400 hover:text-red-400 flex items-center justify-center transition cursor-pointer"
+                        title={`Remove link #${idx + 1}`}
+                        aria-label={`Remove link #${idx + 1}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {targetUrls.length < MAX_MULTI_VIDEO_LINKS ? (
+                <button
+                  type="button"
+                  onClick={onAddTargetUrl}
+                  className="w-full h-10 rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-emerald-400/50 text-emerald-300 font-extrabold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  + Add Another Video/Reel Link ({targetUrls.length}/{MAX_MULTI_VIDEO_LINKS})
+                </button>
+              ) : (
+                <p className="text-[11px] font-semibold text-emerald-400">
+                  Maximum {MAX_MULTI_VIDEO_LINKS} video/reel links add ho chuke hain.
+                </p>
+              )}
             </div>
-          </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                Target Link / Channel / App URL *
+              </label>
+              <div className="relative">
+                <Link2 className="w-4 h-4 text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="url"
+                  value={targetUrl}
+                  onChange={(e) => onTargetUrlChange(e.target.value)}
+                  placeholder={selectedType.urlPlaceholder}
+                  className="w-full h-11 pl-10 pr-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-sm text-white placeholder:text-slate-500"
+                />
+              </div>
+            </div>
+          )}
 
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
@@ -337,7 +421,20 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                   <span className="font-mono font-bold tabular-nums">+{formatPkr(boostFee)}</span>
                 </div>
               )}
+              <div className="flex justify-between text-slate-400">
+                <span>Earner Payout (50% Share)</span>
+                <span className="font-mono font-semibold text-emerald-300 tabular-nums">
+                  {activePlanConfig.serviceId === 'static-banner-ad-7d'
+                    ? 'Banner Placement'
+                    : `${formatPkr(Math.max(1, activePlanConfig.userSharePKR))} / clip (Min Rs. 1)`}
+                </span>
+              </div>
             </div>
+            {totalPrice >= 200 && (
+              <p className="text-[11px] font-semibold text-emerald-300 bg-emerald-400/10 border border-emerald-400/30 rounded-lg px-2.5 py-1.5">
+                Admin approval ke baad is Rs. 200+ package se aapka First Withdrawal hamesha ke liye unlock ho jayega!
+              </p>
+            )}
 
             <div className="pt-3 border-t border-[#334155] flex items-end justify-between">
               <div>
@@ -406,7 +503,16 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                     </span>
                   </div>
 
-                  <p className="text-[11px] text-slate-400 truncate font-mono">{c.targetUrl}</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] text-slate-400 truncate font-mono flex-1 min-w-0">
+                      {c.targetUrl}
+                    </p>
+                    {c.targetUrls && c.targetUrls.length > 1 && (
+                      <span className="px-2 py-0.5 rounded bg-cyan-400/15 border border-cyan-400/35 text-cyan-300 text-[10px] font-extrabold shrink-0">
+                        {c.targetUrls.length} Videos Rotating
+                      </span>
+                    )}
+                  </div>
 
                   <div className="space-y-1">
                     <div className="flex justify-between text-[11px] text-slate-300 font-mono tabular-nums">

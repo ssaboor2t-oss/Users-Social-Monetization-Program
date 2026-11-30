@@ -49,6 +49,7 @@ service cloud.firestore {
              (!('dailyLimitPerUser' in data) || (data.dailyLimitPerUser is int && data.dailyLimitPerUser >= 0)) &&
              (!('taxPercent' in data) || (data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 100)) &&
              (!('basePricePKR' in data) || (data.basePricePKR is number && data.basePricePKR >= 0)) &&
+             (!('taxAmountPKR' in data) || (data.taxAmountPKR is number && data.taxAmountPKR >= 0)) &&
              (!('totalClientPricePKR' in data) || (data.totalClientPricePKR is number && data.totalClientPricePKR >= 0)) &&
              (!('userSharePKR' in data) || (data.userSharePKR is number && data.userSharePKR >= 0)) &&
              (!('isActive' in data) || data.isActive is bool);
@@ -68,7 +69,15 @@ service cloud.firestore {
              (!('platform' in data) || (data.platform is string && data.platform.size() <= 60)) &&
              (!('targetQuantity' in data) || (data.targetQuantity is int && data.targetQuantity >= 1)) &&
              (!('currentProgress' in data) || (data.currentProgress is int && data.currentProgress >= 0)) &&
-             (!('userRewardPKR' in data) || (data.userRewardPKR is number && data.userRewardPKR >= 0));
+             (!('userRewardPKR' in data) || (data.userRewardPKR is number && data.userRewardPKR >= 0)) &&
+             (!('targetUrls' in data) || (
+               data.targetUrls is list &&
+               data.targetUrls.size() >= 1 &&
+               data.targetUrls.size() <= 10 &&
+               data.targetUrls[0] is string &&
+               data.targetUrls[0].size() >= 4 &&
+               data.targetUrls[0].size() <= 1000
+             ));
     }
 
     function isValidCampaign(data) {
@@ -76,7 +85,7 @@ service cloud.firestore {
              data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
              data.targetUrl is string && data.targetUrl.size() >= 4 && data.targetUrl.size() <= 1000 &&
              data.serviceId is string && data.serviceId.size() >= 1 && data.serviceId.size() <= 80 &&
-             data.quantity is int && data.quantity >= 1 && data.quantity <= 1000000 &&
+             data.targetQuantity is int && data.targetQuantity >= 1 && data.targetQuantity <= 1000000 &&
              data.currentProgress is int && data.currentProgress >= 0 &&
              data.totalPayablePKR is number && data.totalPayablePKR >= 0 &&
              data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 80 &&
@@ -97,7 +106,15 @@ service cloud.firestore {
              (!('clientName' in data) || (data.clientName is string && data.clientName.size() <= 120)) &&
              (!('clientEmail' in data) || (data.clientEmail is string && data.clientEmail.size() <= 160)) &&
              (!('paymentProofImage' in data) || (data.paymentProofImage is string && data.paymentProofImage.size() <= 700000)) &&
-             (!('paymentReceiptUrl' in data) || (data.paymentReceiptUrl is string && data.paymentReceiptUrl.size() <= 1000));
+             (!('paymentReceiptUrl' in data) || (data.paymentReceiptUrl is string && data.paymentReceiptUrl.size() <= 1000)) &&
+             (!('targetUrls' in data) || (
+               data.targetUrls is list &&
+               data.targetUrls.size() >= 1 &&
+               data.targetUrls.size() <= 10 &&
+               data.targetUrls[0] is string &&
+               data.targetUrls[0].size() >= 4 &&
+               data.targetUrls[0].size() <= 1000
+             ));
     }
 
     function isValidProofHash(data) {
@@ -118,6 +135,9 @@ service cloud.firestore {
              (!('submissionKey' in data) || (data.submissionKey is string && data.submissionKey.size() >= 1 && data.submissionKey.size() <= 200)) &&
              (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
              (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+             (!('campaignTitle' in data) || (data.campaignTitle is string && data.campaignTitle.size() <= 180)) &&
+             (!('platform' in data) || (data.platform is string && data.platform.size() <= 60)) &&
+             (!('metric' in data) || (data.metric is string && data.metric.size() <= 80)) &&
              (!('taskId' in data) || (data.taskId is string && data.taskId.size() <= 128)) &&
              (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 1000)) &&
              (!('screenshotUrl' in data) || (data.screenshotUrl is string && data.screenshotUrl.size() <= 700000)) &&
@@ -151,19 +171,21 @@ service cloud.firestore {
              (!('cnic' in data) || (data.cnic is string && data.cnic.size() <= 20)) &&
              (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&
              (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 40)) &&
+             (!('referredByUid' in data) || (data.referredByUid is string && isValidId(data.referredByUid) && data.referredByUid != data.ownerUid)) &&
              (!('approvedTasksCount' in data) || (data.approvedTasksCount is int && data.approvedTasksCount >= 0)) &&
              (!('pendingTasksCount' in data) || (data.pendingTasksCount is int && data.pendingTasksCount >= 0)) &&
              (!('rejectedTasksCount' in data) || (data.rejectedTasksCount is int && data.rejectedTasksCount >= 0)) &&
              (!('todayCompletedTasks' in data) || (data.todayCompletedTasks is int && data.todayCompletedTasks >= 0)) &&
              (!('todayLastActiveDate' in data) || (data.todayLastActiveDate is string && data.todayLastActiveDate.size() <= 20)) &&
-             (!('totalReferrals' in data) || (data.totalReferrals is int && data.totalReferrals >= 0)) &&
+             (!('totalReferralsCount' in data) || (data.totalReferralsCount is int && data.totalReferralsCount >= 0)) &&
              (!('activeReferees' in data) || (data.activeReferees is int && data.activeReferees >= 0)) &&
-             (!('referralBonusPKR' in data) || (data.referralBonusPKR is number && data.referralBonusPKR >= 0)) &&
+             (!('referralBonusEarnedPKR' in data) || (data.referralBonusEarnedPKR is number && data.referralBonusEarnedPKR >= 0)) &&
              (!('referralCommissionPKR' in data) || (data.referralCommissionPKR is number && data.referralCommissionPKR >= 0)) &&
              (!('dailyTaskCounts' in data) || data.dailyTaskCounts is map) &&
              (!('unfollowPenaltyCount' in data) || (data.unfollowPenaltyCount is int && data.unfollowPenaltyCount >= 0)) &&
              (!('penaltyFinesPKR' in data) || (data.penaltyFinesPKR is number && data.penaltyFinesPKR >= 0)) &&
-             (!('totalFinesDeductedPKR' in data) || (data.totalFinesDeductedPKR is number && data.totalFinesDeductedPKR >= 0));
+             (!('totalFinesDeductedPKR' in data) || (data.totalFinesDeductedPKR is number && data.totalFinesDeductedPKR >= 0)) &&
+             (!('hasPurchasedMin200Package' in data) || data.hasPurchasedMin200Package is bool);
     }
 
     function isValidPayout(data) {
@@ -177,6 +199,24 @@ service cloud.firestore {
              (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
              (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
              (!('userNotice' in data) || (data.userNotice is string && data.userNotice.size() <= 300));
+    }
+
+    function isValidReferralCodeDoc(data) {
+      return data.code is string && isValidId(data.code) && data.code.size() >= 3 && data.code.size() <= 40 &&
+             data.ownerUid is string && isValidId(data.ownerUid) &&
+             (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120));
+    }
+
+    function isValidReferral(data) {
+      return data.refereeUid is string && isValidId(data.refereeUid) &&
+             data.referrerUid is string && isValidId(data.referrerUid) &&
+             data.refereeUid != data.referrerUid &&
+             data.referralCode is string && isValidId(data.referralCode) && data.referralCode.size() >= 3 && data.referralCode.size() <= 40 &&
+             data.status in ['pending', 'active', 'qualified'] &&
+             data.isActive is bool &&
+             data.referralBonusEarnedPKR is number && data.referralBonusEarnedPKR >= 0 &&
+             (!('refereeName' in data) || (data.refereeName is string && data.refereeName.size() <= 120)) &&
+             (!('approvedTasksCount' in data) || (data.approvedTasksCount is int && data.approvedTasksCount >= 0));
     }
 
     // --- COLLECTION RULES ---
@@ -268,14 +308,14 @@ service cloud.firestore {
                            (!('isGiftCampaign' in incoming()) || incoming().isGiftCampaign == false) &&
                            (!('chargedAmountPKR' in incoming()) || incoming().chargedAmountPKR > 0) &&
                            incoming().keys().hasAll([
-                             'ownerUid', 'title', 'targetUrl', 'serviceId', 'quantity',
+                             'ownerUid', 'title', 'targetUrl', 'serviceId', 'targetQuantity',
                              'currentProgress', 'totalPayablePKR', 'paymentMethod', 'transactionId',
                              'senderAccountTitle', 'senderAccountNumber', 'status', 'autoHidden',
                              'isBoostedCampaign', 'createdAt', 'updatedAt'
                            ]) &&
                            incoming().keys().hasOnly([
-                             'ownerUid', 'title', 'channelOrAppName', 'targetUrl', 'serviceId',
-                             'platform', 'quantity', 'currentProgress', 'basePricePKR', 'taxPercent',
+                             'ownerUid', 'title', 'channelOrAppName', 'targetUrl', 'targetUrls', 'serviceId',
+                             'platform', 'targetQuantity', 'currentProgress', 'basePricePKR', 'taxPercent',
                              'taxAmountPKR', 'boostingFeePKR', 'totalPayablePKR', 'chargedAmountPKR',
                              'clientName', 'clientEmail', 'paymentMethod', 'transactionId',
                              'senderAccountTitle', 'senderAccountNumber', 'paymentProofImage',
@@ -326,7 +366,8 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'ownerUid', 'submissionKey', 'userName', 'userEmail',
-                         'campaignId', 'taskId', 'serviceId', 'proofUrl', 'screenshotUrl',
+                         'campaignId', 'campaignTitle', 'platform', 'metric',
+                         'taskId', 'serviceId', 'proofUrl', 'screenshotUrl',
                          'proofNotes', 'imageHash', 'rewardAmountPKR', 'status',
                          'createdAt', 'updatedAt'
                        ]) &&
@@ -352,6 +393,8 @@ service cloud.firestore {
                        incoming().balancePKR == 0 &&
                        incoming().pendingEarningsPKR == 0 &&
                        incoming().totalEarnedPKR == 0 &&
+                       (!('totalReferralsCount' in incoming()) || incoming().totalReferralsCount == 0) &&
+                       (!('hasPurchasedMin200Package' in incoming()) || incoming().hasPurchasedMin200Package == false) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        incoming().keys().hasAll([
@@ -360,13 +403,13 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'ownerUid', 'userName', 'userEmail', 'address', 'phoneNumber', 'cnic',
-                         'deviceId', 'referralCode', 'referredByCode', 'balancePKR',
+                         'deviceId', 'referralCode', 'referredByCode', 'referredByUid', 'balancePKR',
                          'pendingEarningsPKR', 'totalEarnedPKR', 'approvedTasksCount',
                          'pendingTasksCount', 'rejectedTasksCount', 'todayCompletedTasks',
-                         'todayLastActiveDate', 'totalReferrals',
-                         'activeReferees', 'referralBonusPKR', 'referralCommissionPKR',
+                         'todayLastActiveDate', 'totalReferralsCount',
+                         'activeReferees', 'referralBonusEarnedPKR', 'referralCommissionPKR',
                          'dailyTaskCounts', 'unfollowPenaltyCount', 'penaltyFinesPKR',
-                         'totalFinesDeductedPKR', 'createdAt', 'updatedAt'
+                         'totalFinesDeductedPKR', 'hasPurchasedMin200Package', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserWallet(incoming());
       allow update: if isValidId(uid) &&
@@ -387,6 +430,20 @@ service cloud.firestore {
                              'deviceId', 'referredByCode', 'todayCompletedTasks',
                              'todayLastActiveDate', 'dailyTaskCounts', 'updatedAt'
                            ])
+                         ) ||
+                         (
+                           isVerifiedUser() &&
+                           request.auth.uid != uid &&
+                           incoming().balancePKR == existing().balancePKR &&
+                           incoming().pendingEarningsPKR == existing().pendingEarningsPKR &&
+                           incoming().totalEarnedPKR == existing().totalEarnedPKR &&
+                           incoming().totalReferralsCount == existing().get('totalReferralsCount', 0) + 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'totalReferralsCount', 'updatedAt'
+                           ]) &&
+                           !exists(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+                           existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+                           getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == uid
                          )
                        );
       allow delete: if false;
@@ -421,6 +478,59 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        isValidPayout(incoming());
+      allow delete: if false;
+    }
+
+    match /referralCodes/{code} {
+      allow get: if isVerifiedUser() && isValidId(code);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+                       isValidId(code) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().code == code &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().keys().hasAll(['code', 'ownerUid', 'createdAt']) &&
+                       incoming().keys().hasOnly(['code', 'ownerUid', 'ownerName', 'createdAt']) &&
+                       isValidReferralCodeDoc(incoming());
+      allow update, delete: if false;
+    }
+
+    match /referrals/{refereeUid} {
+      allow get: if isVerifiedUser() && isValidId(refereeUid) &&
+                    (existing().referrerUid == request.auth.uid || existing().refereeUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+                     (existing().referrerUid == request.auth.uid || existing().refereeUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+                       isValidId(refereeUid) &&
+                       refereeUid == request.auth.uid &&
+                       incoming().refereeUid == request.auth.uid &&
+                       incoming().referrerUid != request.auth.uid &&
+                       incoming().status == 'active' &&
+                       incoming().isActive == true &&
+                       incoming().referralBonusEarnedPKR == 0 &&
+                       (!('approvedTasksCount' in incoming()) || incoming().approvedTasksCount == 0) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().keys().hasAll([
+                         'refereeUid', 'referrerUid', 'referralCode', 'status',
+                         'isActive', 'referralBonusEarnedPKR', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'refereeUid', 'refereeName', 'referrerUid', 'referralCode',
+                         'status', 'isActive', 'referralBonusEarnedPKR', 'approvedTasksCount',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidReferral(incoming()) &&
+                       exists(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)) &&
+                       get(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)).data.ownerUid == incoming().referrerUid &&
+                       existsAfter(/databases/$(database)/documents/userWallets/$(refereeUid));
+      allow update: if isAdmin() &&
+                       isValidId(refereeUid) &&
+                       incoming().refereeUid == existing().refereeUid &&
+                       incoming().referrerUid == existing().referrerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidReferral(incoming());
       allow delete: if false;
     }
   }

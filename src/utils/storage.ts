@@ -223,3 +223,42 @@ export function getUserKycProfile(uid: string): KycProfile | null {
     return null;
   }
 }
+
+export function normalizeReferralCode(raw?: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 40);
+  return cleaned.length >= 3 ? cleaned : null;
+}
+
+export function savePendingReferralCode(code: string): string | null {
+  const normalized = normalizeReferralCode(code);
+  if (!normalized) return null;
+  writeItem('pending_referral_code', normalized);
+  return normalized;
+}
+
+export function getPendingReferralCode(): string | null {
+  return normalizeReferralCode(readItem('pending_referral_code'));
+}
+
+export function clearPendingReferralCode(): void {
+  removeItem('pending_referral_code');
+}
+
+export function captureReferralCodeFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawRef = params.get('ref') || params.get('referral') || params.get('referralCode');
+    if (rawRef) {
+      return savePendingReferralCode(rawRef);
+    }
+  } catch {
+    // ignore URL parse issues
+  }
+  return getPendingReferralCode();
+}

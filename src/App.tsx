@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BadgeCheck,
@@ -7,18 +7,13 @@ import {
   Fingerprint,
   Headphones,
   Info,
+  Loader2,
   Lock,
   Megaphone,
   Wallet,
   X,
 } from 'lucide-react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut as firebaseSignOut,
-  User as FirebaseUser,
-} from 'firebase/auth';
-import { auth, googleProvider } from './firebase';
+import { useAuth } from './context/AuthContext';
 import {
   AuthType,
   BackendAuthSession,
@@ -51,8 +46,11 @@ interface ActiveSession {
 
 export const App: React.FC = () => {
   const deviceId = useMemo(() => storage.getOrCreateDeviceId(), []);
+  useEffect(() => {
+    storage.captureReferralCodeFromUrl();
+  }, []);
 
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const { firebaseUser, isAuthLoading, signInWithGooglePopup, signOutFirebase } = useAuth();
   const [backendSession, setBackendSession] = useState<BackendAuthSession | null>(() => {
     const saved = storage.getBackendAuthSession();
     if (saved) {
@@ -83,21 +81,13 @@ export const App: React.FC = () => {
   const [showInfoModal, setShowInfoModal] = useState(false);
   const [uiToast, setUiToast] = useState<string | null>(null);
 
-  // Firebase Auth listener
+  // Unlock app cleanly once persisted Firebase Auth session restores
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (fb) => {
-      const verified = fb && fb.emailVerified ? fb : null;
-      setFirebaseUser(verified);
-      if (verified) {
-        setGuestProfile(null);
-        if (verified.email) {
-          storage.mapEmailToUid(verified.email, verified.uid);
-        }
-        setIsSessionUnlocked(true);
-      }
-    });
-    return () => unsub();
-  }, []);
+    if (firebaseUser) {
+      setGuestProfile(null);
+      setIsSessionUnlocked(true);
+    }
+  }, [firebaseUser]);
 
   useEffect(() => {
     const savedToken = backendSession?.token;
@@ -136,7 +126,7 @@ export const App: React.FC = () => {
           adminApi.setApiBearerToken(null);
           storage.clearBackendAuthSession();
           setBackendSession(null);
-          if (!firebaseUser) {
+          if (!isAuthLoading && !firebaseUser) {
             setIsSessionUnlocked(false);
           }
         }
@@ -145,7 +135,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [backendSession?.token, firebaseUser]);
+  }, [backendSession?.token, firebaseUser, isAuthLoading]);
 
   const activeSession: ActiveSession | null = useMemo(() => {
     if (firebaseUser) {
@@ -201,15 +191,23 @@ export const App: React.FC = () => {
     adminApi.setApiBearerToken(activeSession?.bearerToken || null);
   }, [activeSession?.bearerToken]);
 
-  // Sync Firebase user profile & pending KYC to Firestore
+  const lastSyncedAccountUidRef = useRef<string | null>(null);
+
+  // Sync Firebase user profile & pending KYC to Firestore once per uid
   useEffect(() => {
-    if (!activeSession || !activeSession.isFirebaseUser) return;
-    void fsService.upsertUserAccount({
-      email: activeSession.email,
-      name: activeSession.displayName,
-      accountType: 'both',
-      authProvider: 'google',
-    });
+    if (!activeSession || !activeSession.isFirebaseUser) {
+      lastSyncedAccountUidRef.current = null;
+      return;
+    }
+    if (lastSyncedAccountUidRef.current !== activeSession.uid) {
+      lastSyncedAccountUidRef.current = activeSession.uid;
+      void fsService.upsertUserAccount({
+        email: activeSession.email,
+        name: activeSession.displayName,
+        accountType: 'both',
+        authProvider: 'google',
+      });
+    }
 
     if (pendingKycData) {
       void fsService
@@ -220,6 +218,7 @@ export const App: React.FC = () => {
           phoneNumber: pendingKycData.phoneNumber,
           cnic: pendingKycData.cnic,
           deviceId,
+          referredByCode: storage.getPendingReferralCode(),
         })
         .finally(() => setPendingKycData(null));
     }
@@ -254,25 +253,33 @@ export const App: React.FC = () => {
     isFirebaseUser: Boolean(activeSession?.isFirebaseUser),
   });
 
-  const { syncWithClientCampaigns } = earn;
+  const {
+    syncWithClientCampaigns,
+    toastMessage: earnToastMessage,
+    clearToast: clearEarnToast,
+  } = earn;
   useEffect(() => {
     syncWithClientCampaigns(promote.campaigns);
   }, [promote.campaigns, syncWithClientCampaigns]);
 
   // Surface hook toasts through unified toast banner
   useEffect(() => {
-    if (earn.toastMessage) {
-      setUiToast(earn.toastMessage);
-      earn.clearToast();
+    if (earnToastMessage) {
+      setUiToast(earnToastMessage);
+      clearEarnToast();
     }
-  }, [earn.toastMessage, earn.clearToast, earn]);
+  }, [earnToastMessage, clearEarnToast]);
 
+  const {
+    toastMessage: promoteToastMessage,
+    clearToast: clearPromoteToast,
+  } = promote;
   useEffect(() => {
-    if (promote.toastMessage) {
-      setUiToast(promote.toastMessage);
-      promote.clearToast();
+    if (promoteToastMessage) {
+      setUiToast(promoteToastMessage);
+      clearPromoteToast();
     }
-  }, [promote.toastMessage, promote.clearToast, promote]);
+  }, [promoteToastMessage, clearPromoteToast]);
 
   // Offer quick-lock setup once after first real login
   useEffect(() => {
@@ -296,20 +303,46 @@ export const App: React.FC = () => {
     setGuestProfile(null);
     setIsSessionUnlocked(false);
     try {
-      await firebaseSignOut(auth);
+      await signOutFirebase();
     } catch {
       // ignore if not signed into firebase
     }
-    setFirebaseUser(null);
   };
 
   const handleLinkGoogle = async () => {
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithGooglePopup();
       if (cred.user) {
-        setFirebaseUser(cred.user);
+        const fbUser = cred.user;
+        try {
+          const idToken = await fbUser.getIdToken();
+          const apiAuth = await adminApi.verifyGoogleSignIn({
+            idToken,
+            email: fbUser.email || activeSession?.email || '',
+            name: fbUser.displayName || activeSession?.displayName || 'Boss Member',
+            firebaseUid: fbUser.uid,
+            photoUrl: fbUser.photoURL,
+            emailVerified: fbUser.emailVerified,
+          });
+          if (apiAuth.token) {
+            const syncedSession: BackendAuthSession = {
+              token: apiAuth.token,
+              userId: apiAuth.user?.userId || fbUser.uid,
+              ownerUid: apiAuth.user?.ownerUid || fbUser.uid,
+              email: fbUser.email || activeSession?.email || '',
+              name: fbUser.displayName || activeSession?.displayName || 'Boss Member',
+              role: apiAuth.user?.role || 'member',
+              emailVerified: fbUser.emailVerified,
+            };
+            adminApi.setApiBearerToken(apiAuth.token);
+            storage.saveBackendAuthSession(syncedSession);
+            setBackendSession(syncedSession);
+          }
+        } catch {
+          // Optional backend sync; Firebase Auth still succeeds
+        }
         setGuestProfile(null);
-        showToast(`Google Cloud Sync enabled for ${cred.user.email || activeSession?.email}`);
+        showToast(`Google Cloud Sync enabled for ${fbUser.email || activeSession?.email}`);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
@@ -323,6 +356,24 @@ export const App: React.FC = () => {
     }
   };
 
+  if (isAuthLoading) {
+    return (
+      <div className="min-h-[100dvh] w-full bg-[#020617] text-slate-100 flex flex-col items-center justify-center p-6 gap-4">
+        <div className="w-16 h-16 rounded-2xl bg-[#0F172A] border border-emerald-400/50 flex items-center justify-center p-2 shadow-xl">
+          <img
+            src="/boss_social_logo.png"
+            alt="Boss Social Logo"
+            className="w-full h-full object-contain rounded-xl"
+          />
+        </div>
+        <div className="flex items-center gap-2.5 text-sm font-bold text-emerald-400">
+          <Loader2 className="w-5 h-5 animate-spin" />
+          <span>Session Restore Ho Raha Hai...</span>
+        </div>
+      </div>
+    );
+  }
+
   if (!activeSession || !isSessionUnlocked) {
     return (
       <AuthScreen
@@ -334,13 +385,17 @@ export const App: React.FC = () => {
           if (kycData) {
             setPendingKycData(kycData);
           }
+          const savedBackend = storage.getBackendAuthSession();
+          if (savedBackend && (savedBackend.ownerUid === uid || savedBackend.userId === uid)) {
+            setBackendSession(savedBackend);
+          }
           storage.saveUser({
             userId: uid,
             name,
             identifier: email,
             authType: AuthType.GOOGLE,
             joinedTimestampMillis: Date.now(),
-            referralCode: 'BOSS-SABOOR10',
+            referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
             isPhoneVerified: true,
             isGoogleVerified: true,
           });
@@ -377,7 +432,7 @@ export const App: React.FC = () => {
             identifier: session.email,
             authType: AuthType.GOOGLE,
             joinedTimestampMillis: Date.now(),
-            referralCode: 'BOSS-SABOOR10',
+            referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
             isPhoneVerified: Boolean(kycProfile?.phoneNumber),
             isGoogleVerified: session.emailVerified,
           });
@@ -577,6 +632,7 @@ export const App: React.FC = () => {
         {currentTab === 'EARN' && (
           <EarnDashboard
             tasks={earn.tasks}
+            activeBannerAds={earn.activeBannerAds}
             selectedCategory={earn.selectedCategory}
             onSelectCategory={earn.setSelectedCategory}
             walletState={earn.walletState}
@@ -593,6 +649,7 @@ export const App: React.FC = () => {
             onApplyUnfollowPenalty={earn.applyUnfollowPenalty}
             onOpenWithdrawalSheet={earn.openWithdrawalSheet}
             onInitiateWithdrawal={earn.initiateWithdrawal}
+            onNavigateToPromote={() => setCurrentTab('PROMOTE')}
             onDemoSimulateReferral={earn.demoSimulateQualifiedReferral}
             onDemoAddFunds={earn.demoAddFunds}
             onDemoReset={earn.demoResetAll}
@@ -612,6 +669,10 @@ export const App: React.FC = () => {
             activePlanConfig={promote.activePlanConfig}
             targetUrl={promote.targetUrl}
             onTargetUrlChange={promote.setTargetUrl}
+            targetUrls={promote.targetUrls}
+            onTargetUrlAtChange={promote.updateTargetUrlAt}
+            onAddTargetUrl={promote.addTargetUrlInput}
+            onRemoveTargetUrl={promote.removeTargetUrlInput}
             targetCount={promote.targetCount}
             targetCountString={promote.targetCountString}
             onTargetCountStringChange={promote.onTargetCountStringChanged}
@@ -688,8 +749,9 @@ export const App: React.FC = () => {
             </div>
 
             <ul className="space-y-2 text-xs text-slate-300 leading-relaxed">
-              <li>• <strong className="text-white">Promote Panel:</strong> All 20 organic services with 33% launch promo, dynamic admin tax, and optional Rs. 150 Boost Campaign Ad.</li>
-              <li>• <strong className="text-white">Earner Wallet:</strong> Minimum Withdrawal Rs. 100 PKR (solo earning supported) with 24H payout countdown.</li>
+              <li>• <strong className="text-white">Promote Panel:</strong> All 20 organic services across 10 categories with live admin rates, dynamic tax, and optional Rs. 150 Boost Campaign Ad.</li>
+              <li>• <strong className="text-white">Earner Wallet:</strong> Kam az kam Rs. 200 ka campaign purchase &amp; Admin approval pehle withdraw ko hamesha ke liye unlock karta hai; phir minimum Rs. 100 balance par 24H timer ke sath withdraw kar sakte hain.</li>
+              <li>• <strong className="text-white">Earner Payouts:</strong> Har clip par minimum Rs. 1.00 aur har task ka exact 50% share.</li>
               <li>• <strong className="text-white">Anti-Fraud:</strong> 1 User = 1 Task, Web Crypto SHA-256 duplicate screenshot blocker, video skip/mute timer reset, and Rs. 50 unfollow fine.</li>
               <li>• <strong className="text-white">Locked Accounts (Syed Saboor Nawab):</strong> Easypaisa 03105524225 • Bank Islami 300800600380016 • Bank Alfalah PK63ALFH0977001008094809.</li>
               <li>• <strong className="text-white">Support:</strong> WhatsApp {earn.supportInfo.whatsapp} • {earn.supportInfo.email}</li>

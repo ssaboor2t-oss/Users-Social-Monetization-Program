@@ -18,8 +18,7 @@ import {
   User,
   UserPlus,
 } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
-import { auth, googleProvider } from '../firebase';
+import { useAuth } from '../context/AuthContext';
 import { BackendAuthSession, KycRegistrationData, UserProfile } from '../types/models';
 import { formatCnicIfPossible, formatSecondsMmSs } from '../utils/crypto';
 import * as storage from '../utils/storage';
@@ -60,6 +59,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onSwitchAccount,
   onDemoGuestLogin,
 }) => {
+  const { signInWithGooglePopup } = useAuth();
   const [selectedTab, setSelectedTab] = useState<AuthTab>('LOGIN');
   const [loginMethod, setLoginMethod] = useState<LoginMethod>('PASSWORD');
 
@@ -89,6 +89,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [busyLabel, setBusyLabel] = useState('Please wait...');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [pendingReferralCode] = useState<string | null>(
+    () => storage.captureReferralCodeFromUrl() || storage.getPendingReferralCode()
+  );
 
   useEffect(() => {
     if (loginOtpCountdown <= 0) return;
@@ -132,7 +135,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setIsSigningIn(true);
     setBusyLabel('Connecting with Google...');
     try {
-      const result = await signInWithPopup(auth, googleProvider);
+      const result = await signInWithGooglePopup();
       const fbUser = result.user;
       const resolvedName =
         kycIfValid?.fullName ||
@@ -158,6 +161,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           firebaseUid: fbUser.uid,
           photoUrl: fbUser.photoURL,
           emailVerified: fbUser.emailVerified,
+          referredByCode: pendingReferralCode,
         });
         if (apiAuth.token) {
           adminApi.setApiBearerToken(apiAuth.token);
@@ -281,6 +285,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         otp: loginOtpCode.trim(),
         challengeToken: loginChallengeToken,
         mode: 'login',
+        referredByCode: pendingReferralCode,
       });
       setIsSigningIn(false);
       if (res.user && res.token) {
@@ -396,6 +401,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         mode: 'register',
         name: cleanName,
         password: cleanPwd,
+        referredByCode: pendingReferralCode,
       });
       setIsSigningIn(false);
       if (res.user && res.token) {
@@ -450,6 +456,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             Client &amp; Earner Portal • PKR Cloud Wallet
           </p>
         </div>
+
+        {/* Detected Referral Code Banner */}
+        {pendingReferralCode && (
+          <div className="rounded-xl bg-emerald-400/15 border border-emerald-400/50 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+            <span className="text-emerald-200 font-semibold">
+              Invited via Referral Code:
+            </span>
+            <span className="font-mono font-extrabold text-emerald-300 bg-[#020617] px-2 py-0.5 rounded border border-emerald-400/40">
+              {pendingReferralCode}
+            </span>
+          </div>
+        )}
 
         {/* Main Auth Card */}
         <div className="rounded-2xl sm:rounded-3xl bg-[#0F172A] border border-[#334155] p-4 sm:p-5 shadow-2xl">

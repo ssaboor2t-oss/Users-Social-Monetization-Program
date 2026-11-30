@@ -1,5 +1,10 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -9,6 +14,18 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+
+export const authPersistenceReady: Promise<void> = setPersistence(
+  auth,
+  browserLocalPersistence
+).catch((err) => {
+  console.warn('Failed to set Firebase browserLocalPersistence:', err);
+});
+
+export async function ensureLocalAuthPersistence(): Promise<void> {
+  await authPersistenceReady;
+  await setPersistence(auth, browserLocalPersistence).catch(() => {});
+}
 
 export enum OperationType {
   CREATE = 'create',

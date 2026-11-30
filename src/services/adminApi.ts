@@ -61,6 +61,22 @@ export interface UserWalletDto {
   referralCommissionPKR?: number;
   referralCommissionEarnedPKR?: number;
   minWithdrawalPKR?: number;
+  hasPurchasedMin200Package?: boolean;
+}
+
+export interface InvitedFriendDto {
+  id?: string;
+  uid?: string;
+  refereeUid?: string;
+  name?: string;
+  userName?: string;
+  refereeName?: string;
+  status?: string;
+  isActive?: boolean;
+  referralBonusEarnedPKR?: number;
+  commissionEarnedPKR?: number;
+  approvedTasksCount?: number;
+  createdAt?: string;
 }
 
 export interface ReferralInfoDto {
@@ -73,6 +89,9 @@ export interface ReferralInfoDto {
   qualifiedReferees?: number;
   earnedBonusPKR?: number;
   earnedCommissionPKR?: number;
+  invitedFriends?: InvitedFriendDto[];
+  referrals?: InvitedFriendDto[];
+  team?: InvitedFriendDto[];
 }
 
 export interface AuthResponse {
@@ -100,7 +119,7 @@ export interface PricingPlanDto {
   unit?: string;
   unitMultiplier?: number;
   basePricePKR?: number;
-  taxPKR?: number;
+  taxAmountPKR?: number;
   taxPercent?: number;
   totalPricePKR?: number;
   totalClientPricePKR?: number;
@@ -130,6 +149,7 @@ export interface CampaignDto {
   title?: string;
   channelOrAppName?: string;
   targetUrl: string;
+  targetUrls?: string[];
   platform?: string;
   serviceId?: string;
   serviceName?: string;
@@ -269,6 +289,7 @@ export async function verifyGoogleSignIn(payload: {
   firebaseUid?: string | null;
   photoUrl?: string | null;
   emailVerified?: boolean;
+  referredByCode?: string | null;
 }): Promise<AuthResponse> {
   const res = await fetchJsonWithFallback<AuthResponse>(
     '/api/auth/google-verify',
@@ -278,6 +299,7 @@ export async function verifyGoogleSignIn(payload: {
         ...payload,
         googleUid: payload.firebaseUid,
         emailVerified: payload.emailVerified ?? true,
+        referredByCode: payload.referredByCode || undefined,
       }),
     },
     true
@@ -316,6 +338,7 @@ export async function verifyEmailOtp(payload: {
   mode: 'login' | 'register';
   name?: string;
   password?: string;
+  referredByCode?: string | null;
 }): Promise<AuthResponse> {
   const purpose = payload.mode === 'register' ? 'signup' : 'login';
   const res = await fetchJsonWithFallback<AuthResponse>(
@@ -330,6 +353,7 @@ export async function verifyEmailOtp(payload: {
         purpose,
         name: payload.name?.trim() || undefined,
         password: payload.password?.trim() || undefined,
+        referredByCode: payload.referredByCode || undefined,
       }),
     },
     true
@@ -476,6 +500,9 @@ export async function checkCampaignStatusApi(campaignId: string, transactionId: 
 
 export async function submitTaskProofApi(payload: {
   campaignId: string;
+  campaignTitle?: string;
+  platform?: string;
+  metric?: string;
   userId: string;
   userName: string;
   userEmail: string;

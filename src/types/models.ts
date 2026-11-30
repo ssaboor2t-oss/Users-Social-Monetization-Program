@@ -44,21 +44,54 @@ export enum ServicePlatformGroup {
   TIKTOK = 'TIKTOK',
   INSTAGRAM = 'INSTAGRAM',
   FACEBOOK = 'FACEBOOK',
-  APPS = 'APPS',
-  GOOGLE = 'GOOGLE',
-  WHATSAPP_ADS = 'WHATSAPP_ADS',
+  PLAY_STORE_TESTING = 'PLAY_STORE_TESTING',
+  APP_DOWNLOADS = 'APP_DOWNLOADS',
+  WHATSAPP_CHANNEL = 'WHATSAPP_CHANNEL',
+  GOOGLE_MAPS = 'GOOGLE_MAPS',
+  GOOGLE_SEARCH_CTR = 'GOOGLE_SEARCH_CTR',
+  BANNER_ADS = 'BANNER_ADS',
 }
 
 export const SERVICE_PLATFORM_LABELS: Record<ServicePlatformGroup, string> = {
   [ServicePlatformGroup.ALL]: 'All (20)',
-  [ServicePlatformGroup.YOUTUBE]: 'YouTube',
+  [ServicePlatformGroup.YOUTUBE]: 'YouTube (4,000h / Subs)',
   [ServicePlatformGroup.TIKTOK]: 'TikTok',
   [ServicePlatformGroup.INSTAGRAM]: 'Instagram',
   [ServicePlatformGroup.FACEBOOK]: 'Facebook',
-  [ServicePlatformGroup.APPS]: 'Apps & Play Store',
-  [ServicePlatformGroup.GOOGLE]: 'Maps & CTR',
-  [ServicePlatformGroup.WHATSAPP_ADS]: 'WhatsApp & Ads',
+  [ServicePlatformGroup.PLAY_STORE_TESTING]: 'Play Store 15 Testers',
+  [ServicePlatformGroup.APP_DOWNLOADS]: 'App Installs',
+  [ServicePlatformGroup.WHATSAPP_CHANNEL]: 'WhatsApp Follow',
+  [ServicePlatformGroup.GOOGLE_MAPS]: 'Google Maps Review',
+  [ServicePlatformGroup.GOOGLE_SEARCH_CTR]: 'Search CTR',
+  [ServicePlatformGroup.BANNER_ADS]: 'Banner Ads',
 };
+
+export function mapPlatformGroupToApiString(group: ServicePlatformGroup): string {
+  switch (group) {
+    case ServicePlatformGroup.YOUTUBE:
+      return 'youtube';
+    case ServicePlatformGroup.TIKTOK:
+      return 'tiktok';
+    case ServicePlatformGroup.INSTAGRAM:
+      return 'instagram';
+    case ServicePlatformGroup.FACEBOOK:
+      return 'facebook';
+    case ServicePlatformGroup.PLAY_STORE_TESTING:
+      return 'play_store_testing';
+    case ServicePlatformGroup.APP_DOWNLOADS:
+      return 'app_downloads';
+    case ServicePlatformGroup.WHATSAPP_CHANNEL:
+      return 'whatsapp_channel';
+    case ServicePlatformGroup.GOOGLE_MAPS:
+      return 'google_maps';
+    case ServicePlatformGroup.GOOGLE_SEARCH_CTR:
+      return 'google_search_ctr';
+    case ServicePlatformGroup.BANNER_ADS:
+      return 'banner_ads';
+    default:
+      return 'youtube';
+  }
+}
 
 export interface CampaignTypeConfig {
   id: string;
@@ -84,16 +117,16 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'YT_VIEWS_30S',
     serviceId: 'yt-views-30s',
     platformGroup: ServicePlatformGroup.YOUTUBE,
-    title: 'YouTube Views (30s)',
-    subtitle: 'High retention 30s watch view',
+    title: 'YouTube Short Watch Views (30s)',
+    subtitle: '30s retention watch views (FYF & Recommended)',
     unitLabel: 'Views',
     basePricePkr: 0.30,
     defaultQuantity: 1000,
     minCount: 1000,
-    maxCount: 100000,
+    maxCount: 1000000,
     stepPreset: 100,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 0.15/v',
+    userShareLabel: 'User (50%): Rs. 0.15/v • Min Rs. 1/clip',
     rateBadgeText: 'Rs. 0.30/v • Total Rs. 345 / 1K',
     brandColor: '#EF4444',
     urlPlaceholder: 'https://youtube.com/watch?v=...',
@@ -102,17 +135,17 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'YT_VIEWS_60S',
     serviceId: 'yt-views-60s',
     platformGroup: ServicePlatformGroup.YOUTUBE,
-    title: 'YouTube Views (60s)',
-    subtitle: 'Standard 60s organic watch view',
+    title: 'YouTube Standard Watch Views (60s)',
+    subtitle: '60s watch retention, high engagement rate',
     unitLabel: 'Views',
     basePricePkr: 0.50,
-    defaultQuantity: 1000,
-    minCount: 1000,
-    maxCount: 100000,
+    defaultQuantity: 500,
+    minCount: 500,
+    maxCount: 500000,
     stepPreset: 100,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 0.25/v',
-    rateBadgeText: 'Rs. 0.50/v • Total Rs. 575 / 1K',
+    userShareLabel: 'User (50%): Rs. 0.25/v • Min Rs. 1/clip',
+    rateBadgeText: 'Rs. 0.50/v • Total Rs. 287.5 / 500',
     brandColor: '#DC2626',
     urlPlaceholder: 'https://youtube.com/watch?v=...',
   },
@@ -120,17 +153,17 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'YT_VIEWS_120S',
     serviceId: 'yt-views-120s',
     platformGroup: ServicePlatformGroup.YOUTUBE,
-    title: 'YouTube Views (120s)',
-    subtitle: 'Deep watchtime 120s boost',
+    title: 'YouTube 4,000h Watchtime Views (120s)',
+    subtitle: '120s deep watch sessions for 4,000h monetization',
     unitLabel: 'Views',
     basePricePkr: 0.90,
-    defaultQuantity: 1000,
-    minCount: 1000,
-    maxCount: 100000,
+    defaultQuantity: 500,
+    minCount: 500,
+    maxCount: 200000,
     stepPreset: 100,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 0.45/v',
-    rateBadgeText: 'Rs. 0.90/v • Total Rs. 1,035 / 1K',
+    userShareLabel: 'User (50%): Rs. 0.45/v • Min Rs. 1/clip',
+    rateBadgeText: 'Rs. 0.90/v • Total Rs. 517.5 / 500',
     brandColor: '#B91C1C',
     urlPlaceholder: 'https://youtube.com/watch?v=...',
   },
@@ -138,16 +171,16 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'YT_SUBSCRIBERS',
     serviceId: 'yt-subs',
     platformGroup: ServicePlatformGroup.YOUTUBE,
-    title: 'YouTube Subscribers',
-    subtitle: 'Real channel subscribers + bell',
+    title: 'YouTube Active Subscribers (Non-Drop)',
+    subtitle: 'Permanent non-drop channel subscribers + bell',
     unitLabel: 'Subscribers',
     basePricePkr: 1.50,
-    defaultQuantity: 100,
-    minCount: 100,
+    defaultQuantity: 50,
+    minCount: 50,
     maxCount: 50000,
-    stepPreset: 100,
+    stepPreset: 50,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 0.75/s',
+    userShareLabel: 'User (50%): Rs. 0.75/s • Min Rs. 1/task',
     rateBadgeText: 'Rs. 1.50/s • Total Rs. 1,725 / 1K',
     brandColor: '#991B1B',
     urlPlaceholder: 'https://youtube.com/@ChannelName',
@@ -156,16 +189,16 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'YT_COMBO',
     serviceId: 'yt-combo',
     platformGroup: ServicePlatformGroup.YOUTUBE,
-    title: 'YT Combo Pack',
-    subtitle: '1K Views (60s) + 1K Subscribers',
+    title: 'YouTube Power Combo (1K Views + 1K Subs)',
+    subtitle: '1,000 60s Views + 1,000 Real Subscribers bundle',
     unitLabel: 'Units',
     basePricePkr: 2.00,
     defaultQuantity: 1000,
     minCount: 1000,
-    maxCount: 10000,
+    maxCount: 100000,
     stepPreset: 1000,
     isFlatOrPack: false,
-    userShareLabel: 'User Pool: Rs. 1,000',
+    userShareLabel: 'User (50%): Rs. 1.00/u',
     rateBadgeText: 'Rs. 2.00/u • Total Rs. 2,300 / 1K',
     brandColor: '#F59E0B',
     urlPlaceholder: 'https://youtube.com/@ChannelName',
@@ -174,16 +207,16 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'TT_VIEWS_30S',
     serviceId: 'tt-views-30s',
     platformGroup: ServicePlatformGroup.TIKTOK,
-    title: 'TikTok Views (30s)',
-    subtitle: 'Fast TikTok reel views',
+    title: 'TikTok FYP Viral Views (30s)',
+    subtitle: 'Instant FYP algorithm push with 30s watch',
     unitLabel: 'Views',
     basePricePkr: 0.10,
     defaultQuantity: 1000,
     minCount: 1000,
-    maxCount: 100000,
+    maxCount: 1000000,
     stepPreset: 100,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 0.05/v',
+    userShareLabel: 'User (50%): Rs. 0.05/v • Min Rs. 1/clip',
     rateBadgeText: 'Rs. 0.10/v • Total Rs. 115 / 1K',
     brandColor: '#06B6D4',
     urlPlaceholder: 'https://tiktok.com/@username/video/...',
@@ -192,8 +225,8 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'TT_FOLLOWERS',
     serviceId: 'tt-followers',
     platformGroup: ServicePlatformGroup.TIKTOK,
-    title: 'TikTok Followers',
-    subtitle: 'Non-drop real TikTok followers',
+    title: 'TikTok Creator Followers (Non-Drop)',
+    subtitle: 'Non-drop permanent followers to unlock Live',
     unitLabel: 'Followers',
     basePricePkr: 0.60,
     defaultQuantity: 100,
@@ -201,7 +234,7 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     maxCount: 50000,
     stepPreset: 100,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 0.30/f',
+    userShareLabel: 'User (50%): Rs. 0.30/f • Min Rs. 1/task',
     rateBadgeText: 'Rs. 0.60/f • Total Rs. 690 / 1K',
     brandColor: '#14B8A6',
     urlPlaceholder: 'https://tiktok.com/@username',
@@ -210,16 +243,16 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'TT_COMBO',
     serviceId: 'tt-combo',
     platformGroup: ServicePlatformGroup.TIKTOK,
-    title: 'TikTok Combo Pack',
-    subtitle: '1K Views + 1K Followers bundle',
+    title: 'TikTok Viral Combo (1K Views + 1K Followers)',
+    subtitle: '1,000 Views + 1,000 Real Followers bundle',
     unitLabel: 'Units',
     basePricePkr: 0.70,
     defaultQuantity: 1000,
     minCount: 1000,
-    maxCount: 10000,
+    maxCount: 100000,
     stepPreset: 1000,
     isFlatOrPack: false,
-    userShareLabel: 'User Pool: Rs. 350',
+    userShareLabel: 'User (50%): Rs. 0.35/u • Min Rs. 1/task',
     rateBadgeText: 'Rs. 0.70/u • Total Rs. 805 / 1K',
     brandColor: '#0EA5E9',
     urlPlaceholder: 'https://tiktok.com/@username',
@@ -228,16 +261,16 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'IG_REELS_30S',
     serviceId: 'ig-reels-30s',
     platformGroup: ServicePlatformGroup.INSTAGRAM,
-    title: 'Instagram Reels (30s)',
-    subtitle: 'Organic 30s Reels plays',
+    title: 'Instagram Reels Viral Plays (30s)',
+    subtitle: 'Explore page 30s Reels plays boost',
     unitLabel: 'Plays',
     basePricePkr: 0.15,
     defaultQuantity: 1000,
     minCount: 1000,
-    maxCount: 100000,
+    maxCount: 500000,
     stepPreset: 100,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 0.07/p',
+    userShareLabel: 'User (50%): Rs. 0.08/p • Min Rs. 1/clip',
     rateBadgeText: 'Rs. 0.15/p • Total Rs. 172.5 / 1K',
     brandColor: '#E1306C',
     urlPlaceholder: 'https://instagram.com/reel/...',
@@ -246,16 +279,16 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'IG_FOLLOWERS',
     serviceId: 'ig-followers',
     platformGroup: ServicePlatformGroup.INSTAGRAM,
-    title: 'Instagram Followers',
-    subtitle: 'Active Pakistani IG followers',
+    title: 'Instagram Profile Followers (Refill)',
+    subtitle: 'Active Pakistani IG profile followers',
     unitLabel: 'Followers',
     basePricePkr: 0.50,
     defaultQuantity: 100,
     minCount: 100,
-    maxCount: 50000,
+    maxCount: 100000,
     stepPreset: 100,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 0.24/f',
+    userShareLabel: 'User (50%): Rs. 0.25/f • Min Rs. 1/task',
     rateBadgeText: 'Rs. 0.50/f • Total Rs. 575 / 1K',
     brandColor: '#C13584',
     urlPlaceholder: 'https://instagram.com/username',
@@ -264,16 +297,16 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'IG_COMBO',
     serviceId: 'ig-combo',
     platformGroup: ServicePlatformGroup.INSTAGRAM,
-    title: 'IG Combo Pack',
-    subtitle: '1K Reels + 1K Followers bundle',
+    title: 'IG Creator Combo (1K Reels + 1K Followers)',
+    subtitle: '1,000 Reels Plays + 1,000 Followers bundle',
     unitLabel: 'Units',
     basePricePkr: 0.65,
     defaultQuantity: 1000,
     minCount: 1000,
-    maxCount: 10000,
+    maxCount: 100000,
     stepPreset: 1000,
     isFlatOrPack: false,
-    userShareLabel: 'User Pool: Rs. 310',
+    userShareLabel: 'User (50%): Rs. 0.33/u • Min Rs. 1/task',
     rateBadgeText: 'Rs. 0.65/u • Total Rs. 747.5 / 1K',
     brandColor: '#D946EF',
     urlPlaceholder: 'https://instagram.com/username',
@@ -282,16 +315,16 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'FB_VIEWS_60S',
     serviceId: 'fb-views-60s',
     platformGroup: ServicePlatformGroup.FACEBOOK,
-    title: 'Facebook Views (60s)',
+    title: 'Facebook Video Watch (60s)',
     subtitle: '60s Facebook Watch & Reels views',
     unitLabel: 'Views',
     basePricePkr: 0.30,
     defaultQuantity: 1000,
     minCount: 1000,
-    maxCount: 100000,
+    maxCount: 500000,
     stepPreset: 100,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 0.15/v',
+    userShareLabel: 'User (50%): Rs. 0.15/v • Min Rs. 1/clip',
     rateBadgeText: 'Rs. 0.30/v • Total Rs. 345 / 1K',
     brandColor: '#3B82F6',
     urlPlaceholder: 'https://facebook.com/watch/?v=...',
@@ -300,16 +333,16 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'FB_FOLLOWERS',
     serviceId: 'fb-followers',
     platformGroup: ServicePlatformGroup.FACEBOOK,
-    title: 'FB Page Followers',
+    title: 'Facebook Page Likes & Followers',
     subtitle: 'Real Facebook Page likes & follows',
     unitLabel: 'Followers',
     basePricePkr: 0.50,
     defaultQuantity: 100,
     minCount: 100,
-    maxCount: 50000,
+    maxCount: 100000,
     stepPreset: 100,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 0.24/f',
+    userShareLabel: 'User (50%): Rs. 0.25/f • Min Rs. 1/task',
     rateBadgeText: 'Rs. 0.50/f • Total Rs. 575 / 1K',
     brandColor: '#2563EB',
     urlPlaceholder: 'https://facebook.com/YourPage',
@@ -318,121 +351,121 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'FB_COMBO',
     serviceId: 'fb-combo',
     platformGroup: ServicePlatformGroup.FACEBOOK,
-    title: 'FB Combo Pack',
-    subtitle: '1K Views + 1K Page Followers',
+    title: 'FB Business Combo (1K Views + 1K Followers)',
+    subtitle: '1,000 Views + 1,000 Page Followers bundle',
     unitLabel: 'Units',
     basePricePkr: 0.80,
     defaultQuantity: 1000,
     minCount: 1000,
-    maxCount: 10000,
+    maxCount: 100000,
     stepPreset: 1000,
     isFlatOrPack: false,
-    userShareLabel: 'User Pool: Rs. 390',
+    userShareLabel: 'User (50%): Rs. 0.40/u • Min Rs. 1/task',
     rateBadgeText: 'Rs. 0.80/u • Total Rs. 920 / 1K',
     brandColor: '#60A5FA',
     urlPlaceholder: 'https://facebook.com/YourPage',
   },
   {
-    id: 'APP_INSTALL_NORMAL',
-    serviceId: 'app-install-normal',
-    platformGroup: ServicePlatformGroup.APPS,
-    title: 'Normal App Install',
-    subtitle: '1 Week keep (Rs. 25 install + Rs. 25 daily)',
-    unitLabel: 'Installs',
-    basePricePkr: 100.0,
-    defaultQuantity: 5,
-    minCount: 5,
-    maxCount: 200,
-    stepPreset: 1,
-    isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 50 / install',
-    rateBadgeText: 'Rs. 100/i • Total Rs. 115 / install',
-    brandColor: '#10B981',
-    urlPlaceholder: 'https://play.google.com/store/apps/details?id=...',
-  },
-  {
     id: 'PLAY_STORE_LAUNCH',
     serviceId: 'play-store-launching-pack',
-    platformGroup: ServicePlatformGroup.APPS,
-    title: 'Play Store Launch Pack',
-    subtitle: '15 Closed Testers x 15 Days retention',
+    platformGroup: ServicePlatformGroup.PLAY_STORE_TESTING,
+    title: 'Play Store 15 Testers Launching Pack',
+    subtitle: '15 Closed Testers x 15 Days retention for Google Console',
     unitLabel: 'Testers',
     basePricePkr: 250.0,
     defaultQuantity: 15,
     minCount: 15,
-    maxCount: 100,
+    maxCount: 150,
     stepPreset: 1,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 120 (60+60)',
+    userShareLabel: 'User (50%): Rs. 125 / tester',
     rateBadgeText: 'Rs. 250/tester • Total Rs. 4,312.5 / 15',
     brandColor: '#34D399',
     urlPlaceholder: 'https://play.google.com/apps/testing/...',
   },
   {
+    id: 'APP_INSTALL_NORMAL',
+    serviceId: 'app-install-normal',
+    platformGroup: ServicePlatformGroup.APP_DOWNLOADS,
+    title: 'App Installs & 1-Week Active Keep',
+    subtitle: 'Play Store install + 7 days active retention',
+    unitLabel: 'Installs',
+    basePricePkr: 100.0,
+    defaultQuantity: 10,
+    minCount: 10,
+    maxCount: 5000,
+    stepPreset: 1,
+    isFlatOrPack: false,
+    userShareLabel: 'User (50%): Rs. 50 / install',
+    rateBadgeText: 'Rs. 100/install • Total Rs. 1,150 / 10',
+    brandColor: '#10B981',
+    urlPlaceholder: 'https://play.google.com/store/apps/details?id=...',
+  },
+  {
+    id: 'WHATSAPP_CHANNEL',
+    serviceId: 'whatsapp-channel-follow',
+    platformGroup: ServicePlatformGroup.WHATSAPP_CHANNEL,
+    title: 'WhatsApp Channel Follow & Bell',
+    subtitle: 'Channel follow + notification bell ON',
+    unitLabel: 'Follows',
+    basePricePkr: 40.0,
+    defaultQuantity: 20,
+    minCount: 20,
+    maxCount: 20000,
+    stepPreset: 1,
+    isFlatOrPack: false,
+    userShareLabel: 'User (50%): Rs. 20 / follow',
+    rateBadgeText: 'Rs. 40/follow • Total Rs. 920 / 20',
+    brandColor: '#25D366',
+    urlPlaceholder: 'https://whatsapp.com/channel/...',
+  },
+  {
     id: 'GOOGLE_MAPS_REVIEW',
     serviceId: 'google-maps-review',
-    platformGroup: ServicePlatformGroup.GOOGLE,
-    title: 'Google Maps 5★ Review',
-    subtitle: 'Authentic local guide 5-star review',
+    platformGroup: ServicePlatformGroup.GOOGLE_MAPS,
+    title: 'Google Maps Local 5★ Review',
+    subtitle: 'Authentic local guide 5-star review & rating',
     unitLabel: 'Reviews',
     basePricePkr: 60.0,
     defaultQuantity: 5,
     minCount: 5,
-    maxCount: 200,
+    maxCount: 500,
     stepPreset: 1,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 20 / review',
-    rateBadgeText: 'Rs. 60/rev • Total Rs. 69 / review',
+    userShareLabel: 'User (50%): Rs. 30 / review',
+    rateBadgeText: 'Rs. 60/rev • Total Rs. 345 / 5',
     brandColor: '#22C55E',
     urlPlaceholder: 'https://maps.google.com/?cid=...',
   },
   {
     id: 'GOOGLE_SEARCH_CTR',
     serviceId: 'google-search-ctr',
-    platformGroup: ServicePlatformGroup.GOOGLE,
-    title: 'Google Search CTR (60s)',
-    subtitle: 'Organic keyword search + 60s site stay',
+    platformGroup: ServicePlatformGroup.GOOGLE_SEARCH_CTR,
+    title: 'Google Search CTR Click (60s Browse)',
+    subtitle: 'Organic keyword search + 60s website browse',
     unitLabel: 'Clicks',
     basePricePkr: 20.0,
-    defaultQuantity: 10,
-    minCount: 10,
-    maxCount: 200,
+    defaultQuantity: 20,
+    minCount: 20,
+    maxCount: 10000,
     stepPreset: 1,
     isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 10 / click',
-    rateBadgeText: 'Rs. 20/click • Total Rs. 23 / click',
+    userShareLabel: 'User (50%): Rs. 10 / click',
+    rateBadgeText: 'Rs. 20/click • Total Rs. 460 / 20',
     brandColor: '#38BDF8',
     urlPlaceholder: 'https://yourwebsite.com (Keyword: ...)',
   },
   {
-    id: 'WHATSAPP_CHANNEL',
-    serviceId: 'whatsapp-channel-follow',
-    platformGroup: ServicePlatformGroup.WHATSAPP_ADS,
-    title: 'WhatsApp Channel Follow',
-    subtitle: 'Channel follow + notification bell ON',
-    unitLabel: 'Follows',
-    basePricePkr: 40.0,
-    defaultQuantity: 10,
-    minCount: 10,
-    maxCount: 200,
-    stepPreset: 1,
-    isFlatOrPack: false,
-    userShareLabel: 'User: Rs. 15 / follow',
-    rateBadgeText: 'Rs. 40/follow • Total Rs. 46 / follow',
-    brandColor: '#25D366',
-    urlPlaceholder: 'https://whatsapp.com/channel/...',
-  },
-  {
     id: 'STATIC_BANNER_AD',
     serviceId: 'static-banner-ad-7d',
-    platformGroup: ServicePlatformGroup.WHATSAPP_ADS,
-    title: 'Static Banner Ad (7 Days)',
-    subtitle: 'Pinned 7-day banner in Earn Dashboard',
+    platformGroup: ServicePlatformGroup.BANNER_ADS,
+    title: 'Static Banner Ad Placement (7 Days)',
+    subtitle: 'Pinned 7-day full exposure banner in Earn Dashboard',
     unitLabel: 'Weeks',
     basePricePkr: 2000.0,
     defaultQuantity: 1,
     minCount: 1,
-    maxCount: 30,
+    maxCount: 10,
     stepPreset: 1,
     isFlatOrPack: true,
     userShareLabel: 'Flat Ad Placement',
@@ -476,6 +509,7 @@ export interface ClientCampaign {
   id: string;
   type: CampaignTypeConfig;
   targetUrl: string;
+  targetUrls?: string[];
   targetCount: number;
   deliveredCount: number;
   subtotalPkr: number;
@@ -534,24 +568,25 @@ export const DAILY_LIMIT_GROUP_META: Record<
   DailyLimitGroup,
   { label: string; maxPerDay: number; maxDailyEarningsPkr: number }
 > = {
-  [DailyLimitGroup.MAPS_REVIEW]: { label: 'Maps Review', maxPerDay: 10, maxDailyEarningsPkr: 200 },
-  [DailyLimitGroup.PLAY_STORE_PACK]: { label: 'Play Store Pack', maxPerDay: 1, maxDailyEarningsPkr: 120 },
-  [DailyLimitGroup.NORMAL_APP]: { label: 'Normal App Install', maxPerDay: 2, maxDailyEarningsPkr: 100 },
+  [DailyLimitGroup.MAPS_REVIEW]: { label: 'Google Maps Review', maxPerDay: 10, maxDailyEarningsPkr: 300 },
+  [DailyLimitGroup.PLAY_STORE_PACK]: { label: 'Play Store 15 Testers', maxPerDay: 1, maxDailyEarningsPkr: 125 },
+  [DailyLimitGroup.NORMAL_APP]: { label: 'App Installs', maxPerDay: 2, maxDailyEarningsPkr: 100 },
   [DailyLimitGroup.YT_SUBS]: { label: 'YT Subscribers', maxPerDay: 10, maxDailyEarningsPkr: 150 },
-  [DailyLimitGroup.YT_120S_VIEW]: { label: 'YT 120s View', maxPerDay: 10, maxDailyEarningsPkr: 100 },
+  [DailyLimitGroup.YT_120S_VIEW]: { label: 'YouTube 4,000h Watchtime', maxPerDay: 10, maxDailyEarningsPkr: 100 },
   [DailyLimitGroup.TIKTOK_FOLLOW]: { label: 'TikTok Follow', maxPerDay: 10, maxDailyEarningsPkr: 100 },
-  [DailyLimitGroup.TIKTOK_60S_VIEW]: { label: 'TikTok 60s View', maxPerDay: 20, maxDailyEarningsPkr: 100 },
+  [DailyLimitGroup.TIKTOK_60S_VIEW]: { label: 'TikTok Clip Watch', maxPerDay: 20, maxDailyEarningsPkr: 100 },
   [DailyLimitGroup.IG_FOLLOW]: { label: 'IG Follow', maxPerDay: 10, maxDailyEarningsPkr: 100 },
-  [DailyLimitGroup.IG_REELS_60S]: { label: 'IG Reels 60s', maxPerDay: 20, maxDailyEarningsPkr: 100 },
+  [DailyLimitGroup.IG_REELS_60S]: { label: 'IG Reels Clip', maxPerDay: 20, maxDailyEarningsPkr: 100 },
   [DailyLimitGroup.FB_FOLLOW]: { label: 'FB Follow', maxPerDay: 10, maxDailyEarningsPkr: 100 },
-  [DailyLimitGroup.FB_VIDEO_120S]: { label: 'FB Video 120s', maxPerDay: 10, maxDailyEarningsPkr: 100 },
-  [DailyLimitGroup.WHATSAPP_FOLLOW]: { label: 'WhatsApp Follow', maxPerDay: 6, maxDailyEarningsPkr: 90 },
-  [DailyLimitGroup.GOOGLE_SEARCH_CTR]: { label: 'Google Search CTR', maxPerDay: 20, maxDailyEarningsPkr: 200 },
+  [DailyLimitGroup.FB_VIDEO_120S]: { label: 'FB Video Clip', maxPerDay: 10, maxDailyEarningsPkr: 100 },
+  [DailyLimitGroup.WHATSAPP_FOLLOW]: { label: 'WhatsApp Follow', maxPerDay: 6, maxDailyEarningsPkr: 120 },
+  [DailyLimitGroup.GOOGLE_SEARCH_CTR]: { label: 'Search CTR', maxPerDay: 20, maxDailyEarningsPkr: 200 },
 };
 
 export function defaultUserShareForGroup(group: DailyLimitGroup): number {
   const m = DAILY_LIMIT_GROUP_META[group];
-  return m.maxPerDay > 0 ? m.maxDailyEarningsPkr / m.maxPerDay : 0;
+  const perTask = m.maxPerDay > 0 ? m.maxDailyEarningsPkr / m.maxPerDay : 1;
+  return Math.max(1, perTask);
 }
 
 export enum TaskCategory {
@@ -561,10 +596,11 @@ export enum TaskCategory {
   TIKTOK = 'TIKTOK',
   INSTAGRAM = 'INSTAGRAM',
   FACEBOOK = 'FACEBOOK',
+  PLAY_STORE_TESTER = 'PLAY_STORE_TESTER',
+  APP_DOWNLOAD = 'APP_DOWNLOAD',
+  WHATSAPP = 'WHATSAPP',
   GOOGLE_MAPS = 'GOOGLE_MAPS',
   GOOGLE_CTR = 'GOOGLE_CTR',
-  WHATSAPP = 'WHATSAPP',
-  APP_DOWNLOAD = 'APP_DOWNLOAD',
 }
 
 export const TASK_CATEGORY_META: Record<
@@ -572,15 +608,16 @@ export const TASK_CATEGORY_META: Record<
   { titleEn: string; titleUr: string; brandColor: string }
 > = {
   [TaskCategory.ALL]: { titleEn: 'All Tasks', titleUr: 'تمام ٹاسکس', brandColor: '#34D399' },
-  [TaskCategory.YOUTUBE_VIDEO]: { titleEn: 'YT Views', titleUr: 'یوٹیوب ویوز', brandColor: '#EF4444' },
+  [TaskCategory.YOUTUBE_VIDEO]: { titleEn: 'YT 4K Watchtime', titleUr: 'یوٹیوب واچ ٹائم', brandColor: '#EF4444' },
   [TaskCategory.YOUTUBE_SUBSCRIBE]: { titleEn: 'YT Subscribe', titleUr: 'چینل سبسکرائب', brandColor: '#DC2626' },
   [TaskCategory.TIKTOK]: { titleEn: 'TikTok', titleUr: 'ٹک ٹاک', brandColor: '#06B6D4' },
   [TaskCategory.INSTAGRAM]: { titleEn: 'Instagram', titleUr: 'انسٹاگرام', brandColor: '#E1306C' },
   [TaskCategory.FACEBOOK]: { titleEn: 'Facebook', titleUr: 'فیس بک', brandColor: '#3B82F6' },
-  [TaskCategory.GOOGLE_MAPS]: { titleEn: 'Maps Review', titleUr: 'گوگل میپس', brandColor: '#22C55E' },
-  [TaskCategory.GOOGLE_CTR]: { titleEn: 'Google CTR', titleUr: 'گوگل سرچ', brandColor: '#38BDF8' },
-  [TaskCategory.WHATSAPP]: { titleEn: 'WhatsApp', titleUr: 'واٹس ایپ', brandColor: '#25D366' },
-  [TaskCategory.APP_DOWNLOAD]: { titleEn: 'Apps & Play', titleUr: 'ایپس انسٹال', brandColor: '#10B981' },
+  [TaskCategory.PLAY_STORE_TESTER]: { titleEn: '15 Testers Pack', titleUr: 'پلے سٹور ٹیسٹر', brandColor: '#34D399' },
+  [TaskCategory.APP_DOWNLOAD]: { titleEn: 'App Installs', titleUr: 'ایپس انسٹال', brandColor: '#10B981' },
+  [TaskCategory.WHATSAPP]: { titleEn: 'WhatsApp Follow', titleUr: 'واٹس ایپ فالو', brandColor: '#25D366' },
+  [TaskCategory.GOOGLE_MAPS]: { titleEn: 'Maps Review', titleUr: 'گوگل میپس ریویو', brandColor: '#22C55E' },
+  [TaskCategory.GOOGLE_CTR]: { titleEn: 'Search CTR', titleUr: 'گوگل سرچ', brandColor: '#38BDF8' },
 };
 
 export interface EarningTask {
@@ -592,6 +629,7 @@ export interface EarningTask {
   rewardPkr: number;
   sponsorName: string;
   targetUrl: string;
+  targetUrls?: string[];
   serviceId: string;
   packageName?: string | null;
   isCompleted: boolean;
@@ -601,6 +639,8 @@ export interface EarningTask {
   durationSeconds: number;
   isVideoTask: boolean;
   isFollowOrSubscribeTask: boolean;
+  platform?: string;
+  metric?: string;
   payoutBreakdownNote?: string | null;
 }
 
@@ -665,6 +705,16 @@ export interface WithdrawalRequest {
   userNotice?: string | null;
 }
 
+export interface ReferralMember {
+  id: string;
+  name: string;
+  status: 'active' | 'qualified' | 'pending';
+  isActive: boolean;
+  referralBonusEarnedPKR: number;
+  approvedTasksCount: number;
+  joinedAtMillis: number;
+}
+
 export interface ReferralStatus {
   referralCode: string;
   isMandatory: boolean;
@@ -673,6 +723,7 @@ export interface ReferralStatus {
   joiningBonusUnlockedPkr: number;
   lifetimeCommissionPkr: number;
   lifetimeCommissionPercent: number;
+  invitedFriends: ReferralMember[];
 }
 
 export interface UserWalletState {
@@ -682,6 +733,7 @@ export interface UserWalletState {
   minWithdrawalPkr: number;
   isFirstPayoutCompleted: boolean;
   isDepositVerified: boolean;
+  hasPurchasedMin200Package: boolean;
   pendingWithdrawal: WithdrawalRequest | null;
   withdrawalHistory: WithdrawalRequest[];
   completedTasksCount: number;
@@ -694,6 +746,14 @@ export interface UserWalletState {
   unfollowPenaltyCount: number;
   totalFinesDeductedPkr: number;
   isSuspended: boolean;
+}
+
+export interface SponsoredBannerAd {
+  id: string;
+  title: string;
+  sponsorName: string;
+  targetUrl: string;
+  isBoostedCampaign: boolean;
 }
 
 export interface OfficialGateway {
@@ -753,6 +813,85 @@ export const DEFAULT_SUPPORT_INFO: SupportInfo = {
 };
 
 export const MASTER_MIN_WITHDRAWAL_PKR = 100;
+export const MASTER_MIN_PACKAGE_UNLOCK_PKR = 200;
+export const MASTER_MIN_CLIP_REWARD_PKR = 1.0;
 export const MASTER_UNFOLLOW_FINE_PKR = 50;
 export const MASTER_BOOST_FEE_PKR = 150;
 export const DEFAULT_TAX_PERCENT = 15.0;
+
+export const WITHDRAWAL_LOCK_NOTICE_UR =
+  'Pehla withdraw lene ke liye kam az kam Rs. 200 ka koi promotion package purchase karein. Package approve hotay hi aapka withdraw hamesha ke liye unlock ho jayega!';
+
+export const MAX_MULTI_VIDEO_LINKS = 10;
+export const RECOMMENDED_MIN_VIDEO_LINKS = 5;
+
+export const MULTI_LINK_VIDEO_SERVICE_IDS = new Set([
+  'yt-views-30s',
+  'yt-views-60s',
+  'yt-views-120s',
+  'tt-views-30s',
+  'ig-reels-30s',
+  'fb-views-60s',
+]);
+
+export function supportsMultipleVideoLinks(serviceId?: string | null): boolean {
+  if (!serviceId) return false;
+  const normalized = serviceId.toLowerCase().trim();
+  if (MULTI_LINK_VIDEO_SERVICE_IDS.has(normalized)) return true;
+  return (
+    normalized.includes('view') ||
+    normalized.includes('watch') ||
+    normalized.includes('reel')
+  );
+}
+
+export function normalizeTargetUrlsList(
+  targetUrls?: readonly string[] | null,
+  fallbackUrl?: string | null
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const append = (raw?: string | null) => {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed) return;
+    if (seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  if (Array.isArray(targetUrls)) {
+    targetUrls.forEach((u) => append(u));
+  }
+  append(fallbackUrl);
+  return out.slice(0, MAX_MULTI_VIDEO_LINKS);
+}
+
+export function pickRandomTargetUrl(
+  targetUrls?: readonly string[] | null,
+  fallbackUrl = ''
+): string {
+  const pool = normalizeTargetUrlsList(targetUrls, fallbackUrl);
+  if (pool.length === 0) return fallbackUrl;
+  const idx = Math.floor(Math.random() * pool.length);
+  return pool[idx] || fallbackUrl;
+}
+
+export function calculateEarnerTaskRewardPKR(params: {
+  ratePerActionPKR?: number | null;
+  userSharePKR?: number | null;
+  userRewardPKR?: number | null;
+  fallbackGroupRewardPKR?: number | null;
+}): number {
+  const rate = typeof params.ratePerActionPKR === 'number' && params.ratePerActionPKR > 0 ? params.ratePerActionPKR : 0;
+  const fiftyPercentShare = rate > 0 ? Math.round(rate * 0.5 * 100) / 100 : 0;
+  const explicitShare =
+    typeof params.userSharePKR === 'number' && params.userSharePKR > 0 ? params.userSharePKR : 0;
+  const explicitFeedReward =
+    typeof params.userRewardPKR === 'number' && params.userRewardPKR > 0 ? params.userRewardPKR : 0;
+  const fallback =
+    typeof params.fallbackGroupRewardPKR === 'number' && params.fallbackGroupRewardPKR > 0
+      ? params.fallbackGroupRewardPKR
+      : 0;
+
+  const resolved = Math.max(fiftyPercentShare, explicitShare, explicitFeedReward) || fallback;
+  return Math.max(MASTER_MIN_CLIP_REWARD_PKR, Math.round(resolved * 100) / 100);
+}
