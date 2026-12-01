@@ -649,8 +649,6 @@ export const App: React.FC = () => {
             onInitiateWithdrawal={earn.initiateWithdrawal}
             onNavigateToPromote={() => setCurrentTab('PROMOTE')}
             onDemoSimulateReferral={earn.demoSimulateQualifiedReferral}
-            onDemoAddFunds={earn.demoAddFunds}
-            onDemoReset={earn.demoResetAll}
             onDemoFastForward={earn.demoFastForwardTimer}
             onNotify={showToast}
           />
@@ -688,7 +686,6 @@ export const App: React.FC = () => {
               onClosePaymentModal={promote.closePaymentModal}
               onSubmitOrder={promote.submitCampaignOrder}
               autoApprovalState={promote.autoApprovalState}
-              onSimulateAutoApproval={promote.simulateAutoApproval}
               onDismissAutoApproval={promote.dismissAutoApprovalDialog}
               isSuspended={promote.isSuspended}
               onNotify={showToast}

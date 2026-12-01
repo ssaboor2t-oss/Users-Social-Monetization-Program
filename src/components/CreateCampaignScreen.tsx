@@ -13,7 +13,6 @@ import {
   Loader2,
   Plus,
   Rocket,
-  ShieldCheck,
   Sparkles,
   Trash2,
   Wallet,
@@ -74,7 +73,6 @@ interface CreateCampaignScreenProps {
     receiptUri: string | null;
   }) => Promise<void>;
   autoApprovalState: AutoApprovalState;
-  onSimulateAutoApproval: () => void;
   onDismissAutoApproval: () => void;
   isSuspended: boolean;
   onNotify: (msg: string) => void;
@@ -110,7 +108,6 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
   onClosePaymentModal,
   onSubmitOrder,
   autoApprovalState,
-  onSimulateAutoApproval,
   onDismissAutoApproval,
   isSuspended,
   onNotify,
@@ -223,7 +220,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                   <span className="text-slate-300 font-semibold truncate">
                     {service.serviceId === 'static-banner-ad-7d'
                       ? 'Banner Placement'
-                      : `50% Share: Rs. ${Math.max(1, resolved.userSharePKR).toFixed(2).replace(/\.00$/, '')}`}
+                      : '⚡ Real Pakistani Humans • Non-Drop'}
                   </span>
                   <span className="font-mono font-extrabold text-emerald-400 tabular-nums shrink-0">
                     {formatPkr(sampleTotal)} / {sampleQty}
@@ -435,11 +432,11 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                 </div>
               )}
               <div className="flex justify-between text-slate-400">
-                <span>Earner Payout (50% Share)</span>
-                <span className="font-mono font-semibold text-emerald-300 tabular-nums">
+                <span>Delivery Quality</span>
+                <span className="font-semibold text-emerald-300">
                   {activePlanConfig.serviceId === 'static-banner-ad-7d'
-                    ? 'Banner Placement'
-                    : `${formatPkr(Math.max(1, activePlanConfig.userSharePKR))} / clip (Min Rs. 1)`}
+                    ? 'Featured Banner Placement'
+                    : '⚡ Real Pakistani Humans • Non-Drop'}
                 </span>
               </div>
             </div>
@@ -572,7 +569,6 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
       {autoApprovalState.kind !== 'idle' && (
         <AutoApprovalModal
           state={autoApprovalState}
-          onSimulateInstantMatch={onSimulateAutoApproval}
           onDismiss={onDismissAutoApproval}
         />
       )}
@@ -821,13 +817,11 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
 
 interface AutoApprovalModalProps {
   state: Exclude<AutoApprovalState, { kind: 'idle' }>;
-  onSimulateInstantMatch: () => void;
   onDismiss: () => void;
 }
 
 const AutoApprovalModal: React.FC<AutoApprovalModalProps> = ({
   state,
-  onSimulateInstantMatch,
   onDismiss,
 }) => {
   return (
@@ -845,19 +839,11 @@ const AutoApprovalModal: React.FC<AutoApprovalModalProps> = ({
               </p>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">{state.statusMessage}</p>
-            <div className="space-y-2 pt-2">
-              <button
-                type="button"
-                onClick={onSimulateInstantMatch}
-                className="w-full h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                Simulate Bank TID Match (Instant Live)
-              </button>
+            <div className="pt-2">
               <button
                 type="button"
                 onClick={onDismiss}
-                className="w-full h-10 rounded-xl border border-[#334155] text-slate-300 text-xs font-semibold cursor-pointer"
+                className="w-full h-11 rounded-xl border border-[#334155] hover:border-emerald-400/50 text-slate-200 hover:text-white text-xs font-bold cursor-pointer transition"
               >
                 Continue in Background
               </button>

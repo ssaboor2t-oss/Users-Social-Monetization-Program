@@ -655,8 +655,8 @@ export function useClientCampaigns(params: {
       }
 
       if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
-        void fsService
-          .createCampaignInFirestore(
+        try {
+          await fsService.createCampaignInFirestore(
             {
               title: `${selectedType.title} Promotion`,
               channelOrAppName: userName || '@BossClient',
@@ -689,8 +689,10 @@ export function useClientCampaigns(params: {
               autoHidden: false,
             },
             localDocId
-          )
-          .catch(() => {});
+          );
+        } catch (err) {
+          console.warn('Firestore pending campaign save warning:', err);
+        }
       }
 
       let serverId = localDocId;
@@ -784,26 +786,6 @@ export function useClientCampaigns(params: {
     ]
   );
 
-  const simulateAutoApproval = useCallback(() => {
-    const cur = autoApprovalRef.current;
-    const pending = campaigns.find((c) => c.status === CampaignStatus.PENDING_VERIFICATION);
-    const campId = cur.kind === 'polling' ? cur.campaignId : pending?.id || 'CMP-LIVE';
-    const tid = cur.kind === 'polling' ? cur.transactionId : pending?.transactionId || 'EP-99881122';
-    const title = cur.kind === 'polling' ? cur.serviceTitle : pending?.type.title || 'YouTube Views (60s)';
-    const qty = cur.kind === 'polling' ? targetCount : pending?.targetCount || 1000;
-
-    pollingCancelRef.current = true;
-    markCampaignActive(campId, campId);
-    setAutoApprovalState({
-      kind: 'verified',
-      campaignId: campId,
-      transactionId: tid,
-      serviceTitle: title,
-      targetQuantity: qty,
-      message: '✅ Payment Verified! Aapki campaign live chal chuki hai!',
-    });
-  }, [campaigns, targetCount, markCampaignActive]);
-
   const dismissAutoApprovalDialog = useCallback(() => {
     pollingCancelRef.current = true;
     setAutoApprovalState({ kind: 'idle' });
@@ -839,7 +821,6 @@ export function useClientCampaigns(params: {
     closePaymentModal: useCallback(() => setShowPaymentDialog(false), []),
     submitCampaignOrder,
     autoApprovalState,
-    simulateAutoApproval,
     dismissAutoApprovalDialog,
     resolvePlan,
     isSuspended,

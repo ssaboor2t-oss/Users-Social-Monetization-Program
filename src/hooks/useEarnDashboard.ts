@@ -314,9 +314,9 @@ function buildDefaultRewardMap(): Record<DailyLimitGroup, number> {
 }
 
 function buildDefaultWalletState(hasUserId: boolean, userId?: string | null): UserWalletState {
-  const initialBalance = hasUserId ? 0 : 125;
+  const initialBalance = 0;
   const defaultReferralCode =
-    hasUserId && userId ? `BOSS-${userId.slice(-6).toUpperCase()}` : 'BOSS-SABOOR10';
+    hasUserId && userId ? `BOSS-${userId.slice(-6).toUpperCase()}` : 'BOSS-MEMBER';
   return {
     balancePkr: initialBalance,
     pendingEarningsPkr: 0,
@@ -1789,27 +1789,6 @@ export function useEarnDashboard(params: {
     setToastMessage('Referral Unlocked! +Rs. 10 Joining Bonus & +Rs. 20 (10% Commission) credited!');
   }, []);
 
-  const demoAddFunds = useCallback((amount: number) => {
-    setWalletState((current) => ({
-      ...current,
-      balancePkr: roundPkr(current.balancePkr + amount),
-      totalLifetimeEarnedPkr: roundPkr(current.totalLifetimeEarnedPkr + amount),
-    }));
-    setToastMessage(`Demo: Rs. ${amount.toFixed(2)} added to wallet.`);
-  }, []);
-
-  const demoResetAll = useCallback(() => {
-    submittedTaskIdsRef.current.clear();
-    submittedImageHashesRef.current.clear();
-    setTasks(INITIAL_TASKS);
-    setWalletState(buildDefaultWalletState(false));
-    setActiveTask(null);
-    setHasLaunchedExternalLink(false);
-    setVerificationError(null);
-    setShowWithdrawalDialog(false);
-    setToastMessage('Demo state reset.');
-  }, []);
-
   const demoFastForwardTimer = useCallback(() => {
     setWalletState((current) => {
       const pending = current.pendingWithdrawal;
@@ -1857,8 +1836,6 @@ export function useEarnDashboard(params: {
     openWithdrawalSheet,
     initiateWithdrawal,
     demoSimulateQualifiedReferral,
-    demoAddFunds,
-    demoResetAll,
     demoFastForwardTimer,
     syncWithClientCampaigns,
     makeFallbackProfile: useCallback(

@@ -20,8 +20,6 @@ import {
   MessageCircle,
   BellRing,
   PlayCircle,
-  Plus,
-  RotateCcw,
   Search,
   Share2,
   ShieldCheck,
@@ -101,8 +99,6 @@ interface EarnDashboardProps {
   ) => Promise<void>;
   onNavigateToPromote?: () => void;
   onDemoSimulateReferral: () => void;
-  onDemoAddFunds: (amount: number) => void;
-  onDemoReset: () => void;
   onDemoFastForward: () => void;
   onNotify: (msg: string) => void;
 }
@@ -230,8 +226,6 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
   onInitiateWithdrawal,
   onNavigateToPromote,
   onDemoSimulateReferral,
-  onDemoAddFunds,
-  onDemoReset,
   onDemoFastForward,
   onNotify,
 }) => {
@@ -791,10 +785,10 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
           <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
             {filteredTasks.map((task) => {
               const used = walletState.dailyTaskCounts[task.dailyLimitGroup] ?? 0;
-              const max = walletState.dailyLimitMaxMap[task.dailyLimitGroup];
+              const max = Math.max(1, walletState.dailyLimitMaxMap[task.dailyLimitGroup] ?? 10);
               const limitReached = used >= max;
               const platformBadge = getPlatformBadgeClass(task.category);
-              const pct = Math.min(100, Math.max(0, (used / Math.max(1, max)) * 100));
+              const pct = Math.min(100, Math.max(0, (used / max) * 100));
 
               return (
                 <div
@@ -879,17 +873,17 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                     )}
                   </div>
 
-                  {/* Sleek 6px Emerald Green Daily Progress Bar */}
-                  <div className="pt-2 border-t border-white/[0.06] space-y-1">
+                  {/* Sleek 6px Emerald Green Daily Progress Bar (Always Visible) */}
+                  <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-400 font-medium">Daily Progress:</span>
+                      <span className="text-slate-400 font-medium">Daily Limit:</span>
                       <span className="font-mono font-bold text-emerald-400 tabular-nums">
                         {used}/{max} ({Math.round(pct)}%)
                       </span>
                     </div>
-                    <div className="h-[6px] w-full rounded-full bg-[#020617] overflow-hidden border border-white/[0.06]">
+                    <div className="h-[6px] w-full rounded-full bg-[#1E293B] overflow-hidden border border-white/10">
                       <div
-                        className="h-full bg-[#10B981] transition-all duration-300"
+                        className="h-full rounded-full bg-[#10B981] transition-all duration-300"
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -897,29 +891,6 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                 </div>
               );
             })}
-          </section>
-
-          {/* 7. Quick Test Controls Bar */}
-          <section className="rounded-2xl bg-[#0B1221] border border-white/[0.08] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-slate-400">Quick Test Controls:</span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onDemoAddFunds(10)}
-                className="px-3 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold flex items-center gap-1 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                +Rs. 10
-              </button>
-              <button
-                type="button"
-                onClick={onDemoReset}
-                className="px-3 py-1.5 rounded-lg border border-white/15 hover:border-slate-400 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset
-              </button>
-            </div>
           </section>
         </>
       )}
