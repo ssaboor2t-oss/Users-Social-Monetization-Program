@@ -1,24 +1,30 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BadgeCheck,
   CheckCircle2,
   ExternalLink,
   ImagePlus,
+  Pause,
+  Play,
+  PlayCircle,
   ShieldAlert,
-  ShieldCheck,
   Smartphone,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { EarningTask, TASK_CATEGORY_META, TaskCategory } from '../types/models';
+import {
+  EarningTask,
+  TASK_CATEGORY_META,
+  TaskCategory,
+  supportsMultipleVideoLinks,
+} from '../types/models';
 import {
   fileToCompressedDataUrl,
   formatPkr,
   formatSecondsMmSs,
   sha256File,
-  sha256String,
 } from '../utils/crypto';
 
 export interface TaskActiveModalProps {
@@ -32,7 +38,120 @@ export interface TaskActiveModalProps {
     task: EarningTask,
     options?: { isInstalledOnDevice?: boolean; screenshotHash?: string; screenshotBase64?: string }
   ) => Promise<boolean>;
-  onTriggerUnfollowPenalty: () => void;
+  onTriggerUnfollowPenalty?: () => void;
+}
+
+function checkIsVideoViewTask(task: EarningTask): boolean {
+  if (task.isVideoTask || task.category === TaskCategory.YOUTUBE_VIDEO) return true;
+  if (supportsMultipleVideoLinks(task.serviceId)) return true;
+  const svc = (task.serviceId || '').toLowerCase();
+  if (task.isFollowOrSubscribeTask || svc.includes('sub') || svc.includes('follow')) {
+    return false;
+  }
+  return (
+    svc.includes('view') ||
+    svc.includes('watch') ||
+    svc.includes('reel') ||
+    svc.includes('short')
+  );
+}
+
+interface EmbeddedPlayerInfo {
+  embedUrl: string;
+  platformLabel: string;
+  isVertical: boolean;
+}
+
+function resolveEmbeddedVideoPlayer(rawUrl: string, task: EarningTask): EmbeddedPlayerInfo {
+  const url = (rawUrl || '').trim();
+  const lower = url.toLowerCase();
+
+  // 1. YouTube (watch?v=, youtu.be/, shorts/, live/, embed/)
+  if (
+    lower.includes('youtube.com') ||
+    lower.includes('youtu.be') ||
+    task.category === TaskCategory.YOUTUBE_VIDEO
+  ) {
+    let videoId = '';
+    try {
+      const parsed = new URL(url.startsWith('http') ? url : `https://${url}`);
+      if (parsed.hostname.includes('youtu.be')) {
+        videoId = parsed.pathname.replace(/^\//, '').split('/')[0] || '';
+      } else if (parsed.pathname.includes('/shorts/')) {
+        videoId = parsed.pathname.split('/shorts/')[1]?.split('/')[0] || '';
+      } else if (parsed.pathname.includes('/embed/')) {
+        videoId = parsed.pathname.split('/embed/')[1]?.split('/')[0] || '';
+      } else if (parsed.pathname.includes('/live/')) {
+        videoId = parsed.pathname.split('/live/')[1]?.split('/')[0] || '';
+      } else {
+        videoId = parsed.searchParams.get('v') || '';
+      }
+    } catch {
+      const m = url.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([a-zA-Z0-9_-]{6,15})/);
+      videoId = m?.[1] || '';
+    }
+
+    const embedUrl = videoId
+      ? `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&rel=0&playsinline=1&enablejsapi=1`
+      : `https://www.youtube.com/embed?listType=search&list=${encodeURIComponent(task.title || 'Boss Social')}`;
+
+    return {
+      embedUrl,
+      platformLabel: 'YouTube In-App Player',
+      isVertical: lower.includes('/shorts/'),
+    };
+  }
+
+  // 2. TikTok (tiktok.com/@user/video/1234567890)
+  if (lower.includes('tiktok.com') || task.category === TaskCategory.TIKTOK) {
+    const idMatch = url.match(/\/video\/(\d+)/) || url.match(/\/v\/(\d+)/) || url.match(/(\d{15,22})/);
+    const videoId = idMatch?.[1] || '';
+    const embedUrl = videoId
+      ? `https://www.tiktok.com/embed/v2/${videoId}?autoplay=1`
+      : url;
+    return {
+      embedUrl,
+      platformLabel: 'TikTok In-App Player',
+      isVertical: true,
+    };
+  }
+
+  // 3. Instagram Reels / Posts (instagram.com/reel/CODE or /p/CODE)
+  if (lower.includes('instagram.com') || task.category === TaskCategory.INSTAGRAM) {
+    const reelMatch = url.match(/instagram\.com\/(?:reels?|p|tv)\/([A-Za-z0-9_-]+)/i);
+    const shortcode = reelMatch?.[1] || '';
+    const isReel = lower.includes('/reel');
+    const embedUrl = shortcode
+      ? `https://www.instagram.com/${isReel ? 'reel' : 'p'}/${shortcode}/embed/`
+      : url;
+    return {
+      embedUrl,
+      platformLabel: 'Instagram Reels In-App Player',
+      isVertical: true,
+    };
+  }
+
+  // 4. Facebook Watch / Video / Reels
+  if (
+    lower.includes('facebook.com') ||
+    lower.includes('fb.watch') ||
+    task.category === TaskCategory.FACEBOOK
+  ) {
+    const embedUrl = `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(
+      url
+    )}&show_text=false&autoplay=true&allowfullscreen=true`;
+    return {
+      embedUrl,
+      platformLabel: 'Facebook Watch In-App Player',
+      isVertical: lower.includes('/reel'),
+    };
+  }
+
+  return {
+    embedUrl: url,
+    platformLabel: 'In-App Video Player',
+    isVertical: false,
+  };
 }
 
 export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
@@ -43,10 +162,22 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   onClearVerificationError,
   onCancel,
   onComplete,
-  onTriggerUnfollowPenalty,
 }) => {
-  const [remainingSeconds, setRemainingSeconds] = useState(task.isVideoTask ? task.durationSeconds : 0);
+  const isVideoTask = useMemo(() => checkIsVideoViewTask(task), [task]);
+  const playerInfo = useMemo(
+    () => (isVideoTask ? resolveEmbeddedVideoPlayer(task.targetUrl, task) : null),
+    [isVideoTask, task]
+  );
+
+  const [remainingSeconds, setRemainingSeconds] = useState(
+    isVideoTask ? Math.max(1, task.durationSeconds || 30) : 0
+  );
+  const [isVideoPlaying, setIsVideoPlaying] = useState(isVideoTask);
+  const [isPlayerLoaded, setIsPlayerLoaded] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+  const [isTabHidden, setIsTabHidden] = useState(
+    typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
+  );
   const [antiFraudWarning, setAntiFraudWarning] = useState<string | null>(null);
   const [proofBase64, setProofBase64] = useState<string | null>(null);
   const [proofHash, setProofHash] = useState<string | null>(null);
@@ -56,27 +187,42 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   );
   const [submitting, setSubmitting] = useState(false);
 
+  // Mark in-app video session active automatically so video tasks never require leaving the app
   useEffect(() => {
-    if (!task.isVideoTask || !hasLaunchedExternalLink || isMuted || remainingSeconds <= 0) return;
+    if (isVideoTask && isVideoPlaying && !hasLaunchedExternalLink) {
+      onMarkExternalLinkOpened();
+    }
+  }, [isVideoTask, isVideoPlaying, hasLaunchedExternalLink, onMarkExternalLinkOpened]);
+
+  // Pause countdown if user switches browser tab / minimizes app
+  useEffect(() => {
+    if (!isVideoTask || typeof document === 'undefined') return;
+    const onVisChange = () => {
+      setIsTabHidden(document.visibilityState === 'hidden');
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => document.removeEventListener('visibilitychange', onVisChange);
+  }, [isVideoTask]);
+
+  // Strict real-second countdown only while video is playing, sound is ON, and tab is visible
+  useEffect(() => {
+    if (!isVideoTask || !isVideoPlaying || isMuted || isTabHidden || remainingSeconds <= 0) {
+      return;
+    }
     const id = window.setInterval(() => {
       setRemainingSeconds((prev) => Math.max(0, prev - 1));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [task.isVideoTask, hasLaunchedExternalLink, isMuted, remainingSeconds]);
+  }, [isVideoTask, isVideoPlaying, isMuted, isTabHidden, remainingSeconds]);
 
   const handleMuteToggle = (muted: boolean) => {
     setIsMuted(muted);
-    if (muted && task.isVideoTask) {
-      setRemainingSeconds(task.durationSeconds);
-      setAntiFraudWarning('⚠️ Audio Mute Detected! Anti-fraud timer reset to full duration.');
+    if (muted && isVideoTask) {
+      setRemainingSeconds(Math.max(1, task.durationSeconds || 30));
+      setAntiFraudWarning('Audio Mute Detected! Anti-fraud timer reset to full duration.');
     } else {
       setAntiFraudWarning(null);
     }
-  };
-
-  const handleSimulateSkip = () => {
-    setRemainingSeconds(task.durationSeconds);
-    setAntiFraudWarning('⚠️ Video Skip / Seek Detected! Watch full duration continuously.');
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -93,25 +239,22 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     }
   };
 
-  const handleGenerateOriginalProof = async () => {
-    onClearVerificationError();
-    const uniqueToken = `PROOF_${task.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const hash = await sha256String(uniqueToken);
-    setProofHash(hash);
-    setProofBase64('data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/BossSocialOriginalProof');
-    setProofLabel(`Original Proof Attached (SHA-256: ${hash.slice(0, 10)}...)`);
-  };
+  const totalWatchSeconds = Math.max(1, task.durationSeconds || 30);
+  const watchedProgressPercent = isVideoTask
+    ? Math.min(100, Math.round(((totalWatchSeconds - remainingSeconds) / totalWatchSeconds) * 100))
+    : 100;
 
   const canVerify =
-    hasLaunchedExternalLink &&
+    (isVideoTask || hasLaunchedExternalLink) &&
     Boolean(proofHash) &&
-    (!task.isVideoTask || remainingSeconds === 0) &&
+    (!isVideoTask || (!isMuted && remainingSeconds === 0)) &&
+    appInstalledConfirmed &&
     !submitting;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-      <div className="w-full max-w-lg rounded-2xl bg-[#0F172A] border border-emerald-400/50 shadow-2xl overflow-hidden max-h-[90dvh] flex flex-col">
-        <div className="px-5 py-3.5 border-b border-[#334155] flex items-center justify-between">
+      <div className="w-full max-w-lg rounded-2xl bg-[#0F172A] border border-emerald-400/50 shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col">
+        <div className="px-5 py-3.5 border-b border-[#334155] flex items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="text-[11px] font-extrabold uppercase text-emerald-400">
               {TASK_CATEGORY_META[task.category].titleEn} • +{formatPkr(task.rewardPkr)}
@@ -121,55 +264,124 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="text-slate-400 hover:text-white p-1 cursor-pointer"
+            className="text-slate-400 hover:text-white p-1 cursor-pointer shrink-0"
+            aria-label="Close task modal"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-5 space-y-4 overflow-y-auto">
+        <div className="p-4 sm:p-5 space-y-3.5 overflow-y-auto">
           <p className="text-xs text-slate-300 leading-relaxed">{task.description}</p>
 
-          {/* Step 1: External Task URL */}
-          <div className="rounded-xl bg-[#020617] border border-[#334155] p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-extrabold text-white">
-                Step 1: Open Target Link
-                {task.targetUrls && task.targetUrls.length > 1
-                  ? ` (Random Pick from ${task.targetUrls.length})`
-                  : ''}
-              </span>
-              {hasLaunchedExternalLink && (
-                <span className="text-[11px] font-bold text-emerald-400 flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Opened
+          {/* Step 1: Embedded In-App Video Player (for Video/View/Watchtime) OR External Link (for Non-Video) */}
+          {isVideoTask && playerInfo ? (
+            <div className="rounded-xl bg-[#020617] border border-emerald-500/35 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                  <PlayCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Step 1: {playerInfo.platformLabel}</span>
                 </span>
-              )}
-            </div>
-            <p className="text-[11px] text-slate-400 truncate font-mono">{task.targetUrl}</p>
-            <a
-              href={task.targetUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={onMarkExternalLinkOpened}
-              className="w-full h-10 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-xs flex items-center justify-center gap-2 transition"
-            >
-              <ExternalLink className="w-4 h-4" />
-              Open Target Page / Video
-            </a>
-          </div>
+                <span
+                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${
+                    isVideoPlaying && !isMuted
+                      ? 'bg-emerald-400/15 border-emerald-400/40 text-emerald-300'
+                      : 'bg-amber-400/15 border-amber-400/40 text-amber-300'
+                  }`}
+                >
+                  {isVideoPlaying
+                    ? isPlayerLoaded
+                      ? 'Playing In-App'
+                      : 'Loading Player...'
+                    : 'Paused'}
+                </span>
+              </div>
 
-          {/* Step 2 (Video Watch Timer + Anti-Fraud Controls) */}
-          {task.isVideoTask && (
+              <div
+                className={`relative w-full rounded-xl overflow-hidden bg-black border border-[#334155] ${
+                  playerInfo.isVertical ? 'h-[320px] sm:h-[360px]' : 'aspect-video'
+                }`}
+              >
+                <iframe
+                  src={playerInfo.embedUrl}
+                  title={task.title}
+                  onLoad={() => setIsPlayerLoaded(true)}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                  allowFullScreen
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  className="w-full h-full border-0"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-400">
+                  Video yahin app ke andar play hogi • Bahar jane ki zaroorat nahi
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsVideoPlaying((prev) => !prev)}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#1E293B] border border-[#334155] hover:border-emerald-400/50 text-[11px] font-bold text-slate-200 flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  {isVideoPlaying ? (
+                    <>
+                      <Pause className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Pause Timer</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Resume Play</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl bg-[#020617] border border-[#334155] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-white">
+                  Step 1: Open Target Page
+                </span>
+                {hasLaunchedExternalLink && (
+                  <span className="text-[11px] font-bold text-emerald-400 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Opened
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 truncate font-mono">{task.targetUrl}</p>
+              <a
+                href={task.targetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={onMarkExternalLinkOpened}
+                className="w-full h-10 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-xs flex items-center justify-center gap-2 transition"
+              >
+                <ExternalLink className="w-4 h-4" />
+                Open Target Page
+              </a>
+            </div>
+          )}
+
+          {/* Step 2 (Strict Real-Time Video Watch Timer — No Demo Buttons) */}
+          {isVideoTask && (
             <div className="rounded-xl bg-[#1E293B] border border-[#334155] p-3.5 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-extrabold text-white">
-                  Step 2: Watch Timer ({task.durationSeconds}s)
+                  Step 2: Watch Timer ({totalWatchSeconds}s)
                 </span>
                 <span className="text-sm font-mono font-extrabold text-amber-400 tabular-nums">
-                  {formatSecondsMmSs(remainingSeconds)}
+                  {remainingSeconds === 0 ? 'Completed' : formatSecondsMmSs(remainingSeconds)}
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+
+              <div className="h-1.5 w-full rounded-full bg-[#020617] overflow-hidden">
+                <div
+                  className="h-full bg-[#10B981] transition-all duration-300"
+                  style={{ width: `${watchedProgressPercent}%` }}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => handleMuteToggle(!isMuted)}
@@ -180,24 +392,17 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
                   }`}
                 >
                   {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                  {isMuted ? 'Muted (Timer Paused)' : 'Volume ON'}
+                  {isMuted ? 'Muted (Timer Reset & Paused)' : 'Volume ON'}
                 </button>
-                <button
-                  type="button"
-                  onClick={handleSimulateSkip}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#020617] border border-[#334155] text-[11px] font-bold text-slate-300 hover:text-white cursor-pointer"
-                >
-                  Test Skip Reset
-                </button>
-                {hasLaunchedExternalLink && remainingSeconds > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setRemainingSeconds(0)}
-                    className="px-2.5 py-1.5 rounded-lg bg-emerald-400/15 border border-emerald-400/50 text-emerald-300 text-[11px] font-bold cursor-pointer"
-                  >
-                    Demo Fast-Finish
-                  </button>
-                )}
+                <span className="text-[10px] text-slate-400 font-medium">
+                  {isTabHidden
+                    ? 'Tab hidden — timer paused'
+                    : !isVideoPlaying
+                      ? 'Video paused'
+                      : remainingSeconds > 0
+                        ? 'Live watchtime active'
+                        : 'Watchtime verified'}
+                </span>
               </div>
             </div>
           )}
@@ -224,31 +429,22 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
             </label>
           )}
 
-          {/* Unfollow Rs. 50 Fine Notice */}
+          {/* Unfollow Rs. 50 Fine Notice (Production — No Test Button) */}
           {task.isFollowOrSubscribeTask && (
-            <div className="rounded-xl bg-amber-400/10 border border-amber-400/40 p-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-start gap-2 flex-1 min-w-[200px]">
-                <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <p className="text-[11px] text-amber-200 leading-snug">
-                  Anti-Fraud Policy: Later unfollowing or unsubscribing deducts{' '}
-                  <strong className="text-white">Rs. 50.00</strong> fine automatically.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onTriggerUnfollowPenalty}
-                className="px-2.5 py-1 rounded-lg bg-red-500/20 border border-red-400/50 text-red-300 text-[10px] font-bold cursor-pointer"
-              >
-                Test -Rs.50 Fine
-              </button>
+            <div className="rounded-xl bg-amber-400/10 border border-amber-400/40 p-3 flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <p className="text-[11px] text-amber-200 leading-snug">
+                Anti-Fraud Policy: Later unfollowing or unsubscribing deducts{' '}
+                <strong className="text-white">Rs. 50.00</strong> fine automatically.
+              </p>
             </div>
           )}
 
-          {/* Step 3: SHA-256 Screenshot Proof Attachment */}
+          {/* Step 3: Real Gallery Screenshot Proof (SHA-256 Duplicate Guard) */}
           <div className="rounded-xl bg-[#020617] border border-[#334155] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-extrabold text-white">
-                Screenshot Proof (SHA-256 Duplicate Guard)
+                Step {isVideoTask ? '3' : '2'}: Upload Screenshot Proof (SHA-256 Guard)
               </span>
               {proofHash && <BadgeCheck className="w-4 h-4 text-emerald-400" />}
             </div>
@@ -259,26 +455,16 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
               </p>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <label className="h-10 rounded-xl bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer">
-                <ImagePlus className="w-4 h-4 text-emerald-400" />
-                Upload Screenshot
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => void handleFileChange(e)}
-                  className="hidden"
-                />
-              </label>
-              <button
-                type="button"
-                onClick={() => void handleGenerateOriginalProof()}
-                className="h-10 rounded-xl border border-emerald-400/50 text-emerald-300 hover:bg-emerald-400/10 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                Quick Original Proof
-              </button>
-            </div>
+            <label className="w-full h-10 rounded-xl bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer">
+              <ImagePlus className="w-4 h-4 text-emerald-400" />
+              Upload Real Gallery Screenshot
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => void handleFileChange(e)}
+                className="hidden"
+              />
+            </label>
           </div>
 
           {(antiFraudWarning || verificationError) && (
