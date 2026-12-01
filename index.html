@@ -20,6 +20,7 @@
     <link rel="icon" type="image/png" href="/boss_social_logo.png" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="theme-color" content="#0F172A" />
+    <meta name="app-version" content="v3-20261201" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -29,7 +30,24 @@
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js').catch(() => {});
+          const hadController = Boolean(navigator.serviceWorker.controller);
+          let refreshing = false;
+
+          navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (hadController && !refreshing) {
+              refreshing = true;
+              window.location.reload();
+            }
+          });
+
+          navigator.serviceWorker
+            .register('/sw.js?v=3-20261201', { updateViaCache: 'none' })
+            .then((reg) => {
+              if (reg && typeof reg.update === 'function') {
+                reg.update().catch(() => {});
+              }
+            })
+            .catch(() => {});
         });
       }
     </script>
