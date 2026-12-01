@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BadgeCheck,
@@ -17,6 +17,7 @@ import {
   BackendAuthSession,
   KycRegistrationData,
   UserProfile,
+  isWalletWithdrawUnlocked,
 } from './types/models';
 import { formatPkr } from './utils/crypto';
 import * as storage from './utils/storage';
@@ -79,7 +80,10 @@ export const App: React.FC = () => {
   });
   const [guestProfile, setGuestProfile] = useState<UserProfile | null>(() => {
     const saved = storage.getUser();
-    return saved && saved.authType === AuthType.GUEST ? saved : null;
+    if (saved && saved.authType === AuthType.GUEST) {
+      storage.clearUser();
+    }
+    return null;
   });
 
   const [cachedGoogleUser, setCachedGoogleUser] = useState<UserProfile | null>(() => {
@@ -105,6 +109,7 @@ export const App: React.FC = () => {
   const [showSecurityModal, setShowSecurityModal] = useState(false);
   const [showInfoModal, setShowInfoModal] = useState(false);
   const [uiToast, setUiToast] = useState<string | null>(null);
+  const [adminBlockedNotice, setAdminBlockedNotice] = useState<string | null>(null);
 
   // Unlock app cleanly once persisted Firebase Auth session restores
   useEffect(() => {
@@ -332,7 +337,7 @@ export const App: React.FC = () => {
     }
   }, [activeSession, isSessionUnlocked]);
 
-  const handleSignOut = async () => {
+  const handleSignOut = useCallback(async () => {
     adminApi.setApiBearerToken(null);
     storage.clearBackendAuthSession();
     storage.clearUser();
@@ -345,7 +350,22 @@ export const App: React.FC = () => {
     } catch {
       // ignore if not signed into firebase
     }
-  };
+  }, [signOutFirebase]);
+
+  // Real-time Admin Block / Suspend auto-logout (<1s)
+  const isAccountBlocked = Boolean(
+    activeSession &&
+      !activeSession.isDemoGuest &&
+      (earn.walletState.isSuspended || promote.isSuspended)
+  );
+  useEffect(() => {
+    if (!isAccountBlocked) return;
+    setAdminBlockedNotice(
+      `Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`
+    );
+    setUiToast('Account blocked by Admin — Logging out immediately.');
+    void handleSignOut();
+  }, [isAccountBlocked, earn.supportInfo.whatsapp, earn.supportInfo.email, handleSignOut]);
 
   const handleLinkGoogle = async () => {
     try {
@@ -401,7 +421,9 @@ export const App: React.FC = () => {
           lockedUid={activeSession?.uid ?? null}
           lockedName={activeSession?.displayName ?? null}
           lockedEmail={activeSession?.email ?? null}
+          blockedNotice={adminBlockedNotice}
           onGoogleFirebaseSuccess={({ uid, name, email, kycData }) => {
+            setAdminBlockedNotice(null);
             if (email) storage.mapEmailToUid(email, uid);
             if (kycData) {
               setPendingKycData(kycData);
@@ -435,6 +457,7 @@ export const App: React.FC = () => {
             kycProfile,
             isNewAccount,
           }) => {
+            setAdminBlockedNotice(null);
             const uid = session.ownerUid || session.userId;
             adminApi.setApiBearerToken(session.token);
             storage.saveBackendAuthSession(session);
@@ -469,9 +492,11 @@ export const App: React.FC = () => {
             }
           }}
           onQuickUnlock={() => {
+            setAdminBlockedNotice(null);
             setIsSessionUnlocked(true);
           }}
           onSwitchAccount={() => {
+            setAdminBlockedNotice(null);
             void handleSignOut();
           }}
         />
@@ -550,7 +575,7 @@ export const App: React.FC = () => {
               type="button"
               onClick={() => {
                 setCurrentTab('WALLET_SUPPORT');
-                if (earn.walletState.hasPurchasedMin200Package) {
+                if (isWalletWithdrawUnlocked(earn.walletState)) {
                   earn.openWithdrawalSheet();
                 }
               }}
@@ -648,8 +673,6 @@ export const App: React.FC = () => {
             onOpenWithdrawalSheet={earn.openWithdrawalSheet}
             onInitiateWithdrawal={earn.initiateWithdrawal}
             onNavigateToPromote={() => setCurrentTab('PROMOTE')}
-            onDemoSimulateReferral={earn.demoSimulateQualifiedReferral}
-            onDemoFastForward={earn.demoFastForwardTimer}
             onNotify={showToast}
           />
         )}

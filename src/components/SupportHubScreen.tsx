@@ -125,7 +125,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
           <div className="rounded-xl bg-[#1E293B] border border-[#334155] p-3">
             <p className="text-slate-400 text-[11px]">Account Holder</p>
             <p className="font-bold text-white mt-0.5">{kycProfile?.fullName || userName}</p>
-            <p className="text-slate-400 mt-1 truncate">{userEmail || 'Demo Member'}</p>
+            <p className="text-slate-400 mt-1 truncate">{userEmail || 'Boss Social Member'}</p>
           </div>
 
           <div className="rounded-xl bg-[#1E293B] border border-[#334155] p-3">
@@ -315,3 +315,6 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
     </div>
   );
 };
+
+export default SupportHubScreen;
+

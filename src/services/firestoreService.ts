@@ -193,6 +193,10 @@ function isPermissionDeniedError(error: unknown): boolean {
 
 let userAccountsPermissionDenied = false;
 
+export function resetUserAccountsPermissionCache(): void {
+  userAccountsPermissionDenied = false;
+}
+
 // Helper to pause/resume snapshot listeners when browser tab is hidden/minimized
 function createVisibilityAwareObserver(factory: () => Unsubscribe | null): Unsubscribe {
   let currentUnsub: Unsubscribe | null = null;
@@ -564,10 +568,24 @@ export async function submitTaskProofAtomic(params: {
   }
 }
 
+export async function checkProofHashExists(imageHash: string): Promise<boolean> {
+  const safeHash = imageHash.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (safeHash.length < 16 || !isCloudUserVerified()) return false;
+  try {
+    const snap = await getDoc(doc(db, 'proofHashes', safeHash));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
 export function observeUserTaskSubmissions(ownerUid: string, onData: (items: Record<string, unknown>[]) => void): Unsubscribe {
   return createVisibilityAwareObserver(() => {
+    if (!isCloudUserVerified(ownerUid)) {
+      return () => {};
+    }
     const path = 'taskSubmissions';
-    const q = query(collection(db, path), where('ownerUid', '==', ownerUid), limit(25));
+    const q = query(collection(db, path), where('userId', '==', ownerUid), limit(25));
     return onSnapshot(
       q,
       (snapshot) => {
@@ -664,7 +682,7 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
           accountType: safeStr(raw.accountType, 'both'),
           authProvider: safeStr(raw.authProvider, 'google'),
           emailVerified: Boolean(raw.emailVerified),
-          isSuspended: Boolean(raw.isSuspended),
+          isSuspended: Boolean(raw.isSuspended) || Boolean(raw.isBlocked),
           lastLoginAt: safeStr(raw.lastLoginAt),
         });
       },

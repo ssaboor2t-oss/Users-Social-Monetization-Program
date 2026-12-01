@@ -11,6 +11,7 @@ import {
   EarningTask,
   findCampaignTypeByServiceId,
   isAdminGiftCampaignDisplay,
+  isWalletWithdrawUnlocked,
   mapPlatformGroupToApiString,
   MASTER_MIN_PACKAGE_UNLOCK_PKR,
   MASTER_MIN_WITHDRAWAL_PKR,
@@ -168,7 +169,7 @@ const INITIAL_TASKS: EarningTask[] = [
     dailyLimitGroup: DailyLimitGroup.TIKTOK_60S_VIEW,
     rewardPkr: 5,
     sponsorName: 'Lahore Vibes',
-    targetUrl: 'https://www.tiktok.com/@lahorevibes',
+    targetUrl: 'https://www.tiktok.com/@tiktok/video/7106594312292453675',
     serviceId: 'tt-views-30s',
     durationSeconds: 60,
     isCompleted: false,
@@ -206,7 +207,7 @@ const INITIAL_TASKS: EarningTask[] = [
     dailyLimitGroup: DailyLimitGroup.IG_REELS_60S,
     rewardPkr: 5,
     sponsorName: 'StylePK',
-    targetUrl: 'https://www.instagram.com/reel/',
+    targetUrl: 'https://www.instagram.com/reel/C_sampleReel01/',
     serviceId: 'ig-reels-30s',
     durationSeconds: 60,
     isCompleted: false,
@@ -820,7 +821,10 @@ export function useEarnDashboard(params: {
                     : 30,
               isVideoTask: isVideoSvc,
               isFollowOrSubscribeTask:
-                category === TaskCategory.YOUTUBE_SUBSCRIBE || category === TaskCategory.WHATSAPP,
+                category === TaskCategory.YOUTUBE_SUBSCRIBE ||
+                category === TaskCategory.WHATSAPP ||
+                (item.serviceId || '').toLowerCase().includes('follow') ||
+                (item.serviceId || '').toLowerCase().includes('sub'),
               platform: item.platform || undefined,
               metric: matchedType?.unitLabel,
               payoutBreakdownNote: `50% Share • Max ${maxPerDay}/day (Rs. ${Math.round(maxEarn)} max)`,
@@ -945,6 +949,38 @@ export function useEarnDashboard(params: {
             withdrawalHistory: mapped,
             pendingWithdrawal: activeBanner,
           }));
+        })
+      );
+
+      unsubs.push(
+        fsService.observeUserTaskSubmissions(userId, (subs) => {
+          const statusByTaskId = new Map<string, 'completed' | 'pending'>();
+          subs.forEach((raw) => {
+            const cId = safeStr(raw.campaignId);
+            const tId = safeStr(raw.taskId) || (cId ? `campaign_${cId}` : '');
+            const hash = safeStr(raw.imageHash).toLowerCase();
+            if (hash) submittedImageHashesRef.current.add(hash);
+            const st = safeStr(raw.status).toUpperCase();
+            if (tId && (st === 'PENDING_VERIFICATION' || st === 'APPROVED')) {
+              submittedTaskIdsRef.current.add(tId);
+              if (cId) submittedTaskIdsRef.current.add(`campaign_${cId}`);
+              statusByTaskId.set(tId, st === 'APPROVED' ? 'completed' : 'pending');
+              if (cId) {
+                statusByTaskId.set(`campaign_${cId}`, st === 'APPROVED' ? 'completed' : 'pending');
+              }
+            }
+          });
+          if (statusByTaskId.size > 0) {
+            setTasks((prev) =>
+              prev.map((t) => {
+                const match = statusByTaskId.get(t.id);
+                if (!match) return t;
+                return match === 'completed'
+                  ? { ...t, isCompleted: true, isPendingVerification: false }
+                  : { ...t, isPendingVerification: true };
+              })
+            );
+          }
         })
       );
 
@@ -1211,13 +1247,23 @@ export function useEarnDashboard(params: {
         const pending = current.pendingWithdrawal;
         if (!pending || pending.remainingSeconds <= 0) return current;
         const nextSec = pending.remainingSeconds - 1;
-        const updatedPending: WithdrawalRequest =
-          nextSec <= 0
-            ? { ...pending, remainingSeconds: 0, status: WithdrawalStatus.APPROVED }
-            : { ...pending, remainingSeconds: nextSec };
+        if (nextSec <= 0) {
+          const completed: WithdrawalRequest = {
+            ...pending,
+            remainingSeconds: 0,
+            status: WithdrawalStatus.APPROVED,
+          };
+          return {
+            ...current,
+            pendingWithdrawal: null,
+            withdrawalHistory: current.withdrawalHistory.map((item) =>
+              item.id === pending.id ? completed : item
+            ),
+          };
+        }
         return {
           ...current,
-          pendingWithdrawal: updatedPending,
+          pendingWithdrawal: { ...pending, remainingSeconds: nextSec },
         };
       });
     }, 1000);
@@ -1423,6 +1469,17 @@ export function useEarnDashboard(params: {
         return false;
       }
 
+      if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
+        const alreadyInCloud = await fsService.checkProofHashExists(resolvedHash);
+        if (alreadyInCloud) {
+          submittedImageHashesRef.current.add(resolvedHash);
+          const err = 'Duplicate screenshot detected. Naya original proof attach karein';
+          setVerificationError(err);
+          setToastMessage(err);
+          return false;
+        }
+      }
+
       const isCampaignTask = task.id.startsWith('campaign_');
       submittedTaskIdsRef.current.add(task.id);
       submittedImageHashesRef.current.add(resolvedHash);
@@ -1624,7 +1681,7 @@ export function useEarnDashboard(params: {
       );
       return;
     }
-    if (!state.hasPurchasedMin200Package) {
+    if (!isWalletWithdrawUnlocked(state)) {
       setToastMessage(WITHDRAWAL_LOCK_NOTICE_UR);
       return;
     }
@@ -1656,7 +1713,7 @@ export function useEarnDashboard(params: {
         );
         return;
       }
-      if (!state.hasPurchasedMin200Package) {
+      if (!isWalletWithdrawUnlocked(state)) {
         setToastMessage(WITHDRAWAL_LOCK_NOTICE_UR);
         return;
       }
@@ -1757,58 +1814,6 @@ export function useEarnDashboard(params: {
     [userId, userName, userEmail, isFirebaseUser, supportInfo]
   );
 
-  const demoSimulateQualifiedReferral = useCallback(() => {
-    const bonus = 10;
-    const commission = 20;
-    setWalletState((current) => {
-      const nextIdx = current.referralStatus.invitedFriends.length + 1;
-      const demoNames = ['Hamza Tariq', 'Ayesha Siddiqui', 'Usman Raza', 'Zainab Fatima'];
-      const demoFriend: ReferralMember = {
-        id: `demo_ref_${Date.now()}`,
-        name: demoNames[(nextIdx - 1) % demoNames.length],
-        status: 'qualified',
-        isActive: true,
-        referralBonusEarnedPKR: roundPkr(bonus + commission),
-        approvedTasksCount: 10,
-        joinedAtMillis: Date.now(),
-      };
-      return {
-        ...current,
-        balancePkr: roundPkr(current.balancePkr + bonus + commission),
-        totalLifetimeEarnedPkr: roundPkr(current.totalLifetimeEarnedPkr + bonus + commission),
-        referralStatus: {
-          ...current.referralStatus,
-          totalInvited: current.referralStatus.totalInvited + 1,
-          qualifiedReferees: current.referralStatus.qualifiedReferees + 1,
-          joiningBonusUnlockedPkr: roundPkr(current.referralStatus.joiningBonusUnlockedPkr + bonus),
-          lifetimeCommissionPkr: roundPkr(current.referralStatus.lifetimeCommissionPkr + commission),
-          invitedFriends: [demoFriend, ...current.referralStatus.invitedFriends],
-        },
-      };
-    });
-    setToastMessage('Referral Unlocked! +Rs. 10 Joining Bonus & +Rs. 20 (10% Commission) credited!');
-  }, []);
-
-  const demoFastForwardTimer = useCallback(() => {
-    setWalletState((current) => {
-      const pending = current.pendingWithdrawal;
-      if (!pending) return current;
-      const completed: WithdrawalRequest = {
-        ...pending,
-        remainingSeconds: 0,
-        status: WithdrawalStatus.APPROVED,
-      };
-      return {
-        ...current,
-        pendingWithdrawal: null,
-        withdrawalHistory: current.withdrawalHistory.map((item) =>
-          item.id === pending.id ? completed : item
-        ),
-      };
-    });
-    setToastMessage('Demo: 24h timer fast-forwarded to Approved!');
-  }, []);
-
   return {
     tasks,
     activeBannerAds,
@@ -1835,8 +1840,6 @@ export function useEarnDashboard(params: {
     applyUnfollowPenalty,
     openWithdrawalSheet,
     initiateWithdrawal,
-    demoSimulateQualifiedReferral,
-    demoFastForwardTimer,
     syncWithClientCampaigns,
     makeFallbackProfile: useCallback(
       (name: string, email: string): UserProfile => ({

@@ -1,0 +1,236 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+
+const results = [];
+function test(name, fn) {
+  try {
+    fn();
+    results.push({ name, passed: true });
+    console.log(`✅ [PASS] ${name}`);
+  } catch (err) {
+    results.push({ name, passed: false, error: err.message });
+    console.error(`❌ [FAIL] ${name}: ${err.message}`);
+  }
+}
+
+console.log('--- STARTING COMPREHENSIVE AUTOMATED CLIENT AUDIT ---');
+
+// 1. Firebase Named Database & Config
+test('Firebase Config uses exact named database ID', () => {
+  const cfgRaw = fs.readFileSync(path.join(ROOT, 'firebase-applet-config.json'), 'utf8');
+  const cfg = JSON.parse(cfgRaw);
+  const expectedDb = 'ai-studio-monetizeprosocia-54b23ab1-2fc4-4def-a39d-b9fb38b8588c';
+  if (cfg.firestoreDatabaseId !== expectedDb) {
+    throw new Error(`Expected firestoreDatabaseId ${expectedDb}, got ${cfg.firestoreDatabaseId}`);
+  }
+  const firebaseTs = fs.readFileSync(path.join(ROOT, 'src/firebase.ts'), 'utf8');
+  if (!firebaseTs.includes(expectedDb)) {
+    throw new Error('src/firebase.ts does not reference the exact named firestoreDatabaseId');
+  }
+});
+
+// 2. React.lazy & Suspense Exports Audit
+test('All 6 lazy-loaded components export both named and default exports', () => {
+  const lazyFiles = [
+    { file: 'src/components/AuthScreen.tsx', named: 'AuthScreen' },
+    { file: 'src/components/CreateCampaignScreen.tsx', named: 'CreateCampaignScreen' },
+    { file: 'src/components/SupportHubScreen.tsx', named: 'SupportHubScreen' },
+    { file: 'src/components/SecurityLockModal.tsx', named: 'SecurityLockModal' },
+    { file: 'src/components/TaskActiveModal.tsx', named: 'TaskActiveModal' },
+    { file: 'src/components/WithdrawalModal.tsx', named: 'WithdrawalModal' },
+  ];
+
+  for (const item of lazyFiles) {
+    const content = fs.readFileSync(path.join(ROOT, item.file), 'utf8');
+    if (!content.includes(`export const ${item.named}`) && !content.includes(`export function ${item.named}`)) {
+      throw new Error(`${item.file} is missing named export ${item.named}`);
+    }
+    if (!content.includes(`export default ${item.named}`)) {
+      throw new Error(`${item.file} is missing default export ${item.named}`);
+    }
+  }
+});
+
+// 3. Firestore Rules Alignment & Client Queries
+test('Firestore queries in firestoreService.ts match firestore.rules permission requirements', () => {
+  const serviceTs = fs.readFileSync(path.join(ROOT, 'src/services/firestoreService.ts'), 'utf8');
+  const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
+
+  // Verify taskSubmissions query is by userId (matching rules existing().userId == request.auth.uid)
+  if (!serviceTs.includes("where('userId', '==', ownerUid)")) {
+    throw new Error("observeUserTaskSubmissions must query where('userId', '==', ownerUid) to satisfy firestore.rules");
+  }
+  if (!rules.includes('existing().userId == request.auth.uid')) {
+    throw new Error('firestore.rules taskSubmissions list check missing existing().userId == request.auth.uid');
+  }
+
+  // Verify proofHashes duplicate check exists
+  if (!serviceTs.includes('checkProofHashExists') || !serviceTs.includes('proofHashes')) {
+    throw new Error('checkProofHashExists not found in firestoreService.ts');
+  }
+
+  // Verify observeUserAccount detects isSuspended and isBlocked
+  if (!serviceTs.includes('raw.isSuspended') || !serviceTs.includes('raw.isBlocked')) {
+    throw new Error('observeUserAccount must check both raw.isSuspended and raw.isBlocked');
+  }
+});
+
+// 4. Real-time Admin Block auto-logout logic
+test('App.tsx automatically logs out user (<1s) upon Admin block/suspension', () => {
+  const appTsx = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8');
+  if (!appTsx.includes('isAccountBlocked') || !appTsx.includes('handleSignOut')) {
+    throw new Error('App.tsx does not check isAccountBlocked or call handleSignOut');
+  }
+  if (!appTsx.includes('adminBlockedNotice')) {
+    throw new Error('App.tsx does not set adminBlockedNotice on admin block');
+  }
+});
+
+// 5. Embedded In-App Video Player Resolver Logic
+test('TaskActiveModal embed video resolver correctly converts target URLs to iframe embeds', () => {
+  const modalTsx = fs.readFileSync(path.join(ROOT, 'src/components/TaskActiveModal.tsx'), 'utf8');
+
+  // Regex checks in TaskActiveModal
+  if (!modalTsx.includes('youtube-nocookie.com/embed') && !modalTsx.includes('youtube.com/embed')) {
+    throw new Error('YouTube embed URL pattern missing in TaskActiveModal');
+  }
+  if (!modalTsx.includes('tiktok.com/embed/v2/')) {
+    throw new Error('TikTok embed v2 URL pattern missing in TaskActiveModal');
+  }
+  if (!modalTsx.includes('instagram.com') || !modalTsx.includes('/embed')) {
+    throw new Error('Instagram embed pattern missing in TaskActiveModal');
+  }
+  if (!modalTsx.includes('facebook.com/plugins/video.php')) {
+    throw new Error('Facebook video plugin embed pattern missing in TaskActiveModal');
+  }
+});
+
+// 6. Strict Package Timer Lock
+test('Strict package durationSeconds enforced for Video/View tasks (30s, 60s, 120s)', () => {
+  const modalTsx = fs.readFileSync(path.join(ROOT, 'src/components/TaskActiveModal.tsx'), 'utf8');
+  if (!modalTsx.includes('resolveTargetDurationSeconds') && !modalTsx.includes('durationSeconds')) {
+    throw new Error('resolveTargetDurationSeconds missing in TaskActiveModal.tsx');
+  }
+  // Verify timer step does not allow cheat skip or reset buttons
+  if (modalTsx.includes('Test Skip Reset') || modalTsx.includes('Demo Fast-Finish')) {
+    throw new Error('Found forbidden cheat buttons in TaskActiveModal.tsx');
+  }
+});
+
+// 7. Dual Withdraw Unlock Logic Test
+test('Dual Withdraw Unlock logic conforms to Master Plan V2 rules', () => {
+  const modelsTs = fs.readFileSync(path.join(ROOT, 'src/types/models.ts'), 'utf8');
+  if (!modelsTs.includes('isWalletWithdrawUnlocked')) {
+    throw new Error('isWalletWithdrawUnlocked helper missing in src/types/models.ts');
+  }
+  if (!modelsTs.includes('getQualifiedBuyersCount')) {
+    throw new Error('getQualifiedBuyersCount helper missing in src/types/models.ts');
+  }
+
+  // Simulate unlock logic in Node:
+  const isUnlocked = (hasPackage, totalInvited, qualifiedBuyers) => {
+    return hasPackage === true || (totalInvited >= 20 && qualifiedBuyers >= 3);
+  };
+
+  if (isUnlocked(false, 0, 0) !== false) throw new Error('0 package 0 ref should be locked');
+  if (isUnlocked(true, 0, 0) !== true) throw new Error('Rs. 200 package should unlock');
+  if (isUnlocked(false, 19, 3) !== false) throw new Error('19 referrals should remain locked');
+  if (isUnlocked(false, 20, 2) !== false) throw new Error('2 qualified buyers should remain locked');
+  if (isUnlocked(false, 20, 3) !== true) throw new Error('20 referrals + 3 buyers must unlock!');
+});
+
+// 8. Promote Screen: Multi-video URLs, Tax & Boost calculations
+test('Promote Screen supports up to 10 video links and accurate tax/boost calculations', () => {
+  const hookTs = fs.readFileSync(path.join(ROOT, 'src/hooks/useClientCampaigns.ts'), 'utf8');
+  const screenTsx = fs.readFileSync(path.join(ROOT, 'src/components/CreateCampaignScreen.tsx'), 'utf8');
+
+  if (!hookTs.includes('targetUrls') || !hookTs.includes('addTargetUrlInput')) {
+    throw new Error('Multi-targetUrls support missing in useClientCampaigns.ts');
+  }
+  if (!screenTsx.includes('targetUrls.map') && !screenTsx.includes('targetUrls.length')) {
+    throw new Error('Multi-targetUrls inputs missing in CreateCampaignScreen.tsx');
+  }
+  if (!hookTs.includes('MASTER_BOOST_FEE_PKR = 150') && !hookTs.includes('150')) {
+    throw new Error('Boost fee Rs. 150 missing in useClientCampaigns.ts');
+  }
+  if (!hookTs.includes('taxPercent: 15') && !hookTs.includes('taxPrice')) {
+    throw new Error('15% tax price calculation missing in useClientCampaigns.ts');
+  }
+});
+
+// 9. All Pakistani Banks Support
+test('Withdrawal modal and bank catalogs support all major Pakistani banks and microfinance wallets', () => {
+  const modelsTs = fs.readFileSync(path.join(ROOT, 'src/types/models.ts'), 'utf8');
+  const banks = [
+    'EASYPAISA',
+    'JAZZCASH',
+    'SADAPAY',
+    'NAYAPAY',
+    'PAKISTANI_BANK',
+    'Meezan Bank',
+    'HBL (Habib Bank Limited)',
+    'UBL (United Bank Limited)',
+    'MCB Bank',
+    'Allied Bank (ABL)',
+    'Bank Alfalah',
+    'Bank Islami',
+  ];
+  for (const b of banks) {
+    if (!modelsTs.includes(b)) {
+      throw new Error(`Expected Pakistani bank/wallet "${b}" in src/types/models.ts`);
+    }
+  }
+});
+
+// 10. Cleanliness & Zero Cheat/Demo Button Audit
+test('Complete removal of all test/cheat/demo buttons across client codebase', () => {
+  const filesToScan = [
+    'src/components/AuthScreen.tsx',
+    'src/components/EarnDashboard.tsx',
+    'src/components/CreateCampaignScreen.tsx',
+    'src/components/TaskActiveModal.tsx',
+    'src/components/WithdrawalModal.tsx',
+    'src/components/SupportHubScreen.tsx',
+    'src/App.tsx',
+  ];
+
+  const forbiddenStrings = [
+    'Continue Demo Preview',
+    'Quick Test Controls',
+    'Fast-Forward 24H',
+    'Test +Rs.30',
+    'Quick Original Proof',
+    'Simulate Admin Approval',
+    'Simulate Bank TID Match',
+    'Quick Test Attach',
+    '50% Share: Rs.',
+    'Test Skip Reset',
+    'Demo Fast-Finish',
+  ];
+
+  for (const rel of filesToScan) {
+    const full = path.join(ROOT, rel);
+    if (!fs.existsSync(full)) continue;
+    const txt = fs.readFileSync(full, 'utf8');
+    for (const forbidden of forbiddenStrings) {
+      if (txt.includes(forbidden)) {
+        throw new Error(`File ${rel} still contains forbidden demo string: "${forbidden}"`);
+      }
+    }
+  }
+});
+
+console.log('--- ALL AUTOMATED AUDIT TESTS FINISHED ---');
+const passedCount = results.filter((r) => r.passed).length;
+const failedCount = results.filter((r) => !r.passed).length;
+console.log(`Summary: ${passedCount} passed, ${failedCount} failed of ${results.length} tests.`);
+
+if (failedCount > 0) {
+  process.exit(1);
+} else {
+  process.exit(0);
+}

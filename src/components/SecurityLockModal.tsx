@@ -167,3 +167,6 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
     </div>
   );
 };
+
+export default SecurityLockModal;
+

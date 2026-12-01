@@ -9,6 +9,7 @@ import {
   UserCredential,
 } from 'firebase/auth';
 import { auth, authPersistenceReady, googleProvider } from '../firebase';
+import { resetUserAccountsPermissionCache } from '../services/firestoreService';
 import * as storage from '../utils/storage';
 
 interface AuthContextValue {
@@ -32,6 +33,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!active) return;
       unsubscribe = onAuthStateChanged(auth, (fb) => {
         if (!active) return;
+        resetUserAccountsPermissionCache();
         const verified = fb && fb.emailVerified ? fb : null;
         setFirebaseUser(verified);
         if (verified?.email) {
@@ -63,6 +65,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const signOutFirebase = useCallback(async () => {
+    resetUserAccountsPermissionCache();
     try {
       await signOut(auth);
     } finally {

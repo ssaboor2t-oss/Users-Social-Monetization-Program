@@ -935,3 +935,21 @@ export function calculateEarnerTaskRewardPKR(params: {
   const resolved = Math.max(fiftyPercentShare, explicitShare, explicitFeedReward) || fallback;
   return Math.max(MASTER_MIN_CLIP_REWARD_PKR, Math.round(resolved * 100) / 100);
 }
+
+export function getQualifiedBuyersCount(wallet: Pick<UserWalletState, 'referralStatus'>): number {
+  const fromCount = wallet.referralStatus.qualifiedReferees || 0;
+  const fromList = wallet.referralStatus.invitedFriends.filter(
+    (f) => f.status === 'qualified'
+  ).length;
+  return Math.max(fromCount, fromList);
+}
+
+export function isWalletWithdrawUnlocked(
+  wallet: Pick<UserWalletState, 'hasPurchasedMin200Package' | 'referralStatus'>
+): boolean {
+  if (wallet.hasPurchasedMin200Package === true) return true;
+  const totalRefs = wallet.referralStatus.totalInvited || 0;
+  const qualifiedBuyers = getQualifiedBuyersCount(wallet);
+  return totalRefs >= 20 && qualifiedBuyers >= 3;
+}
+

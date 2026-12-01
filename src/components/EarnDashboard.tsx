@@ -21,7 +21,6 @@ import {
   BellRing,
   PlayCircle,
   Search,
-  Share2,
   ShieldCheck,
   Sparkles,
   ThumbsUp,
@@ -34,6 +33,8 @@ import {
   DAILY_LIMIT_GROUP_META,
   DailyLimitGroup,
   EarningTask,
+  getQualifiedBuyersCount,
+  isWalletWithdrawUnlocked,
   MASTER_MIN_WITHDRAWAL_PKR,
   PAYMENT_METHOD_META,
   PaymentMethod,
@@ -98,8 +99,6 @@ interface EarnDashboardProps {
     bankName?: string
   ) => Promise<void>;
   onNavigateToPromote?: () => void;
-  onDemoSimulateReferral: () => void;
-  onDemoFastForward: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -225,8 +224,6 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
   onOpenWithdrawalSheet,
   onInitiateWithdrawal,
   onNavigateToPromote,
-  onDemoSimulateReferral,
-  onDemoFastForward,
   onNotify,
 }) => {
   const [limitsExpanded, setLimitsExpanded] = useState(false);
@@ -241,12 +238,11 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
     return [...list].sort((a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign));
   }, [tasks, selectedCategory]);
 
-  const isWithdrawalUnlocked = walletState.hasPurchasedMin200Package === true;
   const totalReferralsCount = walletState.referralStatus.totalInvited || 0;
-  const qualifiedBuyersCount = Math.max(
-    walletState.referralStatus.qualifiedReferees || 0,
-    walletState.referralStatus.invitedFriends.filter((f) => f.status === 'qualified').length
-  );
+  const qualifiedBuyersCount = getQualifiedBuyersCount(walletState);
+  const isWithdrawalUnlocked = isWalletWithdrawUnlocked(walletState);
+  const referralProgressPct = Math.min(100, Math.round((totalReferralsCount / 20) * 100));
+  const buyersProgressPct = Math.min(100, Math.round((qualifiedBuyersCount / 3) * 100));
 
   const referralCode = walletState.referralStatus.referralCode || 'BOSS-EARNER';
   const shareOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://bosssocial.pk';
@@ -360,8 +356,8 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                 </button>
               </div>
 
-              {/* Row 3: Compact Dual Unlock Status Badge */}
-              <div className="pt-2 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+              {/* Row 3: Dual Unlock Card (Rs. 200+ Package OR 20 Referrals + 3 Buyers) */}
+              <div className="pt-2 border-t border-white/[0.08] space-y-2">
                 {isWithdrawalUnlocked ? (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-400/15 border border-emerald-400/35 text-[10px] sm:text-[11px] font-bold text-emerald-200">
                     <BadgeCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -369,24 +365,52 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                   </span>
                 ) : (
                   <>
-                    <div className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/10 border border-amber-400/30 text-[10px] sm:text-[11px] font-semibold text-amber-100">
-                      <Lock className="w-3 h-3 text-amber-400 shrink-0" />
-                      <span className="font-extrabold text-amber-300">Dual Unlock:</span>
-                      <span>Rs. 200+ Package</span>
-                      <span className="text-slate-400 font-bold">OR</span>
-                      <span>
-                        20 Referrals ({totalReferralsCount}/20) + 3 Buyers ({qualifiedBuyersCount}/3)
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/10 border border-amber-400/30 text-[10px] sm:text-[11px] font-semibold text-amber-100">
+                        <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                        <span className="font-extrabold text-amber-300">Dual Unlock:</span>
+                        <span>Rs. 200+ Package</span>
+                        <span className="text-slate-400 font-bold">OR</span>
+                        <span>
+                          Friends: {Math.min(20, totalReferralsCount)}/20 | Buyers: {Math.min(3, qualifiedBuyersCount)}/3
+                        </span>
+                      </div>
+                      {onNavigateToPromote && (
+                        <button
+                          type="button"
+                          onClick={onNavigateToPromote}
+                          className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-[10px] sm:text-[11px] transition shrink-0 whitespace-nowrap cursor-pointer"
+                        >
+                          Unlock via Rs. 200+ Pack
+                        </button>
+                      )}
                     </div>
-                    {onNavigateToPromote && (
-                      <button
-                        type="button"
-                        onClick={onNavigateToPromote}
-                        className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-[10px] sm:text-[11px] transition shrink-0 whitespace-nowrap cursor-pointer"
-                      >
-                        Unlock via Rs. 200+ Pack
-                      </button>
-                    )}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[10px] text-slate-300 font-mono">
+                          <span>Friends</span>
+                          <span className="text-emerald-300 font-bold">{totalReferralsCount}/20</span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-[#020617] border border-white/10 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-emerald-400 transition-all duration-300"
+                            style={{ width: `${referralProgressPct}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[10px] text-slate-300 font-mono">
+                          <span>Rs.200+ Buyers</span>
+                          <span className="text-amber-300 font-bold">{qualifiedBuyersCount}/3</span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-[#020617] border border-white/10 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                            style={{ width: `${buyersProgressPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
                   </>
                 )}
               </div>
@@ -458,13 +482,9 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                     ? `Ref: ${walletState.pendingWithdrawal.transactionRef}`
                     : 'Anti-fraud audit & Easypaisa/Bank dispatch in progress'}
                 </span>
-                <button
-                  type="button"
-                  onClick={onDemoFastForward}
-                  className="px-3 py-1.5 rounded-lg bg-amber-400/15 border border-amber-400/50 text-amber-300 hover:bg-amber-400/25 text-xs font-bold transition cursor-pointer"
-                >
-                  Fast-Forward 24H (Demo Complete)
-                </button>
+                <span className="text-[11px] font-bold text-emerald-300">
+                  24H Reverse Timer Active
+                </span>
               </div>
             </section>
           )}
@@ -498,14 +518,6 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
             >
               {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
               {referralCode}
-            </button>
-            <button
-              type="button"
-              onClick={onDemoSimulateReferral}
-              className="px-2.5 py-1.5 rounded-lg bg-emerald-400/15 border border-emerald-400/40 text-emerald-300 hover:bg-emerald-400/25 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-            >
-              <Share2 className="w-3 h-3" />
-              Test +Rs.30
             </button>
           </div>
         </div>

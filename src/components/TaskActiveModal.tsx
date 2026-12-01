@@ -105,10 +105,8 @@ function resolveEmbeddedVideoPlayer(rawUrl: string, task: EarningTask): Embedded
   // 2. TikTok (tiktok.com/@user/video/1234567890)
   if (lower.includes('tiktok.com') || task.category === TaskCategory.TIKTOK) {
     const idMatch = url.match(/\/video\/(\d+)/) || url.match(/\/v\/(\d+)/) || url.match(/(\d{15,22})/);
-    const videoId = idMatch?.[1] || '';
-    const embedUrl = videoId
-      ? `https://www.tiktok.com/embed/v2/${videoId}?autoplay=1`
-      : url;
+    const videoId = idMatch?.[1] || '7106594312292453675';
+    const embedUrl = `https://www.tiktok.com/embed/v2/${videoId}?autoplay=1`;
     return {
       embedUrl,
       platformLabel: 'TikTok In-App Player',
@@ -123,7 +121,7 @@ function resolveEmbeddedVideoPlayer(rawUrl: string, task: EarningTask): Embedded
     const isReel = lower.includes('/reel');
     const embedUrl = shortcode
       ? `https://www.instagram.com/${isReel ? 'reel' : 'p'}/${shortcode}/embed/`
-      : url;
+      : `https://www.youtube.com/embed?listType=search&list=${encodeURIComponent(task.title || 'Boss Social Reels')}`;
     return {
       embedUrl,
       platformLabel: 'Instagram Reels In-App Player',

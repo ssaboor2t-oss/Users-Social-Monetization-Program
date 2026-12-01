@@ -42,6 +42,7 @@ interface AuthScreenProps {
   }) => void;
   onQuickUnlock: () => void;
   onSwitchAccount: () => void;
+  blockedNotice?: string | null;
 }
 
 type AuthTab = 'LOGIN' | 'CREATE_ID';
@@ -55,6 +56,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onBackendAuthSuccess,
   onQuickUnlock,
   onSwitchAccount,
+  blockedNotice,
 }) => {
   const { signInWithGooglePopup } = useAuth();
   const [selectedTab, setSelectedTab] = useState<AuthTab>('LOGIN');
@@ -453,6 +455,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             Client &amp; Earner Portal • PKR Cloud Wallet
           </p>
         </div>
+
+        {/* Real-time Admin Block / Suspension Notice */}
+        {blockedNotice && (
+          <div className="rounded-xl bg-red-950/90 border border-red-400 p-3.5 text-xs font-semibold text-red-100 flex items-start gap-2.5 shadow-lg">
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <span>{blockedNotice}</span>
+          </div>
+        )}
 
         {/* Detected Referral Code Banner */}
         {pendingReferralCode && (
@@ -1053,7 +1063,18 @@ function InstallAppBanner() {
   const [isIOS, setIsIOS] = useState(false);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
+  const [isStandalone, setIsStandalone] = useState(false);
+
   useEffect(() => {
+    const standaloneMatch =
+      (typeof window !== 'undefined' &&
+        window.matchMedia?.('(display-mode: standalone)')?.matches) ||
+      Boolean((navigator as { standalone?: boolean }).standalone);
+    if (standaloneMatch) {
+      setIsStandalone(true);
+      return;
+    }
+
     const ua = navigator.userAgent;
     const ios = /iphone|ipad|ipod/i.test(ua);
     setIsIOS(ios);
@@ -1067,8 +1088,18 @@ function InstallAppBanner() {
       setIsInstallable(true);
     };
 
+    const handleInstalled = () => {
+      setIsInstallable(false);
+      setIsStandalone(true);
+      setDeferredPrompt(null);
+    };
+
     window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
+    window.addEventListener('appinstalled', handleInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handler);
+      window.removeEventListener('appinstalled', handleInstalled);
+    };
   }, []);
 
   const handleInstallClick = async () => {
@@ -1084,11 +1115,12 @@ function InstallAppBanner() {
     const { outcome } = await deferredPrompt.userChoice;
     if (outcome === 'accepted') {
       setIsInstallable(false);
+      setIsStandalone(true);
     }
     setDeferredPrompt(null);
   };
 
-  if (!isInstallable && !isIOS) return null;
+  if (isStandalone || (!isInstallable && !isIOS)) return null;
 
   return (
     <div className="bg-gradient-to-r from-emerald-900/50 to-teal-900/50 border border-emerald-500/40 rounded-2xl p-3 flex items-center justify-between gap-3 shadow-lg my-3">
@@ -1132,4 +1164,7 @@ function InstallAppBanner() {
     </div>
   );
 }
+
+export default AuthScreen;
+
 

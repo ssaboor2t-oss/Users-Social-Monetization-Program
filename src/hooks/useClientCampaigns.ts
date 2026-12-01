@@ -158,7 +158,7 @@ const DEMO_INITIAL_CAMPAIGNS: ClientCampaign[] = [
   {
     id: 'CMP-9204',
     type: CAMPAIGN_TYPES[1], // YT_VIEWS_60S
-    targetUrl: 'https://youtube.com/watch?v=demoVideo123',
+    targetUrl: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
     targetCount: 1000,
     deliveredCount: 0,
     subtotalPkr: 500,
@@ -654,6 +654,7 @@ export function useClientCampaigns(params: {
         }
       }
 
+      let firestoreSaved = false;
       if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
         try {
           await fsService.createCampaignInFirestore(
@@ -690,12 +691,14 @@ export function useClientCampaigns(params: {
             },
             localDocId
           );
+          firestoreSaved = true;
         } catch (err) {
           console.warn('Firestore pending campaign save warning:', err);
         }
       }
 
       let serverId = localDocId;
+      let apiSaved = false;
       try {
         const created = await adminApi.submitCampaignApi({
           title: `${selectedType.title} Promotion`,
@@ -720,8 +723,17 @@ export function useClientCampaigns(params: {
           deviceId: deviceId || undefined,
         });
         if (created.id) serverId = created.id;
+        apiSaved = true;
       } catch {
-        // queued locally + Firestore
+        // queued in Firestore if firestoreSaved is true
+      }
+
+      if (!firestoreSaved && !apiSaved) {
+        pollingCancelRef.current = true;
+        setCampaigns((prev) => prev.filter((c) => c.id !== localDocId));
+        setAutoApprovalState({ kind: 'idle' });
+        setToastMessage('Order submit nahi ho saka. Internet aur Google sign-in check kar ke dobara try karein.');
+        return;
       }
 
       let elapsed = 0;

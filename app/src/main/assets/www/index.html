@@ -20,6 +20,7 @@
     <link rel="icon" type="image/png" href="/boss_social_logo.png" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="theme-color" content="#0F172A" />
+    <meta name="app-version" content="v3-20261201" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -29,12 +30,31 @@
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js').catch(() => {});
+          const hadController = Boolean(navigator.serviceWorker.controller);
+          let refreshing = false;
+
+          navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (hadController && !refreshing) {
+              refreshing = true;
+              window.location.reload();
+            }
+          });
+
+          navigator.serviceWorker
+            .register('/sw.js?v=3-20261201', { updateViaCache: 'none' })
+            .then((reg) => {
+              if (reg && typeof reg.update === 'function') {
+                reg.update().catch(() => {});
+              }
+            })
+            .catch(() => {});
         });
       }
     </script>
-    <script type="module" crossorigin src="/assets/index-CPanLysu.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-GYuQ3JZJ.css">
+    <script type="module" crossorigin src="/assets/index-BflFecNH.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/lucide-react-LdQo34vv.js">
+    <link rel="modulepreload" crossorigin href="/assets/firebase-Bo0wgb1-.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-CUV1izxy.css">
   </head>
   <body class="bg-[#020617] text-slate-100 antialiased selection:bg-emerald-400/30 selection:text-emerald-200">
     <div id="root"></div>

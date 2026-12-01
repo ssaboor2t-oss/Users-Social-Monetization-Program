@@ -33,7 +33,11 @@ import {
   ServicePlatformGroup,
   supportsMultipleVideoLinks,
 } from '../types/models';
-import { AutoApprovalState, ResolvedPlanConfig } from '../hooks/useClientCampaigns';
+import {
+  AutoApprovalState,
+  calculateBasePricePKR,
+  ResolvedPlanConfig,
+} from '../hooks/useClientCampaigns';
 import { fileToCompressedDataUrl, formatPkr, roundPkr } from '../utils/crypto';
 
 interface CreateCampaignScreenProps {
@@ -173,7 +177,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
             const active = selectedType.id === service.id;
             const resolved = resolvePlan(service);
             const sampleQty = resolved.minQuantity;
-            const sampleBase = roundPkr(sampleQty * resolved.ratePerActionPKR);
+            const sampleBase = calculateBasePricePKR(sampleQty, resolved);
             const sampleTotal = roundPkr(sampleBase * (1 + resolved.taxPercent / 100));
             const sampleStrike = calculateStrikeThroughTotal(sampleTotal);
 
@@ -629,12 +633,6 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
     setErrorMsg(null);
   };
 
-  const handleQuickTestAttach = () => {
-    setReceiptDataUrl('data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/BossSocialPaymentProof');
-    setReceiptName('Quick_Test_Receipt.jpg');
-    setErrorMsg(null);
-  };
-
   const handleConfirm = async () => {
     if (!senderAccountNumber.trim() || senderAccountNumber.trim().length < 4) {
       setErrorMsg('Sender Mobile / Account Number lazmi darj karein.');
@@ -767,20 +765,11 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
             {receiptName && (
               <p className="text-[11px] font-mono text-emerald-400 truncate">Attached: {receiptName}</p>
             )}
-            <div className="grid grid-cols-2 gap-2">
-              <label className="h-9 rounded-lg bg-[#1E293B] border border-[#334155] text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer">
-                <ImagePlus className="w-4 h-4 text-emerald-400" />
-                Upload Receipt
-                <input type="file" accept="image/*" onChange={(e) => void handleFileChange(e)} className="hidden" />
-              </label>
-              <button
-                type="button"
-                onClick={handleQuickTestAttach}
-                className="h-9 rounded-lg border border-amber-400/50 text-amber-300 text-xs font-bold cursor-pointer"
-              >
-                Quick Test Attach
-              </button>
-            </div>
+            <label className="w-full h-10 rounded-lg bg-[#1E293B] hover:bg-[#273549] border border-[#334155] hover:border-emerald-400/50 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer transition">
+              <ImagePlus className="w-4 h-4 text-emerald-400" />
+              Upload Payment Screenshot Receipt
+              <input type="file" accept="image/*" onChange={(e) => void handleFileChange(e)} className="hidden" />
+            </label>
           </div>
 
           {errorMsg && (
@@ -894,3 +883,6 @@ const AutoApprovalModal: React.FC<AutoApprovalModalProps> = ({
     </div>
   );
 };
+
+export default CreateCampaignScreen;
+
