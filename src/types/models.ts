@@ -647,23 +647,62 @@ export interface EarningTask {
 export enum PaymentMethod {
   EASYPAISA = 'EASYPAISA',
   JAZZCASH = 'JAZZCASH',
+  SADAPAY = 'SADAPAY',
+  NAYAPAY = 'NAYAPAY',
+  PAKISTANI_BANK = 'PAKISTANI_BANK',
   BANK_ISLAMI = 'BANK_ISLAMI',
   BANK_ALFALAH = 'BANK_ALFALAH',
 }
+
+export const PAKISTANI_BANKS: string[] = [
+  'Meezan Bank',
+  'HBL (Habib Bank Limited)',
+  'UBL (United Bank Limited)',
+  'MCB Bank',
+  'Allied Bank (ABL)',
+  'Bank Alfalah',
+  'Bank Islami',
+  'Askari Bank',
+  'Faysal Bank',
+  'National Bank of Pakistan (NBP)',
+  'The Bank of Punjab (BOP)',
+  'HabibMetro Bank',
+  'JS Bank',
+  'Soneri Bank',
+  'Standard Chartered Pakistan',
+  'Dubai Islamic Bank Pakistan',
+  'Al Baraka Bank Pakistan',
+  'Summit / Bank Makramah',
+];
 
 export const PAYMENT_METHOD_META: Record<
   PaymentMethod,
   { displayName: string; subtitle: string; accountNumberHint: string }
 > = {
   [PaymentMethod.EASYPAISA]: {
-    displayName: 'Easypaisa Wallet',
-    subtitle: 'Mobile Wallet (03xx-xxxxxxx)',
+    displayName: 'Easypaisa',
+    subtitle: 'Mobile Wallet (03xx)',
     accountNumberHint: '03001234567',
   },
   [PaymentMethod.JAZZCASH]: {
-    displayName: 'JazzCash Wallet',
-    subtitle: 'Mobile Wallet (03xx-xxxxxxx)',
+    displayName: 'JazzCash',
+    subtitle: 'Mobile Wallet (03xx)',
     accountNumberHint: '03001234567',
+  },
+  [PaymentMethod.SADAPAY]: {
+    displayName: 'SadaPay',
+    subtitle: 'Mobile Wallet / IBAN',
+    accountNumberHint: '03001234567',
+  },
+  [PaymentMethod.NAYAPAY]: {
+    displayName: 'NayaPay',
+    subtitle: 'Mobile Wallet / IBAN',
+    accountNumberHint: '03001234567',
+  },
+  [PaymentMethod.PAKISTANI_BANK]: {
+    displayName: 'All Pakistani Banks',
+    subtitle: 'Meezan, HBL, UBL, MCB, Allied & more',
+    accountNumberHint: 'PKXX XXXX XXXX XXXX XXXX XXXX',
   },
   [PaymentMethod.BANK_ISLAMI]: {
     displayName: 'Bank Islami',
@@ -693,6 +732,7 @@ export interface WithdrawalRequest {
   id: string;
   amountPkr: number;
   method: PaymentMethod;
+  bankName?: string | null;
   accountNumber: string;
   accountTitle: string;
   requestedTimestampMillis: number;

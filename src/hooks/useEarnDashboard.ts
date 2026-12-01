@@ -543,8 +543,27 @@ export function resolveTaskMetric(task: Pick<EarningTask, 'metric' | 'serviceId'
 function mapPaymentMethod(str: string): PaymentMethod {
   const lower = str.toLowerCase();
   if (lower.includes('jazz')) return PaymentMethod.JAZZCASH;
+  if (lower.includes('sada')) return PaymentMethod.SADAPAY;
+  if (lower.includes('naya')) return PaymentMethod.NAYAPAY;
   if (lower.includes('islami')) return PaymentMethod.BANK_ISLAMI;
   if (lower.includes('alfalah')) return PaymentMethod.BANK_ALFALAH;
+  if (
+    lower.includes('bank') ||
+    lower.includes('meezan') ||
+    lower.includes('hbl') ||
+    lower.includes('ubl') ||
+    lower.includes('mcb') ||
+    lower.includes('allied') ||
+    lower.includes('askari') ||
+    lower.includes('faysal') ||
+    lower.includes('nbp') ||
+    lower.includes('bop') ||
+    lower.includes('soneri') ||
+    lower.includes('habib') ||
+    lower.includes('standard')
+  ) {
+    return PaymentMethod.PAKISTANI_BANK;
+  }
   return PaymentMethod.EASYPAISA;
 }
 
@@ -562,10 +581,12 @@ function mapApiPayout(dto: adminApi.PayoutDto, nowMillis = Date.now()): Withdraw
   const rawRef = safeStr(dto.transactionRef);
   const rawDeadline = safeStr(dto.payoutDeadline);
   const rawNotice = safeStr(dto.userNotice);
+  const rawPaymentMethod = safeStr(dto.paymentMethod);
   return {
     id: safeStr(dto.id, `pay_${nowMillis}`),
     amountPkr: safeNum(dto.amountPKR, 0),
-    method: mapPaymentMethod(safeStr(dto.paymentMethod)),
+    method: mapPaymentMethod(rawPaymentMethod),
+    bankName: rawPaymentMethod || null,
     accountNumber: safeStr(dto.accountNumber),
     accountTitle: safeStr(dto.accountTitle),
     requestedTimestampMillis: createdMs,
@@ -592,6 +613,7 @@ function mapFsPayout(fp: fsService.FsPayout): WithdrawalRequest {
     id: fp.id,
     amountPkr: fp.amountPKR,
     method: mapPaymentMethod(fp.paymentMethod),
+    bankName: fp.paymentMethod || null,
     accountNumber: fp.accountNumber,
     accountTitle: fp.accountTitle,
     requestedTimestampMillis: createdMs,
@@ -1616,9 +1638,16 @@ export function useEarnDashboard(params: {
   }, [supportInfo]);
 
   const initiateWithdrawal = useCallback(
-    async (amount: number, method: PaymentMethod, accountNumber: string, accountTitle: string) => {
+    async (
+      amount: number,
+      method: PaymentMethod,
+      accountNumber: string,
+      accountTitle: string,
+      bankName?: string
+    ) => {
       const cleanAccNum = accountNumber.trim();
       const cleanAccTitle = accountTitle.trim();
+      const cleanBankName = bankName?.trim() || '';
       const state = walletRef.current;
 
       if (state.isSuspended) {
@@ -1644,11 +1673,27 @@ export function useEarnDashboard(params: {
         return;
       }
 
+      const methodLabel =
+        method === PaymentMethod.PAKISTANI_BANK
+          ? cleanBankName || 'Pakistani Bank'
+          : method === PaymentMethod.SADAPAY
+            ? 'SadaPay'
+            : method === PaymentMethod.NAYAPAY
+              ? 'NayaPay'
+              : method === PaymentMethod.JAZZCASH
+                ? 'JazzCash Wallet'
+                : method === PaymentMethod.BANK_ISLAMI
+                  ? 'Bank Islami'
+                  : method === PaymentMethod.BANK_ALFALAH
+                    ? 'Bank Alfalah'
+                    : 'Easypaisa Wallet';
+
       const payoutId = `pay_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const req: WithdrawalRequest = {
         id: payoutId,
         amountPkr: amount,
         method,
+        bankName: methodLabel,
         accountNumber: cleanAccNum,
         accountTitle: cleanAccTitle,
         requestedTimestampMillis: Date.now(),
@@ -1670,14 +1715,6 @@ export function useEarnDashboard(params: {
       const resolvedUid = userId || storage.getUser()?.userId || 'user_id';
       const resolvedName = userName || storage.getUser()?.name || cleanAccTitle;
       const resolvedEmail = userEmail || storage.getUser()?.identifier || 'earner@gmail.com';
-      const methodLabel =
-        method === PaymentMethod.JAZZCASH
-          ? 'JazzCash Wallet'
-          : method === PaymentMethod.BANK_ISLAMI
-            ? 'Bank Islami'
-            : method === PaymentMethod.BANK_ALFALAH
-              ? 'Bank Alfalah'
-              : 'Easypaisa Wallet';
 
       if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
         void fsService

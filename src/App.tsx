@@ -1,15 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BadgeCheck,
   Briefcase,
   CheckCircle2,
-  Fingerprint,
   Headphones,
   Info,
-  Loader2,
-  Lock,
   Megaphone,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
@@ -26,13 +24,34 @@ import * as adminApi from './services/adminApi';
 import * as fsService from './services/firestoreService';
 import { useEarnDashboard } from './hooks/useEarnDashboard';
 import { useClientCampaigns } from './hooks/useClientCampaigns';
-import { AuthScreen } from './components/AuthScreen';
 import { EarnDashboard } from './components/EarnDashboard';
-import { CreateCampaignScreen } from './components/CreateCampaignScreen';
-import { SupportHubScreen } from './components/SupportHubScreen';
-import { SecurityLockModal } from './components/SecurityLockModal';
 
-type AppTab = 'EARN' | 'PROMOTE' | 'SUPPORT';
+const AuthScreen = lazy(() =>
+  import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
+);
+const CreateCampaignScreen = lazy(() =>
+  import('./components/CreateCampaignScreen').then((m) => ({ default: m.CreateCampaignScreen }))
+);
+const SupportHubScreen = lazy(() =>
+  import('./components/SupportHubScreen').then((m) => ({ default: m.SupportHubScreen }))
+);
+const SecurityLockModal = lazy(() =>
+  import('./components/SecurityLockModal').then((m) => ({ default: m.SecurityLockModal }))
+);
+
+const LazyScreenFallback: React.FC<{ fullScreen?: boolean }> = ({ fullScreen = false }) => (
+  <div
+    className={
+      fullScreen
+        ? 'min-h-[100dvh] w-full bg-[#020617] flex items-center justify-center p-6'
+        : 'rounded-2xl bg-[#0B1221] border border-white/[0.07] p-10 flex items-center justify-center'
+    }
+  >
+    <div className="w-8 h-8 rounded-full border-2 border-emerald-400 border-t-transparent animate-spin" />
+  </div>
+);
+
+type AppTab = 'EARN' | 'PROMOTE' | 'TEAM' | 'WALLET_SUPPORT';
 
 interface ActiveSession {
   uid: string;
@@ -63,11 +82,17 @@ export const App: React.FC = () => {
     return saved && saved.authType === AuthType.GUEST ? saved : null;
   });
 
+  const [cachedGoogleUser, setCachedGoogleUser] = useState<UserProfile | null>(() => {
+    const saved = storage.getUser();
+    return saved && saved.authType === AuthType.GOOGLE ? saved : null;
+  });
+
   const initialUid =
     firebaseUser?.uid ||
     backendSession?.ownerUid ||
     backendSession?.userId ||
     guestProfile?.userId ||
+    cachedGoogleUser?.userId ||
     null;
 
   const [isSessionUnlocked, setIsSessionUnlocked] = useState<boolean>(() => {
@@ -184,8 +209,20 @@ export const App: React.FC = () => {
         isDemoGuest: true,
       };
     }
+    if (isAuthLoading && cachedGoogleUser) {
+      const savedKyc = storage.getUserKycProfile(cachedGoogleUser.userId);
+      return {
+        uid: cachedGoogleUser.userId,
+        userId: cachedGoogleUser.userId,
+        email: cachedGoogleUser.identifier,
+        displayName: savedKyc?.fullName || cachedGoogleUser.name || 'Boss Member',
+        bearerToken: storage.getSavedTokenForUid(cachedGoogleUser.userId),
+        isFirebaseUser: false,
+        isDemoGuest: false,
+      };
+    }
     return null;
-  }, [firebaseUser, backendSession, guestProfile]);
+  }, [firebaseUser, backendSession, guestProfile, isAuthLoading, cachedGoogleUser]);
 
   useEffect(() => {
     adminApi.setApiBearerToken(activeSession?.bearerToken || null);
@@ -301,6 +338,7 @@ export const App: React.FC = () => {
     storage.clearUser();
     setBackendSession(null);
     setGuestProfile(null);
+    setCachedGoogleUser(null);
     setIsSessionUnlocked(false);
     try {
       await signOutFirebase();
@@ -356,230 +394,199 @@ export const App: React.FC = () => {
     }
   };
 
-  if (isAuthLoading) {
-    return (
-      <div className="min-h-[100dvh] w-full bg-[#020617] text-slate-100 flex flex-col items-center justify-center p-6 gap-4">
-        <div className="w-16 h-16 rounded-2xl bg-[#0F172A] border border-emerald-400/50 flex items-center justify-center p-2 shadow-xl">
-          <img
-            src="/boss_social_logo.png"
-            alt="Boss Social Logo"
-            className="w-full h-full object-contain rounded-xl"
-          />
-        </div>
-        <div className="flex items-center gap-2.5 text-sm font-bold text-emerald-400">
-          <Loader2 className="w-5 h-5 animate-spin" />
-          <span>Session Restore Ho Raha Hai...</span>
-        </div>
-      </div>
-    );
-  }
-
   if (!activeSession || !isSessionUnlocked) {
     return (
-      <AuthScreen
-        lockedUid={activeSession?.uid ?? null}
-        lockedName={activeSession?.displayName ?? null}
-        lockedEmail={activeSession?.email ?? null}
-        onGoogleFirebaseSuccess={({ uid, name, email, kycData }) => {
-          if (email) storage.mapEmailToUid(email, uid);
-          if (kycData) {
-            setPendingKycData(kycData);
-          }
-          const savedBackend = storage.getBackendAuthSession();
-          if (savedBackend && (savedBackend.ownerUid === uid || savedBackend.userId === uid)) {
-            setBackendSession(savedBackend);
-          }
-          storage.saveUser({
-            userId: uid,
-            name,
-            identifier: email,
-            authType: AuthType.GOOGLE,
-            joinedTimestampMillis: Date.now(),
-            referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
-            isPhoneVerified: true,
-            isGoogleVerified: true,
-          });
-          setGuestProfile(null);
-          setIsSessionUnlocked(true);
-          if (kycData) {
-            showToast(`ID Created & Gmail Verified! Welcome ${name}`);
-          }
-        }}
-        onBackendAuthSuccess={async ({
-          session,
-          password,
-          enableFingerprint,
-          kycProfile,
-          isNewAccount,
-        }) => {
-          const uid = session.ownerUid || session.userId;
-          adminApi.setApiBearerToken(session.token);
-          storage.saveBackendAuthSession(session);
-          if (password) {
-            await storage.saveSecurityPassword(uid, password);
-            storage.markSecurityPromptShown(uid);
-          }
-          if (enableFingerprint) {
-            storage.setFingerprintEnabled(uid, true);
-            storage.markSecurityPromptShown(uid);
-          }
-          if (kycProfile) {
-            storage.saveUserKycProfile(uid, kycProfile);
-          }
-          storage.saveUser({
-            userId: session.userId || uid,
-            name: session.name,
-            identifier: session.email,
-            authType: AuthType.GOOGLE,
-            joinedTimestampMillis: Date.now(),
-            referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
-            isPhoneVerified: Boolean(kycProfile?.phoneNumber),
-            isGoogleVerified: session.emailVerified,
-          });
-          setBackendSession(session);
-          setGuestProfile(null);
-          setIsSessionUnlocked(true);
-          if (isNewAccount) {
-            showToast(`ID Created & Gmail Verified! Welcome ${session.name}`);
-          }
-        }}
-        onQuickUnlock={() => {
-          setIsSessionUnlocked(true);
-        }}
-        onSwitchAccount={() => {
-          void handleSignOut();
-        }}
-      />
+      <Suspense fallback={<LazyScreenFallback fullScreen />}>
+        <AuthScreen
+          lockedUid={activeSession?.uid ?? null}
+          lockedName={activeSession?.displayName ?? null}
+          lockedEmail={activeSession?.email ?? null}
+          onGoogleFirebaseSuccess={({ uid, name, email, kycData }) => {
+            if (email) storage.mapEmailToUid(email, uid);
+            if (kycData) {
+              setPendingKycData(kycData);
+            }
+            const savedBackend = storage.getBackendAuthSession();
+            if (savedBackend && (savedBackend.ownerUid === uid || savedBackend.userId === uid)) {
+              setBackendSession(savedBackend);
+            }
+            const nextUser: UserProfile = {
+              userId: uid,
+              name,
+              identifier: email,
+              authType: AuthType.GOOGLE,
+              joinedTimestampMillis: Date.now(),
+              referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
+              isPhoneVerified: true,
+              isGoogleVerified: true,
+            };
+            storage.saveUser(nextUser);
+            setCachedGoogleUser(nextUser);
+            setGuestProfile(null);
+            setIsSessionUnlocked(true);
+            if (kycData) {
+              showToast(`ID Created & Gmail Verified! Welcome ${name}`);
+            }
+          }}
+          onBackendAuthSuccess={async ({
+            session,
+            password,
+            enableFingerprint,
+            kycProfile,
+            isNewAccount,
+          }) => {
+            const uid = session.ownerUid || session.userId;
+            adminApi.setApiBearerToken(session.token);
+            storage.saveBackendAuthSession(session);
+            if (password) {
+              await storage.saveSecurityPassword(uid, password);
+              storage.markSecurityPromptShown(uid);
+            }
+            if (enableFingerprint) {
+              storage.setFingerprintEnabled(uid, true);
+              storage.markSecurityPromptShown(uid);
+            }
+            if (kycProfile) {
+              storage.saveUserKycProfile(uid, kycProfile);
+            }
+            const nextUser: UserProfile = {
+              userId: session.userId || uid,
+              name: session.name,
+              identifier: session.email,
+              authType: AuthType.GOOGLE,
+              joinedTimestampMillis: Date.now(),
+              referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
+              isPhoneVerified: Boolean(kycProfile?.phoneNumber),
+              isGoogleVerified: session.emailVerified,
+            };
+            storage.saveUser(nextUser);
+            setCachedGoogleUser(nextUser);
+            setBackendSession(session);
+            setGuestProfile(null);
+            setIsSessionUnlocked(true);
+            if (isNewAccount) {
+              showToast(`ID Created & Gmail Verified! Welcome ${session.name}`);
+            }
+          }}
+          onQuickUnlock={() => {
+            setIsSessionUnlocked(true);
+          }}
+          onSwitchAccount={() => {
+            void handleSignOut();
+          }}
+        />
+      </Suspense>
     );
   }
 
   const savedKyc = storage.getUserKycProfile(activeSession.uid);
   const hasQuickLock = storage.isQuickLockConfigured(activeSession.uid);
   const isSuspended = earn.walletState.isSuspended || promote.isSuspended;
+  const userInitial = (activeSession.displayName || activeSession.email || 'B')
+    .trim()
+    .charAt(0)
+    .toUpperCase();
+  const userPhotoUrl = firebaseUser?.photoURL || null;
+
+  const navItems: {
+    id: AppTab;
+    label: string;
+    Icon: React.FC<{ className?: string }>;
+  }[] = [
+    { id: 'EARN', label: 'Earn Tasks', Icon: Briefcase },
+    { id: 'PROMOTE', label: 'Promote', Icon: Megaphone },
+    { id: 'TEAM', label: 'My Team', Icon: Users },
+    { id: 'WALLET_SUPPORT', label: 'Wallet & Support', Icon: Wallet },
+  ];
 
   return (
     <div className="min-h-[100dvh] w-full bg-[#020617] text-slate-50 flex flex-col">
-      {/* Top Sticky App Header */}
-      <header className="sticky top-0 z-30 bg-[#0F172A]/95 backdrop-blur-md border-b border-[#334155]">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3">
-          {/* Brand + Active Subtitle */}
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <img
-              src="/boss_social_logo.png"
-              alt="Boss Social Logo"
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-emerald-400/45 object-cover shrink-0 bg-[#1E293B]"
-            />
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 sm:gap-2">
-                <h1 className="text-sm sm:text-lg font-extrabold text-white tracking-tight truncate">
-                  Boss Social
-                </h1>
-                <span className="px-1.5 py-0.5 rounded bg-emerald-400/15 border border-emerald-400/45 text-emerald-400 text-[9px] font-black tracking-wide shrink-0">
-                  MASTER V2
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400 truncate">
-                {activeSession.email || activeSession.displayName}
-              </p>
-            </div>
-          </div>
-
-          {/* Right Header Controls */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setCurrentTab('EARN');
-                earn.openWithdrawalSheet();
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-emerald-400/45 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold text-emerald-400 tabular-nums transition-colors cursor-pointer"
-              title="Open PKR Withdrawal"
-            >
-              <Wallet className="w-3.5 h-3.5 shrink-0" />
-              <span>{formatPkr(earn.walletState.balancePkr)}</span>
-            </button>
-
-            {!activeSession.isDemoGuest && (
-              <button
-                type="button"
-                onClick={() => setShowSecurityModal(true)}
-                className="p-2 rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-[#334155] text-emerald-400 transition-colors cursor-pointer"
-                title="Password & Quick Lock Settings"
-                aria-label="Password & Quick Lock Settings"
-              >
-                <Fingerprint className="w-4 h-4" />
-              </button>
-            )}
-
-            {hasQuickLock && (
-              <button
-                type="button"
-                onClick={() => setIsSessionUnlocked(false)}
-                className="p-2 rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-[#334155] text-amber-400 transition-colors cursor-pointer"
-                title="Lock App"
-                aria-label="Lock App"
-              >
-                <Lock className="w-4 h-4" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setShowInfoModal(true)}
-              className="p-2 rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-[#334155] text-slate-300 transition-colors cursor-pointer"
-              title="Master Plan V2 Overview"
-              aria-label="Master Plan V2 Overview"
-            >
-              <Info className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Desktop & Mobile Top Segmented Tab Navigation */}
-        <nav className="max-w-7xl mx-auto px-3 sm:px-6 pb-2.5 flex items-center gap-2">
+      {/* Slim & Clean Top Fintech Header */}
+      <header className="sticky top-0 z-30 h-14 bg-[#070D19]/90 backdrop-blur-xl border-b border-white/[0.08]">
+        <div className="max-w-7xl h-full mx-auto px-3.5 sm:px-6 flex items-center justify-between gap-4">
+          {/* Left: Gold-Emerald Boss Social Logo */}
           <button
             type="button"
             onClick={() => setCurrentTab('EARN')}
-            className={`flex-1 sm:flex-initial sm:min-w-[145px] flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-4 py-2 text-xs font-extrabold transition-colors cursor-pointer ${
-              currentTab === 'EARN'
-                ? 'bg-emerald-400 text-[#020617]'
-                : 'bg-[#1E293B] text-slate-300 hover:text-white border border-[#334155]'
-            }`}
+            className="flex items-center gap-2.5 min-w-0 cursor-pointer shrink-0"
           >
-            <Briefcase className="w-4 h-4 shrink-0" />
-            <span className="truncate">Earn Tasks</span>
+            <div className="w-8 h-8 rounded-xl p-[1.5px] bg-gradient-to-br from-amber-400 via-emerald-400 to-emerald-600 shadow-md shadow-emerald-500/20 shrink-0">
+              <img
+                src="/boss_social_logo.png"
+                alt="Boss Social Logo"
+                className="w-full h-full rounded-[10px] object-cover bg-[#0B1221]"
+              />
+            </div>
+            <span className="text-base sm:text-lg font-extrabold tracking-tight bg-gradient-to-r from-amber-300 via-emerald-300 to-emerald-400 bg-clip-text text-transparent whitespace-nowrap">
+              Boss Social
+            </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setCurrentTab('PROMOTE')}
-            className={`flex-1 sm:flex-initial sm:min-w-[145px] flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-4 py-2 text-xs font-extrabold transition-colors cursor-pointer ${
-              currentTab === 'PROMOTE'
-                ? 'bg-emerald-400 text-[#020617]'
-                : 'bg-[#1E293B] text-slate-300 hover:text-white border border-[#334155]'
-            }`}
-          >
-            <Megaphone className="w-4 h-4 shrink-0" />
-            <span className="truncate">Promote</span>
-          </button>
+          {/* Center (Desktop 4-Tab Nav) */}
+          <nav className="hidden md:flex items-center gap-1.5">
+            {navItems.map(({ id, label, Icon }) => {
+              const active = currentTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setCurrentTab(id)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-emerald-400 text-[#020617] font-extrabold shadow-sm shadow-emerald-500/20'
+                      : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-          <button
-            type="button"
-            onClick={() => setCurrentTab('SUPPORT')}
-            className={`flex-1 sm:flex-initial sm:min-w-[145px] flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-4 py-2 text-xs font-extrabold transition-colors cursor-pointer ${
-              currentTab === 'SUPPORT'
-                ? 'bg-emerald-400 text-[#020617]'
-                : 'bg-[#1E293B] text-slate-300 hover:text-white border border-[#334155]'
-            }`}
-          >
-            <Headphones className="w-4 h-4 shrink-0" />
-            <span className="truncate">Support</span>
-          </button>
-        </nav>
+          {/* Right: Live PKR Balance Badge + User Profile Avatar */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setCurrentTab('WALLET_SUPPORT');
+                if (earn.walletState.hasPurchasedMin200Package) {
+                  earn.openWithdrawalSheet();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/45 px-3 py-1.5 text-xs font-extrabold font-mono text-emerald-300 tabular-nums transition whitespace-nowrap shrink-0 cursor-pointer"
+              title="Open Wallet & PKR Balance"
+            >
+              <Wallet className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>{formatPkr(earn.walletState.balancePkr)}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCurrentTab('WALLET_SUPPORT')}
+              title={`${activeSession.displayName} • Wallet & Support`}
+              aria-label="User Profile and Support"
+              className="w-9 h-9 rounded-full p-[1.5px] bg-gradient-to-br from-amber-400 to-emerald-400 shadow-md shrink-0 cursor-pointer hover:scale-105 transition-transform"
+            >
+              {userPhotoUrl ? (
+                <img
+                  src={userPhotoUrl}
+                  alt={activeSession.displayName}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full rounded-full object-cover bg-[#0B1221]"
+                />
+              ) : (
+                <span className="w-full h-full rounded-full bg-[#0B1221] text-emerald-300 font-extrabold text-xs flex items-center justify-center">
+                  {userInitial}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 pb-10">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-6 space-y-4 pb-24 md:pb-10">
         {/* Suspended Warning Banner */}
         {isSuspended && (
           <div className="rounded-2xl bg-red-500/15 border border-red-400/60 p-4 flex items-start gap-3">
@@ -596,7 +603,7 @@ export const App: React.FC = () => {
 
         {/* Optional Google Cloud Sync Link Banner for OTP / Guest Users */}
         {!activeSession.isFirebaseUser && (
-          <div className="rounded-2xl bg-[#0F172A] border border-amber-400/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="rounded-2xl bg-[#0B1221] border border-amber-400/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-slate-200">
               {activeSession.isDemoGuest
                 ? 'Demo Guest Preview active — Link Google or create a Verified ID to save real PKR earnings & campaigns.'
@@ -613,8 +620,15 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {currentTab === 'EARN' && (
+        {(currentTab === 'EARN' || currentTab === 'TEAM' || currentTab === 'WALLET_SUPPORT') && (
           <EarnDashboard
+            sectionMode={
+              currentTab === 'TEAM'
+                ? 'TEAM'
+                : currentTab === 'WALLET_SUPPORT'
+                  ? 'WALLET'
+                  : 'EARN'
+            }
             tasks={earn.tasks}
             activeBannerAds={earn.activeBannerAds}
             selectedCategory={earn.selectedCategory}
@@ -643,69 +657,122 @@ export const App: React.FC = () => {
         )}
 
         {currentTab === 'PROMOTE' && (
-          <CreateCampaignScreen
-            campaigns={promote.campaigns}
-            selectedPlatformGroup={promote.selectedPlatformGroup}
-            onSelectPlatformGroup={promote.setSelectedPlatformGroup}
-            selectedType={promote.selectedType}
-            onSelectType={promote.selectCampaignType}
-            resolvePlan={promote.resolvePlan}
-            activePlanConfig={promote.activePlanConfig}
-            targetUrl={promote.targetUrl}
-            onTargetUrlChange={promote.setTargetUrl}
-            targetUrls={promote.targetUrls}
-            onTargetUrlAtChange={promote.updateTargetUrlAt}
-            onAddTargetUrl={promote.addTargetUrlInput}
-            onRemoveTargetUrl={promote.removeTargetUrlInput}
-            targetCount={promote.targetCount}
-            targetCountString={promote.targetCountString}
-            onTargetCountStringChange={promote.onTargetCountStringChanged}
-            onSliderQuantityChange={promote.onSliderQuantityChanged}
-            onAddCountPreset={promote.addCountPreset}
-            isBoosted={promote.isBoosted}
-            onBoostedChange={promote.setIsBoosted}
-            subtotalPrice={promote.subtotalPrice}
-            taxPrice={promote.taxPrice}
-            boostFee={promote.boostFee}
-            totalPrice={promote.totalPrice}
-            showPaymentDialog={promote.showPaymentDialog}
-            onOpenPaymentModal={promote.openPaymentModal}
-            onClosePaymentModal={promote.closePaymentModal}
-            onSubmitOrder={promote.submitCampaignOrder}
-            autoApprovalState={promote.autoApprovalState}
-            onSimulateAutoApproval={promote.simulateAutoApproval}
-            onDismissAutoApproval={promote.dismissAutoApprovalDialog}
-            isSuspended={promote.isSuspended}
-            onNotify={showToast}
-          />
+          <Suspense fallback={<LazyScreenFallback />}>
+            <CreateCampaignScreen
+              campaigns={promote.campaigns}
+              selectedPlatformGroup={promote.selectedPlatformGroup}
+              onSelectPlatformGroup={promote.setSelectedPlatformGroup}
+              selectedType={promote.selectedType}
+              onSelectType={promote.selectCampaignType}
+              resolvePlan={promote.resolvePlan}
+              activePlanConfig={promote.activePlanConfig}
+              targetUrl={promote.targetUrl}
+              onTargetUrlChange={promote.setTargetUrl}
+              targetUrls={promote.targetUrls}
+              onTargetUrlAtChange={promote.updateTargetUrlAt}
+              onAddTargetUrl={promote.addTargetUrlInput}
+              onRemoveTargetUrl={promote.removeTargetUrlInput}
+              targetCount={promote.targetCount}
+              targetCountString={promote.targetCountString}
+              onTargetCountStringChange={promote.onTargetCountStringChanged}
+              onSliderQuantityChange={promote.onSliderQuantityChanged}
+              onAddCountPreset={promote.addCountPreset}
+              isBoosted={promote.isBoosted}
+              onBoostedChange={promote.setIsBoosted}
+              subtotalPrice={promote.subtotalPrice}
+              taxPrice={promote.taxPrice}
+              boostFee={promote.boostFee}
+              totalPrice={promote.totalPrice}
+              showPaymentDialog={promote.showPaymentDialog}
+              onOpenPaymentModal={promote.openPaymentModal}
+              onClosePaymentModal={promote.closePaymentModal}
+              onSubmitOrder={promote.submitCampaignOrder}
+              autoApprovalState={promote.autoApprovalState}
+              onSimulateAutoApproval={promote.simulateAutoApproval}
+              onDismissAutoApproval={promote.dismissAutoApprovalDialog}
+              isSuspended={promote.isSuspended}
+              onNotify={showToast}
+            />
+          </Suspense>
         )}
 
-        {currentTab === 'SUPPORT' && (
-          <SupportHubScreen
-            supportInfo={earn.supportInfo}
-            userId={activeSession.userId}
-            userName={activeSession.displayName}
-            userEmail={activeSession.email}
-            kycProfile={savedKyc}
-            isGoogleCloudVerified={activeSession.isFirebaseUser}
-            hasQuickLockConfigured={hasQuickLock}
-            onOpenSecurityLock={() => setShowSecurityModal(true)}
-            onLockSession={hasQuickLock ? () => setIsSessionUnlocked(false) : undefined}
-            onLinkGoogle={!activeSession.isFirebaseUser ? () => void handleLinkGoogle() : undefined}
-            onSignOut={() => void handleSignOut()}
-            onNotify={showToast}
-          />
+        {currentTab === 'WALLET_SUPPORT' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
+                <Headphones className="w-4 h-4 text-emerald-400" />
+                Support, Security &amp; Account
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowInfoModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 px-3 py-1.5 text-[11px] font-bold text-slate-200 transition cursor-pointer"
+              >
+                <Info className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Platform Rules</span>
+              </button>
+            </div>
+
+            <Suspense fallback={<LazyScreenFallback />}>
+              <SupportHubScreen
+                supportInfo={earn.supportInfo}
+                userId={activeSession.userId}
+                userName={activeSession.displayName}
+                userEmail={activeSession.email}
+                kycProfile={savedKyc}
+                isGoogleCloudVerified={activeSession.isFirebaseUser}
+                hasQuickLockConfigured={hasQuickLock}
+                onOpenSecurityLock={() => setShowSecurityModal(true)}
+                onLockSession={hasQuickLock ? () => setIsSessionUnlocked(false) : undefined}
+                onLinkGoogle={!activeSession.isFirebaseUser ? () => void handleLinkGoogle() : undefined}
+                onSignOut={() => void handleSignOut()}
+                onNotify={showToast}
+              />
+            </Suspense>
+          </div>
         )}
       </main>
 
+      {/* Mobile-First Fixed 4-Tab Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile Primary Navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#070D19]/95 backdrop-blur-xl border-t border-white/[0.09] pb-[env(safe-area-inset-bottom)] shadow-2xl"
+      >
+        <div className="grid grid-cols-4 h-16 px-1">
+          {navItems.map(({ id, label, Icon }) => {
+            const active = currentTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setCurrentTab(id)}
+                className={`relative min-h-[44px] flex flex-col items-center justify-center gap-1 px-1 transition-colors cursor-pointer ${
+                  active ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {active && (
+                  <span className="absolute top-0 w-8 h-0.5 rounded-full bg-gradient-to-r from-amber-400 to-emerald-400" />
+                )}
+                <Icon className="w-5 h-5 shrink-0" />
+                <span className="text-[10px] font-bold tracking-tight whitespace-nowrap truncate max-w-full">
+                  {label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
       {/* Security Lock Modal */}
       {showSecurityModal && (
-        <SecurityLockModal
-          userId={activeSession.uid}
-          userEmail={activeSession.email || activeSession.displayName}
-          onClose={() => setShowSecurityModal(false)}
-          onSaved={(msg) => showToast(msg)}
-        />
+        <Suspense fallback={<LazyScreenFallback fullScreen />}>
+          <SecurityLockModal
+            userId={activeSession.uid}
+            userEmail={activeSession.email || activeSession.displayName}
+            onClose={() => setShowSecurityModal(false)}
+            onSaved={(msg) => showToast(msg)}
+          />
+        </Suspense>
       )}
 
       {/* App Information Modal */}
@@ -754,9 +821,9 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Unified Toast Banner */}
+      {/* Unified Toast Banner (offset above mobile bottom nav) */}
       {uiToast && (
-        <div className="fixed bottom-4 left-3 right-3 sm:left-auto sm:bottom-5 sm:right-5 z-50 sm:max-w-sm rounded-xl bg-[#0F172A] border border-emerald-400/60 px-4 py-3 shadow-2xl flex items-center gap-2.5 text-xs font-semibold text-white">
+        <div className="fixed bottom-20 left-3 right-3 sm:left-auto sm:bottom-20 md:bottom-5 sm:right-5 z-50 sm:max-w-sm rounded-xl bg-[#0B1221] border border-emerald-400/60 px-4 py-3 shadow-2xl flex items-center gap-2.5 text-xs font-semibold text-white">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span className="flex-1">{uiToast}</span>
           <button

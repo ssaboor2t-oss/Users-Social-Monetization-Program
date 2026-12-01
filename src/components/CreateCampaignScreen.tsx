@@ -127,28 +127,29 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
   return (
     <div className="space-y-5">
       {/* Header Banner */}
-      <section className="rounded-2xl bg-gradient-to-br from-[#0F172A] to-[#1E293B] border border-[#334155] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#064E3B]/60 via-[#0B1221] to-[#020617] border border-emerald-400/25 p-5 shadow-xl">
+        <div className="pointer-events-none absolute -top-16 -right-16 w-48 h-48 rounded-full bg-emerald-400/15 blur-3xl" />
+        <div className="relative flex flex-wrap items-center justify-between gap-3">
           <div>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-400/15 border border-emerald-400/40 text-emerald-400 text-[11px] font-extrabold">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-400/15 border border-emerald-400/40 text-emerald-300 text-[11px] font-extrabold">
               <Rocket className="w-3.5 h-3.5" />
-              MASTER PLAN V2 • 20 ORGANIC SERVICES
+              20 ORGANIC GROWTH SERVICES
             </span>
             <h2 className="text-lg sm:text-xl font-extrabold text-white mt-2">
               Promote Your Channel, App, or Brand
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              100% Real Pakistani Users • Pure PKR Pricing • Instant Bank Robot Auto-Approval
+            <p className="text-xs text-slate-300/90 mt-0.5">
+              100% Real Pakistani Users · Pure PKR Pricing · Instant Bank Verification
             </p>
           </div>
-          <div className="rounded-xl bg-[#020617] border border-amber-400/40 px-3.5 py-2 text-right">
-            <p className="text-[10px] font-bold uppercase text-amber-400">33% Promo Active</p>
+          <div className="rounded-2xl bg-white/[0.04] backdrop-blur-md border border-amber-400/40 px-4 py-2.5 text-right">
+            <p className="text-[10px] font-extrabold uppercase text-amber-400">33% Promo Active</p>
             <p className="text-xs font-extrabold text-white">Live Rate Sync</p>
           </div>
         </div>
       </section>
 
-      {/* Platform Filter Chips + 20 Service Cards */}
+      {/* Platform Filter Chips + 20 Glass Service Cards */}
       <section className="space-y-3">
         <div data-drag-scroll="x" className="flex items-center gap-2 overflow-x-auto pb-1 select-none">
           {Object.values(ServicePlatformGroup).map((grp) => {
@@ -158,10 +159,10 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                 key={grp}
                 type="button"
                 onClick={() => onSelectPlatformGroup(grp)}
-                className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                className={`shrink-0 min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
                   active
-                    ? 'bg-emerald-400 text-[#020617] border-emerald-400 font-extrabold'
-                    : 'bg-[#0F172A] text-slate-300 border-[#334155] hover:border-slate-500'
+                    ? 'bg-emerald-400 text-[#020617] border-emerald-400 font-extrabold shadow-md shadow-emerald-500/20'
+                    : 'bg-[#0B1221] text-slate-300 border-white/[0.08] hover:border-emerald-400/40'
                 }`}
               >
                 {SERVICE_PLATFORM_LABELS[grp]}
@@ -170,7 +171,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
           })}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
           {filteredServices.map((service) => {
             const active = selectedType.id === service.id;
             const resolved = resolvePlan(service);
@@ -179,22 +180,34 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
             const sampleTotal = roundPkr(sampleBase * (1 + resolved.taxPercent / 100));
             const sampleStrike = calculateStrikeThroughTotal(sampleTotal);
 
+            const isStarter200Popular = service.id === 'YT_VIEWS_60S';
+            const isWatchtime4000hPopular = service.id === 'YT_VIEWS_120S';
+            const isPopular = isStarter200Popular || isWatchtime4000hPopular;
+
             return (
               <button
                 key={service.id}
                 type="button"
                 onClick={() => onSelectType(service)}
-                className={`p-3.5 rounded-2xl border text-left transition cursor-pointer flex flex-col justify-between gap-2 ${
+                className={`relative overflow-hidden p-4 rounded-2xl backdrop-blur-md border text-left transition-all duration-200 cursor-pointer flex flex-col justify-between gap-2.5 ${
                   active
-                    ? 'bg-emerald-400/10 border-emerald-400 ring-1 ring-emerald-400/50'
-                    : 'bg-[#0F172A] border-[#334155] hover:border-slate-500'
+                    ? 'bg-emerald-500/15 border-emerald-400 ring-1 ring-emerald-400/50 shadow-xl shadow-emerald-500/15'
+                    : isPopular
+                      ? 'bg-white/[0.05] border-amber-400/45 hover:bg-white/[0.08] hover:border-amber-300 shadow-lg'
+                      : 'bg-white/[0.03] border-white/[0.09] hover:bg-white/[0.06] hover:border-emerald-400/40 shadow-lg'
                 }`}
               >
-                <div>
+                {isPopular && (
+                  <div className="absolute top-0 right-0 bg-gradient-to-r from-amber-400 via-orange-400 to-amber-300 text-[#020617] text-[9px] font-black tracking-wide px-2.5 py-1 rounded-bl-xl shadow-md">
+                    🔥 MOST POPULAR{isStarter200Popular ? ' · Rs. 200+ Starter' : ' · 4,000h Pack'}
+                  </div>
+                )}
+
+                <div className={isPopular ? 'pt-4' : ''}>
                   <div className="flex items-center justify-between gap-2">
                     <span
-                      className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded"
-                      style={{ backgroundColor: `${service.brandColor}22`, color: service.brandColor }}
+                      className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md"
+                      style={{ backgroundColor: `${service.brandColor}24`, color: service.brandColor }}
                     >
                       {SERVICE_PLATFORM_LABELS[service.platformGroup]}
                     </span>
@@ -202,12 +215,12 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                       {formatPkr(sampleStrike)}
                     </span>
                   </div>
-                  <h3 className="text-sm font-extrabold text-white mt-1.5">{service.title}</h3>
+                  <h3 className="text-sm font-extrabold text-white mt-2 leading-snug">{service.title}</h3>
                   <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">{service.subtitle}</p>
                 </div>
 
-                <div className="pt-2 border-t border-[#334155]/60 flex items-center justify-between gap-1 text-xs">
-                  <span className="text-slate-400 font-semibold truncate">
+                <div className="pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-1 text-xs">
+                  <span className="text-slate-300 font-semibold truncate">
                     {service.serviceId === 'static-banner-ad-7d'
                       ? 'Banner Placement'
                       : `50% Share: Rs. ${Math.max(1, resolved.userSharePKR).toFixed(2).replace(/\.00$/, '')}`}
@@ -225,7 +238,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
       {/* Order Configurator + Live Dynamic Pricing Card */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left: Target URL & Quantity Controls */}
-        <section className="lg:col-span-7 rounded-2xl bg-[#0F172A] border border-[#334155] p-5 space-y-4">
+        <section className="lg:col-span-7 rounded-3xl bg-[#0B1221]/95 backdrop-blur-md border border-white/[0.08] p-5 space-y-4 shadow-xl">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-extrabold text-white">Configure Order: {selectedType.title}</h3>
             <span className="text-[11px] font-mono text-emerald-400 font-bold">
@@ -386,7 +399,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
         </section>
 
         {/* Right: Dynamic Pricing Card */}
-        <section className="lg:col-span-5 rounded-2xl bg-[#0F172A] border border-emerald-400/40 p-5 flex flex-col justify-between space-y-4">
+        <section className="lg:col-span-5 rounded-3xl bg-gradient-to-br from-[#064E3B]/35 via-[#0B1221] to-[#020617] backdrop-blur-md border border-emerald-400/35 p-5 flex flex-col justify-between space-y-4 shadow-xl">
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-extrabold uppercase text-emerald-400 flex items-center gap-1.5">
@@ -462,7 +475,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
       </div>
 
       {/* Client Campaigns List */}
-      <section className="rounded-2xl bg-[#0F172A] border border-[#334155] p-5 space-y-3">
+      <section className="rounded-3xl bg-[#0B1221]/95 backdrop-blur-md border border-white/[0.08] p-5 space-y-3 shadow-xl">
         <h3 className="text-sm font-extrabold text-white">
           Your Campaigns ({campaigns.length})
         </h3>

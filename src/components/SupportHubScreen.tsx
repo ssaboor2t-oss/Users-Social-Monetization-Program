@@ -63,7 +63,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   return (
     <div className="space-y-4 pb-8">
       {/* Live Support Hero */}
-      <section className="rounded-2xl bg-[#0F172A] border border-emerald-400/45 p-5 shadow-lg">
+      <section className="rounded-3xl bg-[#0B1221]/95 border border-emerald-400/35 p-5 shadow-xl">
         <div className="flex items-start gap-3">
           <div className="w-11 h-11 rounded-xl bg-emerald-400/15 border border-emerald-400/35 flex items-center justify-center shrink-0">
             <Headphones className="w-6 h-6 text-emerald-400" />
@@ -104,7 +104,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
       </section>
 
       {/* Account, KYC & Security Card */}
-      <section className="rounded-2xl bg-[#0F172A] border border-[#334155] p-5 space-y-4">
+      <section className="rounded-3xl bg-[#0B1221]/95 border border-white/[0.08] p-5 space-y-4 shadow-xl">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <UserCheck className="w-5 h-5 text-emerald-400" />
@@ -231,7 +231,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
       </section>
 
       {/* Official Locked Receiving Accounts */}
-      <section className="rounded-2xl bg-[#0F172A] border border-[#334155] p-5 space-y-3">
+      <section className="rounded-3xl bg-[#0B1221]/95 border border-white/[0.08] p-5 space-y-3 shadow-xl">
         <div className="flex items-center gap-2">
           <Landmark className="w-5 h-5 text-amber-400" />
           <h3 className="text-sm font-bold text-white">Official Locked Receiving Accounts</h3>
@@ -280,7 +280,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
       </section>
 
       {/* Master Plan V2 Policies */}
-      <section className="rounded-2xl bg-[#0F172A] border border-[#334155] p-5 space-y-3">
+      <section className="rounded-3xl bg-[#0B1221]/95 border border-white/[0.08] p-5 space-y-3 shadow-xl">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-5 h-5 text-emerald-400" />
           <h3 className="text-sm font-bold text-white">Master Plan V2 Policies</h3>
