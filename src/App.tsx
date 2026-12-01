@@ -449,22 +449,6 @@ export const App: React.FC = () => {
         onSwitchAccount={() => {
           void handleSignOut();
         }}
-        onDemoGuestLogin={(profile) => {
-          const demo: UserProfile = profile || {
-            userId: 'guest_preview_125',
-            name: 'Demo Earner',
-            identifier: 'guest@bosssocial.pk',
-            authType: AuthType.GUEST,
-            joinedTimestampMillis: Date.now(),
-            referralCode: 'BOSS-SABOOR10',
-            isPhoneVerified: false,
-            isGoogleVerified: false,
-          };
-          storage.saveUser(demo);
-          setGuestProfile(demo);
-          setIsSessionUnlocked(true);
-          showToast('Demo Preview active with Rs. 125 starting wallet!');
-        }}
       />
     );
   }

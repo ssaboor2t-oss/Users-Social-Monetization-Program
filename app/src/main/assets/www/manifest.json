@@ -1,0 +1,16 @@
+{
+  "name": "Boss Social",
+  "short_name": "BossSocial",
+  "description": "Social Media Earning & Monetization Platform with verified PKR payouts",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0F172A",
+  "icons": [
+    {
+      "src": "/boss_social_logo.png",
+      "sizes": "192x192 512x512",
+      "type": "image/png"
+    }
+  ]
+}
