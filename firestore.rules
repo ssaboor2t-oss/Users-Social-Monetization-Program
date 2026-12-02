@@ -270,6 +270,14 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /platformConfig/{configId} {
+      // Platform release links (.apk, .exe) and Admin forceOtaRefreshAt timestamp
+      allow get: if isValidId(configId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(configId);
+      allow delete: if false;
+    }
+
     match /pricingCatalog/{serviceId} {
       // PII-free public service catalog for live pricing & daily limits even when Admin tab is closed
       allow get: if isValidId(serviceId);

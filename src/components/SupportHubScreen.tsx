@@ -17,9 +17,11 @@ import {
 import {
   KycProfile,
   LOCKED_OFFICIAL_GATEWAYS,
+  ReleaseLinksConfig,
   SupportInfo,
 } from '../types/models';
 import * as storage from '../utils/storage';
+import { NativeAppDownloads } from './NativeAppDownloads';
 
 interface SupportHubScreenProps {
   supportInfo: SupportInfo;
@@ -29,6 +31,9 @@ interface SupportHubScreenProps {
   kycProfile: KycProfile | null;
   isGoogleCloudVerified: boolean;
   hasQuickLockConfigured: boolean;
+  releaseLinks?: ReleaseLinksConfig;
+  onCheckUpdates?: () => void;
+  isCheckingUpdates?: boolean;
   onOpenSecurityLock: () => void;
   onLockSession?: () => void;
   onLinkGoogle?: () => void;
@@ -44,6 +49,9 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   kycProfile,
   isGoogleCloudVerified,
   hasQuickLockConfigured,
+  releaseLinks,
+  onCheckUpdates,
+  isCheckingUpdates,
   onOpenSecurityLock,
   onLockSession,
   onLinkGoogle,
@@ -102,6 +110,15 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
           </a>
         </div>
       </section>
+
+      {/* Official Native Wrapper & OTA Updates */}
+      <NativeAppDownloads
+        releaseLinks={releaseLinks}
+        variant="support"
+        onCheckUpdates={onCheckUpdates}
+        isCheckingUpdates={isCheckingUpdates}
+        onNotify={onNotify}
+      />
 
       {/* Account, KYC & Security Card */}
       <section className="rounded-3xl bg-[#0B1221]/95 border border-white/[0.08] p-5 space-y-4 shadow-xl">

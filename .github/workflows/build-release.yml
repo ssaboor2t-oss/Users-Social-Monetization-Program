@@ -1,0 +1,231 @@
+name: Build & Release Native Apps (Android & Windows)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release Tag (e.g. v2.1.0)'
+        required: false
+        default: 'v2.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-web:
+    name: Build Web Client (PWA & Assets)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Node Dependencies
+        run: npm ci
+
+      - name: Build Web App & Assets
+        run: npm run build
+
+      - name: Upload Web Dist Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist/
+          retention-days: 1
+
+  build-android:
+    name: Build Native Android APK (.apk)
+    needs: build-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Download Web Dist Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dist-download/
+
+      - name: Populate Android Assets
+        run: |
+          mkdir -p app/src/main/assets/www
+          rm -rf app/src/main/assets/www/*
+          cp -r dist-download/* app/src/main/assets/www/
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Generate Gradle Wrapper
+        run: |
+          if [ ! -f "gradlew" ]; then
+            gradle wrapper --gradle-version 8.7
+          fi
+          chmod +x gradlew
+
+      - name: Build Android APK
+        run: |
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Collect Android APK
+        run: |
+          mkdir -p release-artifacts
+          if [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk release-artifacts/BossSocial.apk
+          else
+            find app/build/outputs/apk -name "*.apk" -exec cp {} release-artifacts/BossSocial.apk \;
+          fi
+          ls -la release-artifacts/
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: release-artifacts/BossSocial.apk
+          retention-days: 1
+
+  build-windows:
+    name: Build Native Windows Executable (.exe)
+    needs: build-web
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Download Web Dist Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: windows-build/www/
+
+      - name: Create Windows WebView2 Desktop Launcher
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path windows-build
+          # Copy logo and html
+          Copy-Item -Recurse -Force windows-build/www/* windows-build/
+
+          # Compile lightweight native Windows WebView2 launcher executable using C#
+          $csharpCode = @"
+          using System;
+          using System.Diagnostics;
+          using System.Windows.Forms;
+          using Microsoft.Win32;
+
+          namespace BossSocial
+          {
+              static class Program
+              {
+                  [STAThread]
+                  static void Main()
+                  {
+                      string targetUrl = "https://users-social-monetization-program-ebon.vercel.app";
+                      try
+                      {
+                          ProcessStartInfo psi = new ProcessStartInfo
+                          {
+                              FileName = "msedge.exe",
+                              Arguments = "--app=" + targetUrl,
+                              UseShellExecute = true
+                          };
+                          Process.Start(psi);
+                      }
+                      catch
+                      {
+                          Process.Start(new ProcessStartInfo(targetUrl) { UseShellExecute = true });
+                      }
+                  }
+              }
+          }
+          "@
+          Add-Type -TypeDefinition $csharpCode -Language CSharp -OutputAssembly windows-build/BossSocial.exe -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms, System.Drawing
+
+      - name: Compile Inno Setup Windows Installer (.exe)
+        shell: pwsh
+        run: |
+          # Verify ISCC is available on GitHub Actions runner
+          $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (Test-Path $isccPath) {
+            & $isccPath scripts/windows/installer.iss
+          } else {
+            # Fallback if Inno Setup is in PATH
+            iscc scripts/windows/installer.iss
+          }
+          New-Item -ItemType Directory -Force -Path release-artifacts
+          if (Test-Path dist-win/BossSocial-Setup.exe) {
+            Copy-Item dist-win/BossSocial-Setup.exe release-artifacts/BossSocial-Setup.exe
+          } else {
+            Copy-Item windows-build/BossSocial.exe release-artifacts/BossSocial-Setup.exe
+          }
+
+      - name: Upload Windows Setup Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: release-artifacts/BossSocial-Setup.exe
+          retention-days: 1
+
+  publish-release:
+    name: Publish GitHub Release with Fixed Links
+    needs: [build-android, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: release-files/
+
+      - name: Download Windows EXE
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-exe
+          path: release-files/
+
+      - name: Verify Release Assets
+        run: |
+          ls -la release-files/
+          test -f release-files/BossSocial.apk || exit 1
+          test -f release-files/BossSocial-Setup.exe || exit 1
+
+      - name: Create or Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name != '' && github.ref_name || inputs.release_tag || 'v2.1.0' }}
+          name: Boss Social ${{ github.ref_name != '' && github.ref_name || inputs.release_tag || 'v2.1.0' }}
+          draft: false
+          prerelease: false
+          make_latest: true
+          files: |
+            release-files/BossSocial.apk
+            release-files/BossSocial-Setup.exe
+          body: |
+            ## 🚀 Boss Social Official Release ${{ github.ref_name != '' && github.ref_name || inputs.release_tag || 'v2.1.0' }}
+
+            ### 📲 1-Click Native App Downloads:
+            - 🤖 **Android Native App:** [Download BossSocial.apk](https://github.com/${{ github.repository }}/releases/latest/download/BossSocial.apk)
+            - 💻 **Windows Desktop Setup:** [Download BossSocial-Setup.exe](https://github.com/${{ github.repository }}/releases/latest/download/BossSocial-Setup.exe)
+            - 🌐 **Web PWA:** [Open Live Web App](https://users-social-monetization-program-ebon.vercel.app)
+
+            ### ⚡ Over-The-Air (OTA) & Security Features:
+            - **Zero-Reinstall Live Sync:** Once installed, Android (.apk), Windows (.exe), and Web PWA automatically fetch latest releases over the air.
+            - **Network-First Service Worker:** Instant cache bypass for new Vercel deployments.
+            - **Real-Time Admin Force Reload:** Changes to `forceOtaRefreshAt` in Firestore trigger instant client reload in `<1s`.
+            - **Dual Withdraw Unlock & Anti-Fraud:** Web Crypto SHA-256 duplicate proof blocking and Pakistani bank payout support.

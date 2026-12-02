@@ -224,6 +224,83 @@ test('Complete removal of all test/cheat/demo buttons across client codebase', (
   }
 });
 
+// 11. Over-The-Air (OTA) Version Generation & Auto-Update Service
+test('OTA Version Generation & Auto-Update Service is properly configured', () => {
+  const versionJsonPath = path.join(ROOT, 'public/version.json');
+  if (!fs.existsSync(versionJsonPath)) {
+    throw new Error('public/version.json missing');
+  }
+  const vJson = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+  if (!vJson.version || !vJson.timestamp || !vJson.buildTime) {
+    throw new Error('public/version.json is missing required fields (version, timestamp, buildTime)');
+  }
+
+  const otaServiceTs = fs.readFileSync(path.join(ROOT, 'src/services/otaService.ts'), 'utf8');
+  if (!otaServiceTs.includes('checkForOtaUpdate') || !otaServiceTs.includes('clearCachesAndReload')) {
+    throw new Error('src/services/otaService.ts is missing core OTA update methods');
+  }
+  if (!otaServiceTs.includes('forceOtaRefreshAt') || !otaServiceTs.includes('visibilitychange')) {
+    throw new Error('src/services/otaService.ts is missing forceOtaRefreshAt or visibilitychange listener');
+  }
+});
+
+// 12. Network-First PWA Service Worker
+test('Service worker sw.js implements Network-First strategy and version.json bypass', () => {
+  const swJs = fs.readFileSync(path.join(ROOT, 'public/sw.js'), 'utf8');
+  if (!swJs.includes('version.json') || !swJs.includes("cache: 'no-store'")) {
+    throw new Error('public/sw.js must bypass version.json caching with cache: no-store');
+  }
+  if (!swJs.includes('CLEAR_CACHE') || !swJs.includes('SKIP_WAITING')) {
+    throw new Error('public/sw.js must handle CLEAR_CACHE and SKIP_WAITING messages');
+  }
+  if (!swJs.includes('clients.claim()')) {
+    throw new Error('public/sw.js must claim clients on activation');
+  }
+});
+
+// 13. Native Android (.apk) & Windows (.exe) Download Buttons & Firestore Rules
+test('Native App Download buttons and platformConfig Firestore rules are configured', () => {
+  const nativeTsx = fs.readFileSync(path.join(ROOT, 'src/components/NativeAppDownloads.tsx'), 'utf8');
+  if (!nativeTsx.includes('Android (.apk)') || !nativeTsx.includes('Windows (.exe)')) {
+    throw new Error('NativeAppDownloads component missing Android (.apk) or Windows (.exe) download options');
+  }
+
+  const authTsx = fs.readFileSync(path.join(ROOT, 'src/components/AuthScreen.tsx'), 'utf8');
+  if (!authTsx.includes('NativeAppDownloads')) {
+    throw new Error('AuthScreen.tsx does not integrate NativeAppDownloads');
+  }
+
+  const supportTsx = fs.readFileSync(path.join(ROOT, 'src/components/SupportHubScreen.tsx'), 'utf8');
+  if (!supportTsx.includes('NativeAppDownloads')) {
+    throw new Error('SupportHubScreen.tsx does not integrate NativeAppDownloads');
+  }
+
+  const appTsx = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8');
+  if (!appTsx.includes('handleCheckUpdatesManual') || !appTsx.includes('initOtaAutoUpdater')) {
+    throw new Error('App.tsx does not initialize OTA auto-updater or manual check handler');
+  }
+
+  const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
+  if (!rules.includes('match /platformConfig/{configId}')) {
+    throw new Error('firestore.rules must permit reading platformConfig/{configId}');
+  }
+});
+
+// 14. GitHub Actions Release Workflow (.github/workflows/build-release.yml)
+test('GitHub Actions release workflow builds Android APK & Windows EXE for releases', () => {
+  const workflowPath = path.join(ROOT, '.github/workflows/build-release.yml');
+  if (!fs.existsSync(workflowPath)) {
+    throw new Error('.github/workflows/build-release.yml missing');
+  }
+  const yml = fs.readFileSync(workflowPath, 'utf8');
+  if (!yml.includes('BossSocial.apk') || !yml.includes('BossSocial-Setup.exe')) {
+    throw new Error('.github/workflows/build-release.yml must produce BossSocial.apk and BossSocial-Setup.exe');
+  }
+  if (!yml.includes('softprops/action-gh-release@v2')) {
+    throw new Error('.github/workflows/build-release.yml must publish to GitHub releases');
+  }
+});
+
 console.log('--- ALL AUTOMATED AUDIT TESTS FINISHED ---');
 const passedCount = results.filter((r) => r.passed).length;
 const failedCount = results.filter((r) => !r.passed).length;

@@ -17,6 +17,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { currentPktDateString, safeNum, safeStr } from '../utils/crypto';
 import * as storage from '../utils/storage';
+import { DEFAULT_RELEASE_LINKS, ReleaseLinksConfig } from '../types/models';
 
 export interface FsPricingPlan {
   id: string;
@@ -1081,3 +1082,43 @@ export async function createPayoutRequestInFirestore(params: {
     throw error;
   }
 }
+
+export function observePlatformReleaseLinks(
+  onData: (links: ReleaseLinksConfig) => void
+): Unsubscribe {
+  return createVisibilityAwareObserver(() => {
+    const docRef = doc(db, 'platformConfig', 'release_links');
+    return onSnapshot(
+      docRef,
+      (snap) => {
+        if (!snap.exists()) {
+          onData(DEFAULT_RELEASE_LINKS);
+          return;
+        }
+        const raw = snap.data();
+        const forceAt =
+          raw.forceOtaRefreshAt instanceof Timestamp
+            ? raw.forceOtaRefreshAt.toMillis()
+            : typeof raw.forceOtaRefreshAt === 'number'
+              ? raw.forceOtaRefreshAt
+              : null;
+
+        onData({
+          androidApkUrl: safeStr(raw.androidApkUrl) || DEFAULT_RELEASE_LINKS.androidApkUrl,
+          windowsExeUrl: safeStr(raw.windowsExeUrl) || DEFAULT_RELEASE_LINKS.windowsExeUrl,
+          webAppUrl: safeStr(raw.webAppUrl) || DEFAULT_RELEASE_LINKS.webAppUrl,
+          version: safeStr(raw.version) || DEFAULT_RELEASE_LINKS.version,
+          buildTime: safeStr(raw.buildTime),
+          forceOtaRefreshAt: forceAt,
+          releaseNotes: safeStr(raw.releaseNotes) || DEFAULT_RELEASE_LINKS.releaseNotes,
+          updatedAtMillis: raw.updatedAt instanceof Timestamp ? raw.updatedAt.toMillis() : Date.now(),
+        });
+      },
+      (err) => {
+        console.warn('observePlatformReleaseLinks notice (using defaults):', err.message);
+        onData(DEFAULT_RELEASE_LINKS);
+      }
+    );
+  });
+}
+

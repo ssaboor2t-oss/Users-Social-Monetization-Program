@@ -953,3 +953,23 @@ export function isWalletWithdrawUnlocked(
   return totalRefs >= 20 && qualifiedBuyers >= 3;
 }
 
+export interface ReleaseLinksConfig {
+  androidApkUrl: string;
+  windowsExeUrl: string;
+  webAppUrl: string;
+  version: string;
+  buildTime?: string;
+  forceOtaRefreshAt?: number | null;
+  releaseNotes?: string;
+  updatedAtMillis?: number;
+}
+
+export const DEFAULT_RELEASE_LINKS: ReleaseLinksConfig = {
+  androidApkUrl: 'https://github.com/ssaboor2t/boss-social/releases/latest/download/BossSocial.apk',
+  windowsExeUrl: 'https://github.com/ssaboor2t/boss-social/releases/latest/download/BossSocial-Setup.exe',
+  webAppUrl: 'https://users-social-monetization-program-ebon.vercel.app',
+  version: '2.1.0',
+  forceOtaRefreshAt: null,
+  releaseNotes: 'Over-The-Air Zero-Reinstall updates enabled for Web, Android & Windows.',
+};
+

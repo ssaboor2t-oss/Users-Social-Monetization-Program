@@ -1,11 +1,11 @@
 {
   "name": "boss-social",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
-    "build": "vite build && mkdir -p app/src/main/assets/www && rm -rf app/src/main/assets/www/* && cp -r dist/* app/src/main/assets/www/",
+    "build": "node scripts/generate_version.mjs && vite build && mkdir -p app/src/main/assets/www && rm -rf app/src/main/assets/www/* && cp -r dist/* app/src/main/assets/www/",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "lint": "tsc --noEmit && eslint .",
     "lint:rules": "eslint firestore.rules"

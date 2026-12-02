@@ -1,0 +1,241 @@
+import React, { useEffect, useState } from 'react';
+import { Download, Monitor, RefreshCw, Smartphone, Sparkles } from 'lucide-react';
+import { DEFAULT_RELEASE_LINKS, ReleaseLinksConfig } from '../types/models';
+import { APP_VERSION } from '../version';
+
+interface NativeAppDownloadsProps {
+  releaseLinks?: ReleaseLinksConfig;
+  variant?: 'auth' | 'support' | 'compact';
+  onCheckUpdates?: () => void;
+  isCheckingUpdates?: boolean;
+  onNotify?: (msg: string) => void;
+}
+
+export const NativeAppDownloads: React.FC<NativeAppDownloadsProps> = ({
+  releaseLinks = DEFAULT_RELEASE_LINKS,
+  variant = 'auth',
+  onCheckUpdates,
+  isCheckingUpdates = false,
+  onNotify,
+}) => {
+  const [deferredPrompt, setDeferredPrompt] = useState<{
+    prompt: () => void;
+    userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+  } | null>(null);
+  const [isStandalone, setIsStandalone] = useState(false);
+  const [isIOS, setIsIOS] = useState(false);
+  const [showIOSModal, setShowIOSModal] = useState(false);
+
+  useEffect(() => {
+    const isStandaloneMode =
+      (typeof window !== 'undefined' &&
+        window.matchMedia?.('(display-mode: standalone)')?.matches) ||
+      Boolean((navigator as { standalone?: boolean }).standalone);
+    if (isStandaloneMode) {
+      setIsStandalone(true);
+      return;
+    }
+
+    const ua = navigator.userAgent;
+    setIsIOS(/iphone|ipad|ipod/i.test(ua));
+
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as unknown as {
+        prompt: () => void;
+        userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+      });
+    };
+
+    const handleInstalled = () => {
+      setIsStandalone(true);
+      setDeferredPrompt(null);
+    };
+
+    window.addEventListener('beforeinstallprompt', handler);
+    window.addEventListener('appinstalled', handleInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handler);
+      window.removeEventListener('appinstalled', handleInstalled);
+    };
+  }, []);
+
+  const handlePwaInstall = async () => {
+    if (isIOS) {
+      setShowIOSModal(true);
+      return;
+    }
+    if (!deferredPrompt) {
+      setShowIOSModal(true);
+      return;
+    }
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    if (outcome === 'accepted') {
+      setIsStandalone(true);
+      if (onNotify) onNotify('Boss Social PWA App successfully installed!');
+    }
+    setDeferredPrompt(null);
+  };
+
+  const handleDownload = (type: 'android' | 'windows') => {
+    const url = type === 'android' ? releaseLinks.androidApkUrl : releaseLinks.windowsExeUrl;
+    if (onNotify) {
+      onNotify(
+        type === 'android'
+          ? `Android APK (v${releaseLinks.version || APP_VERSION}) download ho rahi hai...`
+          : `Windows Setup (.exe) download ho rahi hai...`
+      );
+    }
+    // Direct download trigger
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', type === 'android' ? 'BossSocial.apk' : 'BossSocial-Setup.exe');
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  if (variant === 'compact') {
+    return (
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => handleDownload('android')}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-300 text-xs font-bold transition cursor-pointer"
+          title="Download Android APK"
+        >
+          <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
+          <span>Android .APK</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleDownload('windows')}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 text-xs font-bold transition cursor-pointer"
+          title="Download Windows .EXE"
+        >
+          <Monitor className="w-3.5 h-3.5 text-cyan-400" />
+          <span>Windows .EXE</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-2xl bg-gradient-to-br from-[#0B1221] to-[#0F172A] border border-emerald-500/30 p-3.5 sm:p-4 shadow-xl space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <div className="w-7 h-7 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
+            <Download className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="text-xs sm:text-sm font-extrabold text-white">
+              Official Native Apps &amp; OTA Updates
+            </h3>
+            <p className="text-[10px] text-emerald-300">
+              1-Time Install • Automatic Over-The-Air Updates
+            </p>
+          </div>
+        </div>
+
+        {onCheckUpdates && (
+          <button
+            type="button"
+            disabled={isCheckingUpdates}
+            onClick={onCheckUpdates}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1E293B] hover:bg-[#273549] border border-white/10 text-[11px] font-bold text-slate-200 transition cursor-pointer disabled:opacity-60"
+            title="Check for Over-The-Air live updates"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 text-emerald-400 ${isCheckingUpdates ? 'animate-spin' : ''}`}
+            />
+            <span className="hidden sm:inline">Check Updates</span>
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        {/* Android .APK Button */}
+        <button
+          type="button"
+          onClick={() => handleDownload('android')}
+          className="group relative flex flex-col items-center justify-center p-3 rounded-xl bg-[#020617] hover:bg-emerald-950/30 border border-emerald-500/40 hover:border-emerald-400 transition cursor-pointer shadow-sm text-center"
+        >
+          <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400 group-hover:scale-105 transition-transform mb-1.5">
+            <Smartphone className="w-5 h-5" />
+          </div>
+          <span className="text-xs font-extrabold text-white">Android (.apk)</span>
+          <span className="text-[10px] text-emerald-300 mt-0.5">Direct 1-Click Install</span>
+          <span className="mt-1 text-[9px] font-mono text-slate-400 bg-[#1E293B] px-2 py-0.5 rounded-full">
+            v{releaseLinks.version || APP_VERSION} • OTA Ready
+          </span>
+        </button>
+
+        {/* Windows .EXE Button */}
+        <button
+          type="button"
+          onClick={() => handleDownload('windows')}
+          className="group relative flex flex-col items-center justify-center p-3 rounded-xl bg-[#020617] hover:bg-cyan-950/30 border border-cyan-500/40 hover:border-cyan-400 transition cursor-pointer shadow-sm text-center"
+        >
+          <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center text-cyan-400 group-hover:scale-105 transition-transform mb-1.5">
+            <Monitor className="w-5 h-5" />
+          </div>
+          <span className="text-xs font-extrabold text-white">Windows (.exe)</span>
+          <span className="text-[10px] text-cyan-300 mt-0.5">Desktop Setup</span>
+          <span className="mt-1 text-[9px] font-mono text-slate-400 bg-[#1E293B] px-2 py-0.5 rounded-full">
+            v{releaseLinks.version || APP_VERSION} • 64-Bit
+          </span>
+        </button>
+      </div>
+
+      {/* Optional PWA 1-Tap Install Option */}
+      {!isStandalone && (
+        <div className="pt-1 flex items-center justify-between rounded-xl bg-[#1E293B]/70 border border-white/[0.08] px-3 py-2 text-xs">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="text-slate-300 text-[11px]">
+              {isIOS ? 'iPhone / iPad Safari:' : 'Browser Instant PWA:'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handlePwaInstall()}
+            className="text-[11px] font-extrabold text-amber-300 hover:text-amber-200 underline cursor-pointer"
+          >
+            {isIOS ? 'Share → Add to Home' : 'Install PWA 1-Tap'}
+          </button>
+        </div>
+      )}
+
+      {/* iOS Help Modal */}
+      {showIOSModal && (
+        <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
+          <div className="bg-[#0f172a] border border-emerald-500/50 rounded-2xl p-5 max-w-sm w-full space-y-3">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Smartphone className="w-4 h-4 text-emerald-400" />
+              iPhone / iPad Install Guide
+            </h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              1. Safari browser ke bottom mein <strong className="text-emerald-400">Share</strong>{' '}
+              icon dabayein.<br />
+              2. Neeche scroll kar ke{' '}
+              <strong className="text-emerald-400">Add to Home Screen</strong> select karein.<br />
+              3. Top right par <strong className="text-emerald-400">Add</strong> tap karein!
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowIOSModal(false)}
+              className="w-full py-2 bg-emerald-500 hover:bg-emerald-400 text-[#020617] font-extrabold text-xs rounded-xl cursor-pointer"
+            >
+              Samajh Gaya (Done)
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default NativeAppDownloads;

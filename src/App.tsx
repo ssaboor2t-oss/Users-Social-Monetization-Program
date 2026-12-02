@@ -7,6 +7,7 @@ import {
   Headphones,
   Info,
   Megaphone,
+  RefreshCw,
   Users,
   Wallet,
   X,
@@ -15,10 +16,14 @@ import { useAuth } from './context/AuthContext';
 import {
   AuthType,
   BackendAuthSession,
+  DEFAULT_RELEASE_LINKS,
   KycRegistrationData,
+  ReleaseLinksConfig,
   UserProfile,
   isWalletWithdrawUnlocked,
 } from './types/models';
+import { APP_VERSION } from './version';
+import { checkForOtaUpdate, initOtaAutoUpdater } from './services/otaService';
 import { formatPkr } from './utils/crypto';
 import * as storage from './utils/storage';
 import * as adminApi from './services/adminApi';
@@ -110,6 +115,30 @@ export const App: React.FC = () => {
   const [showInfoModal, setShowInfoModal] = useState(false);
   const [uiToast, setUiToast] = useState<string | null>(null);
   const [adminBlockedNotice, setAdminBlockedNotice] = useState<string | null>(null);
+  const [releaseLinks, setReleaseLinks] = useState<ReleaseLinksConfig>(DEFAULT_RELEASE_LINKS);
+  const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
+
+  // Initialize Over-The-Air (OTA) Live Update & Admin Force-Reload Listeners
+  useEffect(() => {
+    const unbind = initOtaAutoUpdater(
+      (links) => setReleaseLinks(links),
+      (msg) => setUiToast(msg)
+    );
+    return () => unbind();
+  }, []);
+
+  const handleCheckUpdatesManual = useCallback(async () => {
+    setIsCheckingUpdates(true);
+    setUiToast('Checking for latest Over-The-Air updates...');
+    try {
+      const res = await checkForOtaUpdate(true);
+      if (res.message) {
+        setUiToast(res.message);
+      }
+    } finally {
+      setIsCheckingUpdates(false);
+    }
+  }, []);
 
   // Unlock app cleanly once persisted Firebase Auth session restores
   useEffect(() => {
@@ -422,6 +451,7 @@ export const App: React.FC = () => {
           lockedName={activeSession?.displayName ?? null}
           lockedEmail={activeSession?.email ?? null}
           blockedNotice={adminBlockedNotice}
+          releaseLinks={releaseLinks}
           onGoogleFirebaseSuccess={({ uid, name, email, kycData }) => {
             setAdminBlockedNotice(null);
             if (email) storage.mapEmailToUid(email, uid);
@@ -569,8 +599,23 @@ export const App: React.FC = () => {
             })}
           </nav>
 
-          {/* Right: Live PKR Balance Badge + User Profile Avatar */}
+          {/* Right: Sync Updates + Live PKR Balance + User Avatar */}
           <div className="flex items-center gap-2 shrink-0">
+            {/* 1-Click OTA Sync / Check Updates Button */}
+            <button
+              type="button"
+              disabled={isCheckingUpdates}
+              onClick={() => void handleCheckUpdatesManual()}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#1E293B] hover:bg-[#273549] border border-emerald-400/35 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-slate-200 transition cursor-pointer disabled:opacity-60 shrink-0"
+              title={`OTA Live Sync • Version ${releaseLinks.version || APP_VERSION}`}
+              aria-label="Check for live updates"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-emerald-400 ${isCheckingUpdates ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden sm:inline text-[11px] font-mono">Sync</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -742,6 +787,9 @@ export const App: React.FC = () => {
                 kycProfile={savedKyc}
                 isGoogleCloudVerified={activeSession.isFirebaseUser}
                 hasQuickLockConfigured={hasQuickLock}
+                releaseLinks={releaseLinks}
+                onCheckUpdates={handleCheckUpdatesManual}
+                isCheckingUpdates={isCheckingUpdates}
                 onOpenSecurityLock={() => setShowSecurityModal(true)}
                 onLockSession={hasQuickLock ? () => setIsSessionUnlocked(false) : undefined}
                 onLinkGoogle={!activeSession.isFirebaseUser ? () => void handleLinkGoogle() : undefined}

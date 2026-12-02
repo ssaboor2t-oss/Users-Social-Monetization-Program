@@ -18,10 +18,11 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { BackendAuthSession, KycRegistrationData } from '../types/models';
+import { BackendAuthSession, KycRegistrationData, ReleaseLinksConfig } from '../types/models';
 import { formatCnicIfPossible, formatSecondsMmSs } from '../utils/crypto';
 import * as storage from '../utils/storage';
 import * as adminApi from '../services/adminApi';
+import { NativeAppDownloads } from './NativeAppDownloads';
 
 interface AuthScreenProps {
   lockedUid?: string | null;
@@ -43,6 +44,7 @@ interface AuthScreenProps {
   onQuickUnlock: () => void;
   onSwitchAccount: () => void;
   blockedNotice?: string | null;
+  releaseLinks?: ReleaseLinksConfig;
 }
 
 type AuthTab = 'LOGIN' | 'CREATE_ID';
@@ -57,6 +59,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onQuickUnlock,
   onSwitchAccount,
   blockedNotice,
+  releaseLinks,
 }) => {
   const { signInWithGooglePopup } = useAuth();
   const [selectedTab, setSelectedTab] = useState<AuthTab>('LOGIN');
@@ -755,8 +758,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   Sign in with Google (Instant Sync &amp; Backup)
                 </button>
 
-                {/* 1-Tap PWA Install App Prompt */}
-                <InstallAppBanner />
+                {/* Native Android .APK & Windows .EXE Download + 1-Tap PWA */}
+                <NativeAppDownloads
+                  releaseLinks={releaseLinks}
+                  variant="auth"
+                  onNotify={(msg) => setInfoMessage(msg)}
+                />
 
                 {lockedUid && (
                   <button
@@ -1053,117 +1060,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     </div>
   );
 };
-
-function InstallAppBanner() {
-  const [deferredPrompt, setDeferredPrompt] = useState<{
-    prompt: () => void;
-    userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-  } | null>(null);
-  const [isInstallable, setIsInstallable] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
-
-  const [isStandalone, setIsStandalone] = useState(false);
-
-  useEffect(() => {
-    const standaloneMatch =
-      (typeof window !== 'undefined' &&
-        window.matchMedia?.('(display-mode: standalone)')?.matches) ||
-      Boolean((navigator as { standalone?: boolean }).standalone);
-    if (standaloneMatch) {
-      setIsStandalone(true);
-      return;
-    }
-
-    const ua = navigator.userAgent;
-    const ios = /iphone|ipad|ipod/i.test(ua);
-    setIsIOS(ios);
-
-    const handler = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as unknown as {
-        prompt: () => void;
-        userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-      });
-      setIsInstallable(true);
-    };
-
-    const handleInstalled = () => {
-      setIsInstallable(false);
-      setIsStandalone(true);
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handler);
-    window.addEventListener('appinstalled', handleInstalled);
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handler);
-      window.removeEventListener('appinstalled', handleInstalled);
-    };
-  }, []);
-
-  const handleInstallClick = async () => {
-    if (isIOS) {
-      setShowIOSGuide(true);
-      return;
-    }
-    if (!deferredPrompt) {
-      setShowIOSGuide(true);
-      return;
-    }
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstallable(false);
-      setIsStandalone(true);
-    }
-    setDeferredPrompt(null);
-  };
-
-  if (isStandalone || (!isInstallable && !isIOS)) return null;
-
-  return (
-    <div className="bg-gradient-to-r from-emerald-900/50 to-teal-900/50 border border-emerald-500/40 rounded-2xl p-3 flex items-center justify-between gap-3 shadow-lg my-3">
-      <div className="flex items-center gap-2.5">
-        <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 font-bold text-lg">
-          📱
-        </div>
-        <div>
-          <h4 className="text-xs font-bold text-white">Install Boss Social App</h4>
-          <p className="text-[10px] text-emerald-300">
-            {isIOS ? 'Tap Share -> Add to Home Screen' : 'Add to home screen for 1-tap fast access'}
-          </p>
-        </div>
-      </div>
-      <button
-        type="button"
-        onClick={() => void handleInstallClick()}
-        className="px-3 py-2 bg-emerald-500 hover:bg-emerald-400 text-[#020617] font-extrabold text-xs rounded-xl shadow transition cursor-pointer shrink-0"
-      >
-        Install App
-      </button>
-      {showIOSGuide && isIOS && (
-        <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
-          <div className="bg-[#0f172a] border border-emerald-500/50 rounded-2xl p-5 max-w-sm w-full space-y-3">
-            <h3 className="text-sm font-bold text-white">Install on iPhone / iPad</h3>
-            <p className="text-xs text-slate-300">
-              1. Tap the <span className="text-emerald-400 font-bold">Share</span> button in Safari browser.<br />
-              2. Scroll down and tap <span className="text-emerald-400 font-bold">Add to Home Screen</span>.<br />
-              3. Tap Add to enjoy full app experience!
-            </p>
-            <button
-              type="button"
-              onClick={() => setShowIOSGuide(false)}
-              className="w-full py-2 bg-emerald-500 hover:bg-emerald-400 text-[#020617] font-bold text-xs rounded-xl cursor-pointer"
-            >
-              Got It
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
 
 export default AuthScreen;
 

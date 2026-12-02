@@ -1,4 +1,5 @@
-const CACHE_VERSION = 'v3-20261201';
+// Boss Social Network-First PWA Service Worker with Zero-Reinstall OTA Auto-Update
+const CACHE_VERSION = 'v4-20261202-ota';
 const CACHE_NAME = `boss-social-${CACHE_VERSION}`;
 const ASSETS_TO_CACHE = [
   '/',
@@ -45,13 +46,32 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data && (event.data.type === 'SKIP_WAITING' || event.data.type === 'CLEAR_CACHE')) {
+    self.skipWaiting();
+    if (event.data.type === 'CLEAR_CACHE') {
+      caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))));
+    }
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for navigation / HTML to always fetch latest deployment
+  // Never cache version.json to ensure instant OTA detection
+  if (url.pathname.endsWith('/version.json')) {
+    event.respondWith(
+      fetch(new Request(event.request.url, { cache: 'no-store' })).catch(() =>
+        caches.match(event.request)
+      )
+    );
+    return;
+  }
+
+  // Network-First for navigation / HTML documents (always fetch latest deployment from Vercel)
   if (event.request.mode === 'navigate' || event.request.destination === 'document') {
     event.respondWith(
       fetch(new Request(event.request.url, { cache: 'no-store' }))
@@ -69,7 +89,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for static assets with cache fallback
+  // Network-First for static assets with cache fallback
   event.respondWith(
     fetch(event.request)
       .then((response) => {
