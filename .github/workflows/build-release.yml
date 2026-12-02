@@ -2,6 +2,8 @@ name: Build & Release Native Apps (Android & Windows)
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -205,17 +207,18 @@ jobs:
           test -f release-files/BossSocial.apk || exit 1
           test -f release-files/BossSocial-Setup.exe || exit 1
 
-      - name: Create or Update GitHub Release
+           - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name != '' && github.ref_name || inputs.release_tag || 'v2.1.0' }}
-          name: Boss Social ${{ github.ref_name != '' && github.ref_name || inputs.release_tag || 'v2.1.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag || 'v2.1.0' }}
+          name: Boss Social ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag || 'v2.1.0' }}
           draft: false
           prerelease: false
           make_latest: true
           files: |
             release-files/BossSocial.apk
             release-files/BossSocial-Setup.exe
+
           body: |
             ## 🚀 Boss Social Official Release ${{ github.ref_name != '' && github.ref_name || inputs.release_tag || 'v2.1.0' }}
 
