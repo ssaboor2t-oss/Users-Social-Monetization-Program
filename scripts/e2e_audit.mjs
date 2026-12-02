@@ -264,6 +264,23 @@ test('Native App Download buttons and platformConfig Firestore rules are configu
   if (!nativeTsx.includes('Android (.apk)') || !nativeTsx.includes('Windows (.exe)')) {
     throw new Error('NativeAppDownloads component missing Android (.apk) or Windows (.exe) download options');
   }
+  const expectedApk =
+    'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/latest/download/BossSocial.apk';
+  const expectedExe =
+    'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/latest/download/BossSocial-Setup.exe';
+  if (!nativeTsx.includes(expectedApk) || !nativeTsx.includes(expectedExe)) {
+    throw new Error('NativeAppDownloads.tsx missing exact ssaboor2t-oss fallback release URLs');
+  }
+
+  const modelsTs = fs.readFileSync(path.join(ROOT, 'src/types/models.ts'), 'utf8');
+  if (!modelsTs.includes(expectedApk) || !modelsTs.includes(expectedExe)) {
+    throw new Error('models.ts DEFAULT_RELEASE_LINKS missing exact ssaboor2t-oss release URLs');
+  }
+
+  const fsServiceTs = fs.readFileSync(path.join(ROOT, 'src/services/firestoreService.ts'), 'utf8');
+  if (!fsServiceTs.includes('boss_social_release_links_cache_v2')) {
+    throw new Error('firestoreService.ts must use bumped release_links cache version v2');
+  }
 
   const authTsx = fs.readFileSync(path.join(ROOT, 'src/components/AuthScreen.tsx'), 'utf8');
   if (!authTsx.includes('NativeAppDownloads')) {

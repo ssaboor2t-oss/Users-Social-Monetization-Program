@@ -3,6 +3,23 @@ import { Download, Monitor, RefreshCw, Smartphone, Sparkles } from 'lucide-react
 import { DEFAULT_RELEASE_LINKS, ReleaseLinksConfig } from '../types/models';
 import { APP_VERSION } from '../version';
 
+const FALLBACK_ANDROID_APK_URL =
+  'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/latest/download/BossSocial.apk';
+const FALLBACK_WINDOWS_EXE_URL =
+  'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/latest/download/BossSocial-Setup.exe';
+
+function resolveDownloadUrl(rawUrl: string | undefined, fallbackUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (
+    !trimmed ||
+    trimmed.includes('github.com/bosssocial/') ||
+    trimmed.includes('github.com/ssaboor2t/boss-social/')
+  ) {
+    return fallbackUrl;
+  }
+  return trimmed;
+}
+
 interface NativeAppDownloadsProps {
   releaseLinks?: ReleaseLinksConfig;
   variant?: 'auth' | 'support' | 'compact';
@@ -79,7 +96,10 @@ export const NativeAppDownloads: React.FC<NativeAppDownloadsProps> = ({
   };
 
   const handleDownload = (type: 'android' | 'windows') => {
-    const url = type === 'android' ? releaseLinks.androidApkUrl : releaseLinks.windowsExeUrl;
+    const url =
+      type === 'android'
+        ? resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL)
+        : resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL);
     if (onNotify) {
       onNotify(
         type === 'android'

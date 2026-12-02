@@ -1125,7 +1125,7 @@ export async function createPayoutRequestInFirestore(params: {
   }
 }
 
-const RELEASE_LINKS_CACHE_KEY = 'boss_social_release_links_cache_v1';
+const RELEASE_LINKS_CACHE_KEY = 'boss_social_release_links_cache_v2';
 const RELEASE_LINKS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour localStorage cache
 let releaseLinksInFlightPromise: Promise<ReleaseLinksConfig> | null = null;
 
@@ -1184,9 +1184,20 @@ export async function fetchPlatformReleaseLinksOnce(
             ? raw.forceOtaRefreshAt
             : null;
 
+      const rawApk = safeStr(raw.androidApkUrl).trim();
+      const rawExe = safeStr(raw.windowsExeUrl).trim();
+      const isLegacyPlaceholder = (u: string) =>
+        !u ||
+        u.includes('github.com/bosssocial/') ||
+        u.includes('github.com/ssaboor2t/boss-social/');
+
       const resolved: ReleaseLinksConfig = {
-        androidApkUrl: safeStr(raw.androidApkUrl) || DEFAULT_RELEASE_LINKS.androidApkUrl,
-        windowsExeUrl: safeStr(raw.windowsExeUrl) || DEFAULT_RELEASE_LINKS.windowsExeUrl,
+        androidApkUrl: isLegacyPlaceholder(rawApk)
+          ? DEFAULT_RELEASE_LINKS.androidApkUrl
+          : rawApk,
+        windowsExeUrl: isLegacyPlaceholder(rawExe)
+          ? DEFAULT_RELEASE_LINKS.windowsExeUrl
+          : rawExe,
         webAppUrl: safeStr(raw.webAppUrl) || DEFAULT_RELEASE_LINKS.webAppUrl,
         version: safeStr(raw.version) || DEFAULT_RELEASE_LINKS.version,
         buildTime: safeStr(raw.buildTime),
