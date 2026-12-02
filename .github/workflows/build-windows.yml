@@ -21,6 +21,7 @@ jobs:
           node-version: '22'
 
       - name: Install dependencies & build web
+        shell: bash
         run: |
           npm install --legacy-peer-deps
           npm run build
@@ -45,7 +46,7 @@ jobs:
           const path = require('path');
           const fs = require('fs');
 
-          const LIVE_URL = 'https://vercel.app';
+          const LIVE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
 
           function createWindow() {
             const win = new BrowserWindow({
@@ -97,6 +98,9 @@ jobs:
             pkg.build = {
               appId: "com.bosssocial.desktop",
               productName: "Boss Social",
+              directories: {
+                output: "dist-electron"
+              },
               files: ["dist/**/*", "electron/**/*"],
               win: {
                 target: [{ target: "nsis", arch: ["x64"] }],
@@ -113,7 +117,7 @@ jobs:
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
           '
           npx electron-builder --win nsis --publish never
-          EXE_FILE=$(find dist -maxdepth 1 -name "*.exe" | head -n 1)
+          EXE_FILE=$(find dist-electron -maxdepth 1 -name "*.exe" | head -n 1)
           cp "$EXE_FILE" BossSocial-Setup.exe
 
       - name: Upload BossSocial-Setup.exe
