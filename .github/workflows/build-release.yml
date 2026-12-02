@@ -42,7 +42,7 @@ jobs:
             <head><meta charset="utf-8"><title>Boss Social</title></head>
             <body style="background:#071917;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
               <h3>Connecting to Boss Social...</h3>
-              <script>window.location.replace("https://vercel.app");</script>
+              <script>window.location.replace("https://users-social-monetization-program-ebon.vercel.app");</script>
             </body>
           </html>
           EOF
@@ -52,13 +52,21 @@ jobs:
             "appName": "Boss Social",
             "webDir": "www",
             "server": {
-              "url": "https://vercel.app",
+              "url": "https://users-social-monetization-program-ebon.vercel.app",
               "cleartext": true,
               "allowNavigation": ["*"]
             }
           }
           EOF
           npx cap add android
+          ICON_SRC=$(find ../public ../src -maxdepth 3 \( -name "pwa-512x512.png" -o -name "icon-512.png" -o -name "icon.png" -o -name "logo.png" \) | head -n 1)
+          if [ -n "$ICON_SRC" ]; then
+            for dir in android/app/src/main/res/mipmap-*; do
+              cp "$ICON_SRC" "$dir/ic_launcher.png"
+              cp "$ICON_SRC" "$dir/ic_launcher_round.png"
+              cp "$ICON_SRC" "$dir/ic_launcher_foreground.png"
+            done
+          fi
           npx cap sync android
           cd android
           chmod +x gradlew
@@ -76,6 +84,9 @@ jobs:
     name: Build Standalone Electron Windows EXE (.exe)
     runs-on: windows-latest
     steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
@@ -88,18 +99,26 @@ jobs:
           cd electron-app
           npm init -y
           npm install --save-dev electron@31 electron-builder@24
+          ICON_SRC=$(find ../public ../src -maxdepth 3 \( -name "pwa-512x512.png" -o -name "icon-512.png" -o -name "icon.png" -o -name "logo.png" \) | head -n 1)
+          if [ -n "$ICON_SRC" ]; then
+            cp "$ICON_SRC" ./icon.png
+          fi
           cat << 'EOF' > main.js
           const { app, BrowserWindow, shell } = require('electron');
+          const path = require('path');
+          const fs = require('fs');
 
-          const APP_URL = 'https://vercel.app';
+          const APP_URL = 'https://users-social-monetization-program-ebon.vercel.app';
 
           function createWindow() {
+            const iconPath = path.join(__dirname, 'icon.png');
             const win = new BrowserWindow({
               width: 1280,
               height: 820,
               minWidth: 900,
               minHeight: 650,
               title: 'Boss Social',
+              icon: fs.existsSync(iconPath) ? iconPath : undefined,
               backgroundColor: '#071917',
               autoHideMenuBar: true,
               webPreferences: {
@@ -136,7 +155,8 @@ jobs:
               appId: "com.bosssocial.desktop",
               productName: "BossSocial",
               win: {
-                target: "portable"
+                target: "portable",
+                ...(fs.existsSync("icon.png") ? { icon: "icon.png" } : {})
               }
             };
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
