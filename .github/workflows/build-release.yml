@@ -32,7 +32,7 @@ jobs:
 
       - name: Build Web App & Bundle into Offline+OTA Android APK
         run: |
-          npm ci || npm install
+          npm install --no-audit --no-fund
           npm run build
           mkdir -p android-wrapper
           cp -r dist android-wrapper/www
@@ -88,17 +88,54 @@ jobs:
       - name: Build Web App & Bundle into NSIS Installer + Live OTA Windows EXE
         shell: bash
         run: |
-          npm ci || npm install
+          set -e
+          npm install --no-audit --no-fund
           npm run build
           mkdir -p electron-app
           cp -r dist electron-app/dist
           cd electron-app
-          npm init -y
-          npm install --save-dev electron@31 electron-builder@24
+
           ICON_SRC=$(find ../public -maxdepth 2 \( -name "pwa-512x512.png" -o -name "pwa-maskable-512x512.png" -o -name "icon-512.png" \) | head -n 1)
           if [ -n "$ICON_SRC" ]; then
             cp "$ICON_SRC" ./icon.png
+            ICON_LINE='"icon": "icon.png",'
+          else
+            ICON_LINE=""
           fi
+
+          cat << EOF > package.json
+          {
+            "name": "boss-social-desktop",
+            "version": "2.3.0",
+            "description": "Boss Social Desktop App",
+            "main": "main.js",
+            "devDependencies": {
+              "electron": "31.7.7",
+              "electron-builder": "24.13.3"
+            },
+            "build": {
+              "appId": "com.bosssocial.desktop",
+              "productName": "BossSocial",
+              "files": ["main.js", "dist/**/*", "icon.png"],
+              "win": {
+                ${ICON_LINE}
+                "target": [
+                  {
+                    "target": "nsis",
+                    "arch": ["x64"]
+                  }
+                ]
+              },
+              "nsis": {
+                "oneClick": false,
+                "allowToChangeInstallationDirectory": true,
+                "createDesktopShortcut": true,
+                "createStartMenuShortcut": true
+              }
+            }
+          }
+          EOF
+
           cat << 'EOF' > main.js
           const { app, BrowserWindow, shell } = require('electron');
           const path = require('path');
@@ -152,29 +189,7 @@ jobs:
           });
           EOF
 
-          node -e '
-            const fs = require("fs");
-            const pkg = JSON.parse(fs.readFileSync("package.json"));
-            pkg.name = "boss-social-desktop";
-            pkg.version = "2.3.0";
-            pkg.main = "main.js";
-            pkg.build = {
-              appId: "com.bosssocial.desktop",
-              productName: "BossSocial",
-              files: ["main.js", "dist/**/*", "icon.png"],
-              win: {
-                target: [{ target: "nsis", arch: ["x64"] }],
-                ...(fs.existsSync("icon.png") ? { icon: "icon.png" } : {})
-              },
-              nsis: {
-                oneClick: false,
-                allowToChangeInstallationDirectory: true,
-                createDesktopShortcut: true,
-                createStartMenuShortcut: true
-              }
-            };
-            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
-          '
+          npm install --no-audit --no-fund
           npx electron-builder --win nsis --x64
           EXE_FILE=$(find dist -maxdepth 1 -name "*.exe" | head -n 1)
           echo "Found EXE: $EXE_FILE"
