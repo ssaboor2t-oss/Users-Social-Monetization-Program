@@ -49,7 +49,7 @@ jobs:
           const path = require('path');
           const fs = require('fs');
 
-          const LIVE_URL = 'https://vercel.app';
+          const LIVE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
 
           function createWindow() {
             const win = new BrowserWindow({
