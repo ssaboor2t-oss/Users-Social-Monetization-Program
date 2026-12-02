@@ -70,9 +70,12 @@ jobs:
             ICON_SRC=$(find ../public -maxdepth 3 \( -name "*512*.png" -o -name "*icon*.png" -o -name "*logo*.png" \) | head -n 1 || true)
             if [ -n "$ICON_SRC" ]; then
               for dir in android/app/src/main/res/mipmap-*; do
-                [ -d "$dir" ] && cp "$ICON_SRC" "$dir/ic_launcher.png"
-                [ -d "$dir" ] && cp "$ICON_SRC" "$dir/ic_launcher_round.png"
-                [ -d "$dir" ] && cp "$ICON_SRC" "$dir/ic_launcher_foreground.png"
+                [ "$dir" = "android/app/src/main/res/mipmap-anydpi-v26" ] && continue
+                if [ -d "$dir" ]; then
+                  cp "$ICON_SRC" "$dir/ic_launcher.png"
+                  cp "$ICON_SRC" "$dir/ic_launcher_round.png"
+                  cp "$ICON_SRC" "$dir/ic_launcher_foreground.png"
+                fi
               done
             fi
           fi
