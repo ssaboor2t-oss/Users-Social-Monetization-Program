@@ -301,6 +301,78 @@ test('GitHub Actions release workflow builds Android APK & Windows EXE for relea
   }
 });
 
+// 15. Client-Side Ultra Image Compression (< 80 KB)
+test('Client-side HTML5 Canvas image compression enforces max 720px, 0.65 quality, and < 80 KB limit', () => {
+  const cryptoTs = fs.readFileSync(path.join(ROOT, 'src/utils/crypto.ts'), 'utf8');
+  if (
+    !cryptoTs.includes('TARGET_IMAGE_MAX_WIDTH = 720') ||
+    !cryptoTs.includes('TARGET_IMAGE_QUALITY = 0.65') ||
+    !cryptoTs.includes('TARGET_IMAGE_MAX_BYTES = 80 * 1024')
+  ) {
+    throw new Error('src/utils/crypto.ts missing 720px / 0.65 / 80KB compression constants');
+  }
+  if (!cryptoTs.includes("canvas.toDataURL('image/webp'") || !cryptoTs.includes('image/jpeg')) {
+    throw new Error('src/utils/crypto.ts must prefer WebP with JPEG fallback via HTML5 Canvas');
+  }
+
+  const taskModalTsx = fs.readFileSync(path.join(ROOT, 'src/components/TaskActiveModal.tsx'), 'utf8');
+  const campaignScreenTsx = fs.readFileSync(
+    path.join(ROOT, 'src/components/CreateCampaignScreen.tsx'),
+    'utf8'
+  );
+  if (!taskModalTsx.includes('fileToCompressedDataUrl') || !campaignScreenTsx.includes('fileToCompressedDataUrl')) {
+    throw new Error('Both TaskActiveModal and CreateCampaignScreen must compress images before upload');
+  }
+});
+
+// 16. Smart On-Demand Firebase Sync & Quota Optimization
+test('Smart On-Demand Firebase Sync eliminates idle onSnapshot listeners on static and heavy lists', () => {
+  const fsServiceTs = fs.readFileSync(path.join(ROOT, 'src/services/firestoreService.ts'), 'utf8');
+  const earnHookTs = fs.readFileSync(path.join(ROOT, 'src/hooks/useEarnDashboard.ts'), 'utf8');
+  const promoteHookTs = fs.readFileSync(path.join(ROOT, 'src/hooks/useClientCampaigns.ts'), 'utf8');
+
+  // 1-hour localStorage caches for pricingCatalog & release_links
+  if (
+    !fsServiceTs.includes('PRICING_CACHE_TTL_MS = 60 * 60 * 1000') ||
+    !fsServiceTs.includes('RELEASE_LINKS_CACHE_TTL_MS = 60 * 60 * 1000')
+  ) {
+    throw new Error('1-hour localStorage cache TTL missing for pricingCatalog or release_links');
+  }
+
+  // Only userWallets & userAccounts may use onSnapshot, guarded by visibility + idle timeout
+  const onSnapshotMatches = fsServiceTs.match(/\bonSnapshot\s*\(/g) || [];
+  if (onSnapshotMatches.length !== 2) {
+    throw new Error(`Expected exactly 2 lightweight onSnapshot listeners (userWallets & userAccounts), found ${onSnapshotMatches.length}`);
+  }
+  if (!fsServiceTs.includes('DEFAULT_IDLE_DETACH_MS') || !fsServiceTs.includes('visibilitychange')) {
+    throw new Error('createVisibilityAwareObserver must detach listeners on tab hidden and idle timeout');
+  }
+
+  // Heavy lists use on-demand getDocs fetchers
+  const requiredOnceFns = [
+    'fetchPricingCatalogOnce',
+    'fetchPlatformReleaseLinksOnce',
+    'fetchActiveFeedCampaignsOnce',
+    'fetchUserCampaignsOnce',
+    'fetchUserTaskSubmissionsOnce',
+    'fetchUserReferralsOnce',
+    'fetchUserPayoutsOnce',
+  ];
+  for (const fn of requiredOnceFns) {
+    if (!fsServiceTs.includes(`export async function ${fn}`)) {
+      throw new Error(`Missing on-demand fetcher ${fn} in firestoreService.ts`);
+    }
+  }
+
+  // Hooks enforce section/tab-gated fetching & no duplicate account observer in promote hook
+  if (!earnHookTs.includes('activeSection') || !earnHookTs.includes('refreshUserPayouts')) {
+    throw new Error('useEarnDashboard.ts must gate heavy list fetches by activeSection');
+  }
+  if (!promoteHookTs.includes('isActiveTab') || promoteHookTs.includes('observeUserAccount')) {
+    throw new Error('useClientCampaigns.ts must gate campaigns fetch by isActiveTab and avoid duplicate observeUserAccount');
+  }
+});
+
 console.log('--- ALL AUTOMATED AUDIT TESTS FINISHED ---');
 const passedCount = results.filter((r) => r.passed).length;
 const failedCount = results.filter((r) => !r.passed).length;

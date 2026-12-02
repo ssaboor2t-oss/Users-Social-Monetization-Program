@@ -131,7 +131,7 @@ export const App: React.FC = () => {
     setIsCheckingUpdates(true);
     setUiToast('Checking for latest Over-The-Air updates...');
     try {
-      const res = await checkForOtaUpdate(true);
+      const res = await checkForOtaUpdate(true, (links) => setReleaseLinks(links));
       if (res.message) {
         setUiToast(res.message);
       }
@@ -314,6 +314,7 @@ export const App: React.FC = () => {
     userEmail: activeSession?.email ?? null,
     deviceId,
     isFirebaseUser: Boolean(activeSession?.isFirebaseUser),
+    activeSection: currentTab,
   });
 
   const promote = useClientCampaigns({
@@ -322,6 +323,8 @@ export const App: React.FC = () => {
     userEmail: activeSession?.email ?? null,
     deviceId,
     isFirebaseUser: Boolean(activeSession?.isFirebaseUser),
+    isActiveTab: currentTab === 'PROMOTE',
+    externalIsSuspended: earn.walletState.isSuspended,
   });
 
   const {

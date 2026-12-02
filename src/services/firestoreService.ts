@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   increment,
   limit,
   onSnapshot,
@@ -198,21 +199,18 @@ export function resetUserAccountsPermissionCache(): void {
   userAccountsPermissionDenied = false;
 }
 
-// Helper to pause/resume snapshot listeners when browser tab is hidden/minimized
-function createVisibilityAwareObserver(factory: () => Unsubscribe | null): Unsubscribe {
-  let currentUnsub: Unsubscribe | null = null;
-  let isStopped = false;
+const DEFAULT_IDLE_DETACH_MS = 2 * 60 * 1000; // Detach lightweight listeners after 2 mins of user inactivity
 
-  const start = () => {
-    if (document.hidden) {
-      isStopped = true;
-      return;
-    }
-    isStopped = false;
-    if (!currentUnsub) {
-      currentUnsub = factory();
-    }
-  };
+// Helper to pause/resume lightweight snapshot listeners when tab is hidden OR user is idle
+function createVisibilityAwareObserver(
+  factory: () => Unsubscribe | null,
+  idleTimeoutMs = DEFAULT_IDLE_DETACH_MS
+): Unsubscribe {
+  let currentUnsub: Unsubscribe | null = null;
+  let isDetached = false;
+  let idleTimer: number | null = null;
+  let lastActivityAt = Date.now();
+  let disposed = false;
 
   const stop = () => {
     if (currentUnsub) {
@@ -221,27 +219,84 @@ function createVisibilityAwareObserver(factory: () => Unsubscribe | null): Unsub
     }
   };
 
+  const clearIdleTimer = () => {
+    if (idleTimer !== null) {
+      window.clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+
+  const scheduleIdleDetach = () => {
+    clearIdleTimer();
+    if (disposed || document.hidden) return;
+    idleTimer = window.setTimeout(() => {
+      if (disposed) return;
+      stop();
+      isDetached = true;
+    }, idleTimeoutMs);
+  };
+
+  const start = () => {
+    if (disposed || document.hidden) {
+      isDetached = true;
+      return;
+    }
+    isDetached = false;
+    if (!currentUnsub) {
+      currentUnsub = factory();
+    }
+    scheduleIdleDetach();
+  };
+
   start();
 
   const handleVisibility = () => {
     if (document.hidden) {
+      clearIdleTimer();
       stop();
-      isStopped = true;
-    } else if (isStopped) {
+      isDetached = true;
+    } else if (isDetached) {
+      lastActivityAt = Date.now();
       start();
     }
   };
 
+  const handleUserActivity = () => {
+    const now = Date.now();
+    // Throttle timer resets while active to avoid overhead on scroll/mousemove
+    if (!isDetached && now - lastActivityAt < 10_000) return;
+    lastActivityAt = now;
+    if (document.hidden) return;
+    if (isDetached) {
+      start();
+    } else {
+      scheduleIdleDetach();
+    }
+  };
+
+  const activityEvents: (keyof WindowEventMap)[] = [
+    'pointerdown',
+    'keydown',
+    'touchstart',
+    'scroll',
+  ];
   document.addEventListener('visibilitychange', handleVisibility);
+  activityEvents.forEach((evt) =>
+    window.addEventListener(evt, handleUserActivity, { passive: true })
+  );
 
   return () => {
+    disposed = true;
+    clearIdleTimer();
     document.removeEventListener('visibilitychange', handleVisibility);
+    activityEvents.forEach((evt) => window.removeEventListener(evt, handleUserActivity));
     stop();
   };
 }
 
 const PRICING_CACHE_STORAGE_KEY = 'boss_social_pricing_catalog_cache_v2';
-const PRICING_CACHE_TTL_MS = 30 * 60 * 1000;
+const PRICING_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour localStorage cache
+let pricingInFlightPromise: Promise<FsPricingPlan[]> | null = null;
 
 function getPricingCacheFromStorage(): { plans: FsPricingPlan[]; timestamp: number } | null {
   try {
@@ -270,177 +325,183 @@ function savePricingCacheToStorage(plans: FsPricingPlan[]) {
   }
 }
 
-export function observePricingCatalog(onData: (plans: FsPricingPlan[]) => void): Unsubscribe {
-  const cached = getPricingCacheFromStorage();
-  if (cached) {
-    onData(cached.plans);
+export async function fetchPricingCatalogOnce(forceRefresh = false): Promise<FsPricingPlan[]> {
+  if (!forceRefresh) {
+    const cached = getPricingCacheFromStorage();
+    if (cached) return cached.plans;
   }
 
-  return createVisibilityAwareObserver(() => {
-    if (!auth.currentUser) {
-      return () => {};
-    }
-    const path = 'pricingCatalog';
-    const q = query(collection(db, path), limit(25));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const plans: FsPricingPlan[] = snapshot.docs.map((d) => {
-          const raw = d.data();
-          return {
-            id: d.id,
-            platform: safeStr(raw.platform, 'youtube'),
-            name: safeStr(raw.name),
-            unit: safeStr(raw.unit),
-            unitMultiplier: typeof raw.unitMultiplier === 'number' ? raw.unitMultiplier : undefined,
-            ratePerActionPKR: safeNum(raw.ratePerActionPKR, 0),
-            basePricePKR: safeNum(raw.basePricePKR, 0),
-            taxAmountPKR: safeNum(raw.taxAmountPKR, 0),
-            taxPercent: typeof raw.taxPercent === 'number' ? raw.taxPercent : undefined,
-            totalClientPricePKR: safeNum(raw.totalClientPricePKR, 0),
-            minQuantity: safeNum(raw.minQuantity, 100),
-            maxQuantity: safeNum(raw.maxQuantity, 100000),
-            dailyLimit: safeNum(raw.dailyLimit, 0),
-            dailyLimitPerUser: typeof raw.dailyLimitPerUser === 'number' ? raw.dailyLimitPerUser : undefined,
-            userSharePKR: safeNum(raw.userSharePKR, 0),
-            isActive: raw.isActive !== false,
-          };
-        });
+  if (pricingInFlightPromise && !forceRefresh) {
+    return pricingInFlightPromise;
+  }
+
+  const path = 'pricingCatalog';
+  pricingInFlightPromise = (async () => {
+    try {
+      const q = query(collection(db, path), limit(25));
+      const snapshot = await getDocs(q);
+      const plans: FsPricingPlan[] = snapshot.docs.map((d) => {
+        const raw = d.data();
+        return {
+          id: d.id,
+          platform: safeStr(raw.platform, 'youtube'),
+          name: safeStr(raw.name),
+          unit: safeStr(raw.unit),
+          unitMultiplier: typeof raw.unitMultiplier === 'number' ? raw.unitMultiplier : undefined,
+          ratePerActionPKR: safeNum(raw.ratePerActionPKR, 0),
+          basePricePKR: safeNum(raw.basePricePKR, 0),
+          taxAmountPKR: safeNum(raw.taxAmountPKR, 0),
+          taxPercent: typeof raw.taxPercent === 'number' ? raw.taxPercent : undefined,
+          totalClientPricePKR: safeNum(raw.totalClientPricePKR, 0),
+          minQuantity: safeNum(raw.minQuantity, 100),
+          maxQuantity: safeNum(raw.maxQuantity, 100000),
+          dailyLimit: safeNum(raw.dailyLimit, 0),
+          dailyLimitPerUser: typeof raw.dailyLimitPerUser === 'number' ? raw.dailyLimitPerUser : undefined,
+          userSharePKR: safeNum(raw.userSharePKR, 0),
+          isActive: raw.isActive !== false,
+        };
+      });
+      if (plans.length > 0) {
         savePricingCacheToStorage(plans);
-        onData(plans);
-      },
-      (error) => {
-        if (!isPermissionDeniedError(error)) {
-          handleFirestoreError(error, OperationType.LIST, path, false);
-        }
       }
-    );
-  });
+      return plans;
+    } catch (error) {
+      if (!isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.LIST, path, false);
+      }
+      return getPricingCacheFromStorage()?.plans ?? [];
+    } finally {
+      pricingInFlightPromise = null;
+    }
+  })();
+
+  return pricingInFlightPromise;
 }
 
-export function observeActiveFeedCampaigns(onData: (items: FsActiveFeedCampaign[]) => void): Unsubscribe {
-  return createVisibilityAwareObserver(() => {
-    if (!auth.currentUser) {
-      return () => {};
+export function observePricingCatalog(onData: (plans: FsPricingPlan[]) => void): Unsubscribe {
+  let cancelled = false;
+  void fetchPricingCatalogOnce(false).then((plans) => {
+    if (!cancelled && plans.length > 0) {
+      onData(plans);
     }
-    const path = 'activeFeedCampaigns';
+  });
+  return () => {
+    cancelled = true;
+  };
+}
+
+export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampaign[]> {
+  if (!auth.currentUser) return [];
+  const path = 'activeFeedCampaigns';
+  try {
     const q = query(
       collection(db, path),
       where('status', '==', 'active'),
       where('autoHidden', '==', false),
       limit(25)
     );
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const list: FsActiveFeedCampaign[] = snapshot.docs
-          .map((d) => {
-            const raw = d.data();
-            const parsedUrls = Array.isArray(raw.targetUrls)
-              ? raw.targetUrls
-                  .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
-                  .map((u) => u.trim().slice(0, 1000))
-                  .slice(0, 10)
-              : undefined;
-            const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
-            return {
-              id: d.id,
-              title: safeStr(raw.title),
-              channelOrAppName: safeStr(raw.channelOrAppName),
-              targetUrl: primaryUrl,
-              targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
-              serviceId: safeStr(raw.serviceId),
-              platform: safeStr(raw.platform, 'youtube'),
-              targetQuantity: safeNum(raw.targetQuantity, 1000),
-              currentProgress: safeNum(raw.currentProgress, 0),
-              userRewardPKR: safeNum(raw.userRewardPKR, 0),
-              status: safeStr(raw.status, 'active'),
-              autoHidden: Boolean(raw.autoHidden),
-              isBoostedCampaign: Boolean(raw.isBoostedCampaign),
-              isGiftCampaign: Boolean(raw.isGiftCampaign),
-              paymentMethod: safeStr(raw.paymentMethod),
-              chargedAmountPKR: typeof raw.chargedAmountPKR === 'number' ? raw.chargedAmountPKR : undefined,
-              createdAt: (raw.createdAt as Timestamp | null) ?? null,
-            };
-          })
-          .filter((i) => i.status === 'active' && !i.autoHidden)
-          .sort((a, b) => {
-            if (a.isBoostedCampaign !== b.isBoostedCampaign) {
-              return a.isBoostedCampaign ? -1 : 1;
-            }
-            return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
-          });
-        onData(list);
-      },
-      (error) => {
-        if (!isPermissionDeniedError(error)) {
-          handleFirestoreError(error, OperationType.LIST, path, false);
+    const snapshot = await getDocs(q);
+    return snapshot.docs
+      .map((d) => {
+        const raw = d.data();
+        const parsedUrls = Array.isArray(raw.targetUrls)
+          ? raw.targetUrls
+              .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+              .map((u) => u.trim().slice(0, 1000))
+              .slice(0, 10)
+          : undefined;
+        const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
+        return {
+          id: d.id,
+          title: safeStr(raw.title),
+          channelOrAppName: safeStr(raw.channelOrAppName),
+          targetUrl: primaryUrl,
+          targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
+          serviceId: safeStr(raw.serviceId),
+          platform: safeStr(raw.platform, 'youtube'),
+          targetQuantity: safeNum(raw.targetQuantity, 1000),
+          currentProgress: safeNum(raw.currentProgress, 0),
+          userRewardPKR: safeNum(raw.userRewardPKR, 0),
+          status: safeStr(raw.status, 'active'),
+          autoHidden: Boolean(raw.autoHidden),
+          isBoostedCampaign: Boolean(raw.isBoostedCampaign),
+          isGiftCampaign: Boolean(raw.isGiftCampaign),
+          paymentMethod: safeStr(raw.paymentMethod),
+          chargedAmountPKR: typeof raw.chargedAmountPKR === 'number' ? raw.chargedAmountPKR : undefined,
+          createdAt: (raw.createdAt as Timestamp | null) ?? null,
+        };
+      })
+      .filter((i) => i.status === 'active' && !i.autoHidden)
+      .sort((a, b) => {
+        if (a.isBoostedCampaign !== b.isBoostedCampaign) {
+          return a.isBoostedCampaign ? -1 : 1;
         }
-      }
-    );
-  });
+        return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
+      });
+  } catch (error) {
+    if (!isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.LIST, path, false);
+    }
+    return [];
+  }
 }
 
-export function observeUserCampaigns(ownerUid: string, onData: (items: FsCampaign[]) => void): Unsubscribe {
-  return createVisibilityAwareObserver(() => {
-    const path = 'campaigns';
+export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampaign[]> {
+  if (!isCloudUserVerified(ownerUid)) return [];
+  const path = 'campaigns';
+  try {
     const q = query(collection(db, path), where('ownerUid', '==', ownerUid), limit(25));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const list: FsCampaign[] = snapshot.docs
-          .map((d) => {
-            const raw = d.data();
-            const parsedUrls = Array.isArray(raw.targetUrls)
-              ? raw.targetUrls
-                  .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
-                  .map((u) => u.trim().slice(0, 1000))
-                  .slice(0, 10)
-              : undefined;
-            const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
-            return {
-              id: d.id,
-              ownerUid: safeStr(raw.ownerUid),
-              title: safeStr(raw.title),
-              channelOrAppName: safeStr(raw.channelOrAppName),
-              targetUrl: primaryUrl,
-              targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
-              serviceId: safeStr(raw.serviceId),
-              platform: safeStr(raw.platform, 'youtube'),
-              targetQuantity: safeNum(raw.targetQuantity, 1000),
-              currentProgress: safeNum(raw.currentProgress, 0),
-              basePricePKR: safeNum(raw.basePricePKR, 0),
-              taxPercent: typeof raw.taxPercent === 'number' ? raw.taxPercent : undefined,
-              taxAmountPKR: safeNum(raw.taxAmountPKR, 0),
-              boostingFeePKR: safeNum(raw.boostingFeePKR, 0),
-              totalPayablePKR: safeNum(raw.totalPayablePKR, 0),
-              chargedAmountPKR: typeof raw.chargedAmountPKR === 'number' ? raw.chargedAmountPKR : undefined,
-              clientName: safeStr(raw.clientName),
-              clientEmail: typeof raw.clientEmail === 'string' ? raw.clientEmail : undefined,
-              paymentMethod: safeStr(raw.paymentMethod),
-              transactionId: safeStr(raw.transactionId),
-              senderAccountTitle: safeStr(raw.senderAccountTitle),
-              senderAccountNumber: safeStr(raw.senderAccountNumber),
-              paymentProofImage: typeof raw.paymentProofImage === 'string' ? raw.paymentProofImage : undefined,
-              paymentReceiptUrl: typeof raw.paymentReceiptUrl === 'string' ? raw.paymentReceiptUrl : undefined,
-              isBoostedCampaign: Boolean(raw.isBoostedCampaign),
-              isGiftCampaign: Boolean(raw.isGiftCampaign),
-              status: safeStr(raw.status, 'pending_approval'),
-              autoHidden: Boolean(raw.autoHidden),
-              createdAt: (raw.createdAt as Timestamp | null) ?? null,
-              updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
-            };
-          })
-          .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
-        onData(list);
-      },
-      (error) => {
-        if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
-          handleFirestoreError(error, OperationType.LIST, path, false);
-        }
-      }
-    );
-  });
+    const snapshot = await getDocs(q);
+    return snapshot.docs
+      .map((d) => {
+        const raw = d.data();
+        const parsedUrls = Array.isArray(raw.targetUrls)
+          ? raw.targetUrls
+              .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+              .map((u) => u.trim().slice(0, 1000))
+              .slice(0, 10)
+          : undefined;
+        const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
+        return {
+          id: d.id,
+          ownerUid: safeStr(raw.ownerUid),
+          title: safeStr(raw.title),
+          channelOrAppName: safeStr(raw.channelOrAppName),
+          targetUrl: primaryUrl,
+          targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
+          serviceId: safeStr(raw.serviceId),
+          platform: safeStr(raw.platform, 'youtube'),
+          targetQuantity: safeNum(raw.targetQuantity, 1000),
+          currentProgress: safeNum(raw.currentProgress, 0),
+          basePricePKR: safeNum(raw.basePricePKR, 0),
+          taxPercent: typeof raw.taxPercent === 'number' ? raw.taxPercent : undefined,
+          taxAmountPKR: safeNum(raw.taxAmountPKR, 0),
+          boostingFeePKR: safeNum(raw.boostingFeePKR, 0),
+          totalPayablePKR: safeNum(raw.totalPayablePKR, 0),
+          chargedAmountPKR: typeof raw.chargedAmountPKR === 'number' ? raw.chargedAmountPKR : undefined,
+          clientName: safeStr(raw.clientName),
+          clientEmail: typeof raw.clientEmail === 'string' ? raw.clientEmail : undefined,
+          paymentMethod: safeStr(raw.paymentMethod),
+          transactionId: safeStr(raw.transactionId),
+          senderAccountTitle: safeStr(raw.senderAccountTitle),
+          senderAccountNumber: safeStr(raw.senderAccountNumber),
+          paymentProofImage: typeof raw.paymentProofImage === 'string' ? raw.paymentProofImage : undefined,
+          paymentReceiptUrl: typeof raw.paymentReceiptUrl === 'string' ? raw.paymentReceiptUrl : undefined,
+          isBoostedCampaign: Boolean(raw.isBoostedCampaign),
+          isGiftCampaign: Boolean(raw.isGiftCampaign),
+          status: safeStr(raw.status, 'pending_approval'),
+          autoHidden: Boolean(raw.autoHidden),
+          createdAt: (raw.createdAt as Timestamp | null) ?? null,
+          updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
+        };
+      })
+      .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+  } catch (error) {
+    if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.LIST, path, false);
+    }
+    return [];
+  }
 }
 
 export async function createCampaignInFirestore(
@@ -580,26 +641,21 @@ export async function checkProofHashExists(imageHash: string): Promise<boolean> 
   }
 }
 
-export function observeUserTaskSubmissions(ownerUid: string, onData: (items: Record<string, unknown>[]) => void): Unsubscribe {
-  return createVisibilityAwareObserver(() => {
-    if (!isCloudUserVerified(ownerUid)) {
-      return () => {};
-    }
-    const path = 'taskSubmissions';
+export async function fetchUserTaskSubmissionsOnce(
+  ownerUid: string
+): Promise<Record<string, unknown>[]> {
+  if (!isCloudUserVerified(ownerUid)) return [];
+  const path = 'taskSubmissions';
+  try {
     const q = query(collection(db, path), where('userId', '==', ownerUid), limit(25));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-        onData(list);
-      },
-      (error) => {
-        if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
-          handleFirestoreError(error, OperationType.LIST, path, false);
-        }
-      }
-    );
-  });
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+  } catch (error) {
+    if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.LIST, path, false);
+    }
+    return [];
+  }
 }
 
 export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWallet | null) => void): Unsubscribe {
@@ -775,52 +831,42 @@ async function ensureReferralCodeRegistered(
   }
 }
 
-export function observeUserReferrals(
-  referrerUid: string,
-  onData: (items: FsReferral[]) => void
-): Unsubscribe {
-  return createVisibilityAwareObserver(() => {
-    if (!isCloudUserVerified(referrerUid)) {
-      return () => {};
-    }
-    const path = 'referrals';
+export async function fetchUserReferralsOnce(referrerUid: string): Promise<FsReferral[]> {
+  if (!isCloudUserVerified(referrerUid)) return [];
+  const path = 'referrals';
+  try {
     const q = query(collection(db, path), where('referrerUid', '==', referrerUid), limit(25));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const list: FsReferral[] = snapshot.docs
-          .map((d) => {
-            const raw = d.data();
-            const rawStatus = safeStr(raw.status, 'active').toLowerCase();
-            const status: FsReferral['status'] =
-              rawStatus === 'qualified'
-                ? 'qualified'
-                : rawStatus === 'pending'
-                  ? 'pending'
-                  : 'active';
-            return {
-              id: d.id,
-              refereeUid: safeStr(raw.refereeUid, d.id),
-              refereeName: safeStr(raw.refereeName, 'Boss Member'),
-              referrerUid: safeStr(raw.referrerUid, referrerUid),
-              referralCode: safeStr(raw.referralCode),
-              status,
-              isActive: raw.isActive !== false,
-              referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR, 0),
-              approvedTasksCount: safeNum(raw.approvedTasksCount, 0),
-              createdAt: (raw.createdAt as Timestamp | null) ?? null,
-            };
-          })
-          .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
-        onData(list);
-      },
-      (error) => {
-        if (auth.currentUser?.uid === referrerUid && !isPermissionDeniedError(error)) {
-          handleFirestoreError(error, OperationType.LIST, path, false);
-        }
-      }
-    );
-  });
+    const snapshot = await getDocs(q);
+    return snapshot.docs
+      .map((d) => {
+        const raw = d.data();
+        const rawStatus = safeStr(raw.status, 'active').toLowerCase();
+        const status: FsReferral['status'] =
+          rawStatus === 'qualified'
+            ? 'qualified'
+            : rawStatus === 'pending'
+              ? 'pending'
+              : 'active';
+        return {
+          id: d.id,
+          refereeUid: safeStr(raw.refereeUid, d.id),
+          refereeName: safeStr(raw.refereeName, 'Boss Member'),
+          referrerUid: safeStr(raw.referrerUid, referrerUid),
+          referralCode: safeStr(raw.referralCode),
+          status,
+          isActive: raw.isActive !== false,
+          referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR, 0),
+          approvedTasksCount: safeNum(raw.approvedTasksCount, 0),
+          createdAt: (raw.createdAt as Timestamp | null) ?? null,
+        };
+      })
+      .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+  } catch (error) {
+    if (auth.currentUser?.uid === referrerUid && !isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.LIST, path, false);
+    }
+    return [];
+  }
 }
 
 export async function ensureUserWalletInitialized(params: {
@@ -1009,42 +1055,38 @@ export async function updateUserKycProfileInFirestore(params: {
   }
 }
 
-export function observeUserPayouts(ownerUid: string, onData: (payouts: FsPayout[]) => void): Unsubscribe {
-  return createVisibilityAwareObserver(() => {
-    const path = 'payouts';
+export async function fetchUserPayoutsOnce(ownerUid: string): Promise<FsPayout[]> {
+  if (!isCloudUserVerified(ownerUid)) return [];
+  const path = 'payouts';
+  try {
     const q = query(collection(db, path), where('ownerUid', '==', ownerUid), limit(25));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const list: FsPayout[] = snapshot.docs
-          .map((d) => {
-            const raw = d.data();
-            return {
-              id: d.id,
-              ownerUid: safeStr(raw.ownerUid),
-              userName: safeStr(raw.userName),
-              userEmail: safeStr(raw.userEmail),
-              amountPKR: safeNum(raw.amountPKR, 0),
-              currency: safeStr(raw.currency, 'PKR'),
-              paymentMethod: safeStr(raw.paymentMethod),
-              accountTitle: safeStr(raw.accountTitle),
-              accountNumber: safeStr(raw.accountNumber),
-              status: safeStr(raw.status, 'Pending'),
-              userNotice: typeof raw.userNotice === 'string' ? raw.userNotice : undefined,
-              createdAt: (raw.createdAt as Timestamp | null) ?? null,
-              updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
-            };
-          })
-          .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
-        onData(list);
-      },
-      (error) => {
-        if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
-          handleFirestoreError(error, OperationType.LIST, path, false);
-        }
-      }
-    );
-  });
+    const snapshot = await getDocs(q);
+    return snapshot.docs
+      .map((d) => {
+        const raw = d.data();
+        return {
+          id: d.id,
+          ownerUid: safeStr(raw.ownerUid),
+          userName: safeStr(raw.userName),
+          userEmail: safeStr(raw.userEmail),
+          amountPKR: safeNum(raw.amountPKR, 0),
+          currency: safeStr(raw.currency, 'PKR'),
+          paymentMethod: safeStr(raw.paymentMethod),
+          accountTitle: safeStr(raw.accountTitle),
+          accountNumber: safeStr(raw.accountNumber),
+          status: safeStr(raw.status, 'Pending'),
+          userNotice: typeof raw.userNotice === 'string' ? raw.userNotice : undefined,
+          createdAt: (raw.createdAt as Timestamp | null) ?? null,
+          updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
+        };
+      })
+      .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+  } catch (error) {
+    if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.LIST, path, false);
+    }
+    return [];
+  }
 }
 
 export async function createPayoutRequestInFirestore(params: {
@@ -1083,42 +1125,103 @@ export async function createPayoutRequestInFirestore(params: {
   }
 }
 
+const RELEASE_LINKS_CACHE_KEY = 'boss_social_release_links_cache_v1';
+const RELEASE_LINKS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour localStorage cache
+let releaseLinksInFlightPromise: Promise<ReleaseLinksConfig> | null = null;
+
+function getReleaseLinksCacheFromStorage(): ReleaseLinksConfig | null {
+  try {
+    const raw = localStorage.getItem(RELEASE_LINKS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.data && typeof parsed.timestamp === 'number') {
+      if (Date.now() - parsed.timestamp < RELEASE_LINKS_CACHE_TTL_MS) {
+        return parsed.data as ReleaseLinksConfig;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveReleaseLinksCacheToStorage(data: ReleaseLinksConfig) {
+  try {
+    localStorage.setItem(
+      RELEASE_LINKS_CACHE_KEY,
+      JSON.stringify({ data, timestamp: Date.now() })
+    );
+  } catch {
+    // ignore
+  }
+}
+
+export async function fetchPlatformReleaseLinksOnce(
+  forceRefresh = false
+): Promise<ReleaseLinksConfig> {
+  if (!forceRefresh) {
+    const cached = getReleaseLinksCacheFromStorage();
+    if (cached) return cached;
+  }
+
+  if (releaseLinksInFlightPromise && !forceRefresh) {
+    return releaseLinksInFlightPromise;
+  }
+
+  releaseLinksInFlightPromise = (async () => {
+    try {
+      const docRef = doc(db, 'platformConfig', 'release_links');
+      const snap = await getDoc(docRef);
+      if (!snap.exists()) {
+        saveReleaseLinksCacheToStorage(DEFAULT_RELEASE_LINKS);
+        return DEFAULT_RELEASE_LINKS;
+      }
+      const raw = snap.data();
+      const forceAt =
+        raw.forceOtaRefreshAt instanceof Timestamp
+          ? raw.forceOtaRefreshAt.toMillis()
+          : typeof raw.forceOtaRefreshAt === 'number'
+            ? raw.forceOtaRefreshAt
+            : null;
+
+      const resolved: ReleaseLinksConfig = {
+        androidApkUrl: safeStr(raw.androidApkUrl) || DEFAULT_RELEASE_LINKS.androidApkUrl,
+        windowsExeUrl: safeStr(raw.windowsExeUrl) || DEFAULT_RELEASE_LINKS.windowsExeUrl,
+        webAppUrl: safeStr(raw.webAppUrl) || DEFAULT_RELEASE_LINKS.webAppUrl,
+        version: safeStr(raw.version) || DEFAULT_RELEASE_LINKS.version,
+        buildTime: safeStr(raw.buildTime),
+        forceOtaRefreshAt: forceAt,
+        releaseNotes: safeStr(raw.releaseNotes) || DEFAULT_RELEASE_LINKS.releaseNotes,
+        updatedAtMillis: raw.updatedAt instanceof Timestamp ? raw.updatedAt.toMillis() : Date.now(),
+      };
+      saveReleaseLinksCacheToStorage(resolved);
+      return resolved;
+    } catch (err) {
+      console.warn(
+        'fetchPlatformReleaseLinksOnce notice (using defaults):',
+        err instanceof Error ? err.message : String(err)
+      );
+      return getReleaseLinksCacheFromStorage() ?? DEFAULT_RELEASE_LINKS;
+    } finally {
+      releaseLinksInFlightPromise = null;
+    }
+  })();
+
+  return releaseLinksInFlightPromise;
+}
+
 export function observePlatformReleaseLinks(
   onData: (links: ReleaseLinksConfig) => void
 ): Unsubscribe {
-  return createVisibilityAwareObserver(() => {
-    const docRef = doc(db, 'platformConfig', 'release_links');
-    return onSnapshot(
-      docRef,
-      (snap) => {
-        if (!snap.exists()) {
-          onData(DEFAULT_RELEASE_LINKS);
-          return;
-        }
-        const raw = snap.data();
-        const forceAt =
-          raw.forceOtaRefreshAt instanceof Timestamp
-            ? raw.forceOtaRefreshAt.toMillis()
-            : typeof raw.forceOtaRefreshAt === 'number'
-              ? raw.forceOtaRefreshAt
-              : null;
-
-        onData({
-          androidApkUrl: safeStr(raw.androidApkUrl) || DEFAULT_RELEASE_LINKS.androidApkUrl,
-          windowsExeUrl: safeStr(raw.windowsExeUrl) || DEFAULT_RELEASE_LINKS.windowsExeUrl,
-          webAppUrl: safeStr(raw.webAppUrl) || DEFAULT_RELEASE_LINKS.webAppUrl,
-          version: safeStr(raw.version) || DEFAULT_RELEASE_LINKS.version,
-          buildTime: safeStr(raw.buildTime),
-          forceOtaRefreshAt: forceAt,
-          releaseNotes: safeStr(raw.releaseNotes) || DEFAULT_RELEASE_LINKS.releaseNotes,
-          updatedAtMillis: raw.updatedAt instanceof Timestamp ? raw.updatedAt.toMillis() : Date.now(),
-        });
-      },
-      (err) => {
-        console.warn('observePlatformReleaseLinks notice (using defaults):', err.message);
-        onData(DEFAULT_RELEASE_LINKS);
-      }
-    );
+  let cancelled = false;
+  void fetchPlatformReleaseLinksOnce(false).then((links) => {
+    if (!cancelled) {
+      onData(links);
+    }
   });
+  return () => {
+    cancelled = true;
+  };
 }
+
 

@@ -1,6 +1,9 @@
 import { APP_BUILD_TIMESTAMP, APP_VERSION } from '../version';
 import { ReleaseLinksConfig } from '../types/models';
-import { observePlatformReleaseLinks } from './firestoreService';
+import {
+  fetchPlatformReleaseLinksOnce,
+  observePlatformReleaseLinks,
+} from './firestoreService';
 
 const APP_START_TIME = Date.now();
 const LAST_RELOAD_KEY = 'boss_social_last_ota_reload_at';
@@ -51,13 +54,36 @@ export async function clearCachesAndReload(reason = 'Updating to latest version.
 
 /**
  * Checks remote version.json for newer build / deployment
+ * On manual sync, also refreshes 1h-cached platformConfig/release_links once.
  */
-export async function checkForOtaUpdate(manual = false): Promise<{
+export async function checkForOtaUpdate(
+  manual = false,
+  onLinksUpdated?: (links: ReleaseLinksConfig) => void
+): Promise<{
   hasUpdate: boolean;
   message: string;
   remoteVersion?: string;
 }> {
   try {
+    if (manual) {
+      try {
+        const freshLinks = await fetchPlatformReleaseLinksOnce(true);
+        onLinksUpdated?.(freshLinks);
+        if (
+          typeof freshLinks.forceOtaRefreshAt === 'number' &&
+          freshLinks.forceOtaRefreshAt > APP_START_TIME
+        ) {
+          void clearCachesAndReload('Admin instant live update triggered');
+          return {
+            hasUpdate: true,
+            message: 'New Over-The-Air update deployed! Reloading...',
+            remoteVersion: freshLinks.version,
+          };
+        }
+      } catch {
+        // Non-fatal if Firestore offline
+      }
+    }
     const isLocalWebView =
       typeof window !== 'undefined' &&
       (window.location.hostname === 'appassets.androidplatform.net' ||

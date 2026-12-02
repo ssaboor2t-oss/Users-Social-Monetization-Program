@@ -38,7 +38,7 @@ import {
   calculateBasePricePKR,
   ResolvedPlanConfig,
 } from '../hooks/useClientCampaigns';
-import { fileToCompressedDataUrl, formatPkr, roundPkr } from '../utils/crypto';
+import { estimateDataUrlBytes, fileToCompressedDataUrl, formatPkr, roundPkr } from '../utils/crypto';
 
 interface CreateCampaignScreenProps {
   campaigns: ClientCampaign[];
@@ -627,10 +627,21 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const compressed = await fileToCompressedDataUrl(file);
-    setReceiptDataUrl(compressed);
-    setReceiptName(file.name);
-    setErrorMsg(null);
+    try {
+      const compressed = await fileToCompressedDataUrl(file);
+      const sizeKb = Math.max(1, Math.round(estimateDataUrlBytes(compressed) / 1024));
+      setReceiptDataUrl(compressed);
+      setReceiptName(`${file.name} (${sizeKb} KB)`);
+      setErrorMsg(null);
+    } catch (err) {
+      setReceiptDataUrl(null);
+      setReceiptName(null);
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Receipt image compress nahi ho saki. Valid screenshot select karein.'
+      );
+    }
   };
 
   const handleConfirm = async () => {

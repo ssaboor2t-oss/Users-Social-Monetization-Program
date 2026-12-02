@@ -14,33 +14,94 @@ export async function sha256File(file: File | Blob): Promise<string> {
     .join('');
 }
 
-export function fileToCompressedDataUrl(file: File, maxDim = 900, quality = 0.72): Promise<string> {
+export const TARGET_IMAGE_MAX_WIDTH = 720;
+export const TARGET_IMAGE_QUALITY = 0.65;
+export const TARGET_IMAGE_MAX_BYTES = 80 * 1024; // 80 KB strict ceiling
+
+export function estimateDataUrlBytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) return dataUrl.length;
+  const base64 = dataUrl.slice(commaIdx + 1);
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
+}
+
+function encodeCanvasUnderLimit(
+  img: HTMLImageElement,
+  startMaxWidth: number,
+  startQuality: number,
+  maxBytes: number
+): string {
+  const srcWidth = img.naturalWidth || img.width || startMaxWidth;
+  const srcHeight = img.naturalHeight || img.height || startMaxWidth;
+  const maxHeightCap = Math.round(startMaxWidth * 1.85);
+
+  const widthScales = [1, 0.8, 0.65, 0.5];
+  const qualitySteps = [startQuality, 0.52, 0.4, 0.3];
+
+  let bestOutput = '';
+
+  for (const wFactor of widthScales) {
+    const capW = Math.max(240, Math.round(startMaxWidth * wFactor));
+    const capH = Math.max(240, Math.round(maxHeightCap * wFactor));
+    const scale = Math.min(1, capW / Math.max(1, srcWidth), capH / Math.max(1, srcHeight));
+    const width = Math.max(1, Math.round(srcWidth * scale));
+    const height = Math.max(1, Math.round(srcHeight * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) continue;
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, width, height);
+
+    // Prefer WebP first for smallest size; fallback to JPEG if browser lacks WebP encoding
+    const webpProbe = canvas.toDataURL('image/webp', startQuality);
+    const preferredMime = webpProbe.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
+
+    for (const q of qualitySteps) {
+      const candidate =
+        q === startQuality && preferredMime === 'image/webp'
+          ? webpProbe
+          : canvas.toDataURL(preferredMime, q);
+      bestOutput = candidate;
+      if (candidate.length <= maxBytes && estimateDataUrlBytes(candidate) <= maxBytes) {
+        return candidate;
+      }
+    }
+  }
+
+  return bestOutput;
+}
+
+export function fileToCompressedDataUrl(
+  file: File,
+  maxWidth = TARGET_IMAGE_MAX_WIDTH,
+  quality = TARGET_IMAGE_QUALITY,
+  maxBytes = TARGET_IMAGE_MAX_BYTES
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read image file'));
     reader.onload = () => {
       const result = typeof reader.result === 'string' ? reader.result : '';
       if (!result.startsWith('data:image/')) {
-        resolve(result.slice(0, 600000));
+        reject(new Error('Please select a valid image screenshot (JPG, PNG, or WebP).'));
         return;
       }
       const img = new Image();
-      img.onerror = () => resolve(result.slice(0, 600000));
+      img.onerror = () =>
+        reject(new Error('Image decode nahi ho saki. Naya gallery screenshot select karein.'));
       img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-        const width = Math.max(1, Math.round((img.width || maxDim) * scale));
-        const height = Math.max(1, Math.round((img.height || maxDim) * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(result.slice(0, 600000));
+        const compressed = encodeCanvasUnderLimit(img, maxWidth, quality, maxBytes);
+        if (!compressed) {
+          reject(new Error('Image compress nahi ho saki. Dobara koshish karein.'));
           return;
         }
-        ctx.drawImage(img, 0, 0, width, height);
-        const compressed = canvas.toDataURL('image/jpeg', quality);
-        resolve(compressed.length <= 640000 ? compressed : compressed.slice(0, 640000));
+        resolve(compressed);
       };
       img.src = result;
     };

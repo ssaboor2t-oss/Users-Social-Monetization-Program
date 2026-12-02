@@ -624,14 +624,24 @@ function mapFsPayout(fp: fsService.FsPayout): WithdrawalRequest {
   };
 }
 
+export type EarnDashboardSection = 'EARN' | 'PROMOTE' | 'TEAM' | 'WALLET_SUPPORT';
+
 export function useEarnDashboard(params: {
   userId: string | null;
   userName: string | null;
   userEmail: string | null;
   deviceId: string;
   isFirebaseUser: boolean;
+  activeSection?: EarnDashboardSection;
 }) {
-  const { userId, userName, userEmail, deviceId, isFirebaseUser } = params;
+  const {
+    userId,
+    userName,
+    userEmail,
+    deviceId,
+    isFirebaseUser,
+    activeSection = 'EARN',
+  } = params;
 
   const [tasks, setTasks] = useState<EarningTask[]>(INITIAL_TASKS);
   const [activeBannerAds, setActiveBannerAds] = useState<SponsoredBannerAd[]>([]);
@@ -649,6 +659,10 @@ export function useEarnDashboard(params: {
   const submittedTaskIdsRef = useRef<Set<string>>(new Set());
   const submittedImageHashesRef = useRef<Set<string>>(new Set());
   const hasFirestoreFeedRef = useRef(false);
+  const fetchedFeedUidRef = useRef<string | null>(null);
+  const fetchedSubmissionsUidRef = useRef<string | null>(null);
+  const fetchedReferralsUidRef = useRef<string | null>(null);
+  const fetchedPayoutsUidRef = useRef<string | null>(null);
   const pricingPlansRef = useRef<adminApi.PricingPlanDto[]>([]);
   const walletRef = useRef(walletState);
   walletRef.current = walletState;
@@ -657,11 +671,15 @@ export function useEarnDashboard(params: {
   const userEmailRef = useRef(userEmail);
   userEmailRef.current = userEmail;
 
-  // Reset per-account wallet when userId changes
+  // Reset per-account wallet & on-demand fetch caches when userId changes
   useEffect(() => {
     submittedTaskIdsRef.current.clear();
     submittedImageHashesRef.current.clear();
     hasFirestoreFeedRef.current = false;
+    fetchedFeedUidRef.current = null;
+    fetchedSubmissionsUidRef.current = null;
+    fetchedReferralsUidRef.current = null;
+    fetchedPayoutsUidRef.current = null;
     setWalletState(buildDefaultWalletState(Boolean(userId), userId));
     setTasks(INITIAL_TASKS);
     setActiveBannerAds([]);
@@ -725,7 +743,216 @@ export function useEarnDashboard(params: {
     );
   }, []);
 
-  // Firestore real-time streams (authenticated Firebase user only; REST API serves fallback/public feed)
+  const applyActiveFeedCampaigns = useCallback((feedItems: fsService.FsActiveFeedCampaign[]) => {
+    hasFirestoreFeedRef.current = true;
+    const w = walletRef.current;
+    const activeItems = feedItems
+      .filter((i) => i.status.toLowerCase() === 'active' && !i.autoHidden)
+      .sort((a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign));
+
+    const bannerAds: SponsoredBannerAd[] = activeItems
+      .filter(
+        (i) =>
+          i.serviceId.toLowerCase() === 'static-banner-ad-7d' ||
+          i.platform.toLowerCase() === 'banner_ads'
+      )
+      .map((item) => ({
+        id: item.id,
+        title: item.title || 'Featured Brand Promotion',
+        sponsorName: item.channelOrAppName || `Boss Sponsor #${item.id}`,
+        targetUrl: item.targetUrl,
+        isBoostedCampaign: item.isBoostedCampaign,
+      }));
+    setActiveBannerAds(bannerAds);
+
+    const mappedTasks: EarningTask[] = activeItems
+      .filter(
+        (i) =>
+          i.serviceId.toLowerCase() !== 'static-banner-ad-7d' &&
+          i.platform.toLowerCase() !== 'banner_ads'
+      )
+      .map((item) => {
+        const category = resolveTaskCategory(item.serviceId, item.platform);
+        const limitGroup = mapServiceToLimitGroup(item.serviceId, category);
+        const planDto = pricingPlansRef.current.find(
+          (p) => p.id.toLowerCase() === (item.serviceId || '').toLowerCase()
+        );
+        const matchedType = findCampaignTypeByServiceId(item.serviceId);
+        const reward = calculateEarnerTaskRewardPKR({
+          ratePerActionPKR: planDto?.ratePerActionPKR ?? matchedType?.basePricePkr,
+          userSharePKR: planDto?.userSharePKR,
+          userRewardPKR: item.userRewardPKR,
+          fallbackGroupRewardPKR: w.dailyRewardMap[limitGroup],
+        });
+        const maxPerDay = w.dailyLimitMaxMap[limitGroup];
+        const maxEarn = roundPkr(maxPerDay * reward);
+        const isGift =
+          item.isGiftCampaign ||
+          item.paymentMethod.toLowerCase() === 'admin free gift' ||
+          item.chargedAmountPKR === 0;
+        const urls = normalizeTargetUrlsList(item.targetUrls, item.targetUrl);
+        const selectedUrl = pickRandomTargetUrl(urls, item.targetUrl);
+        const isVideoSvc =
+          category === TaskCategory.YOUTUBE_VIDEO ||
+          supportsMultipleVideoLinks(item.serviceId);
+        return {
+          id: `campaign_${item.id}`,
+          title: item.title || `Live Campaign: ${selectedUrl.slice(0, 28)}...`,
+          description: `Live Client Campaign (${item.currentProgress}/${item.targetQuantity}): Complete action honestly & attach original proof.`,
+          category,
+          dailyLimitGroup: limitGroup,
+          rewardPkr: reward,
+          sponsorName: item.channelOrAppName || `Boss Client #${item.id}`,
+          targetUrl: selectedUrl,
+          targetUrls: urls.length > 0 ? urls : undefined,
+          serviceId: item.serviceId || 'yt-views-60s',
+          packageName:
+            category === TaskCategory.APP_DOWNLOAD || category === TaskCategory.PLAY_STORE_TESTER
+              ? 'com.google.android.youtube'
+              : null,
+          isCompleted: submittedTaskIdsRef.current.has(`campaign_${item.id}`),
+          isPendingVerification: false,
+          isBoostedCampaign: item.isBoostedCampaign,
+          isGiftCampaign: isGift,
+          durationSeconds:
+            item.serviceId?.toLowerCase() === 'yt-views-120s'
+              ? 120
+              : item.serviceId?.toLowerCase() === 'yt-views-60s' || category === TaskCategory.FACEBOOK
+                ? 60
+                : 30,
+          isVideoTask: isVideoSvc,
+          isFollowOrSubscribeTask:
+            category === TaskCategory.YOUTUBE_SUBSCRIBE ||
+            category === TaskCategory.WHATSAPP ||
+            (item.serviceId || '').toLowerCase().includes('follow') ||
+            (item.serviceId || '').toLowerCase().includes('sub'),
+          platform: item.platform || undefined,
+          metric: matchedType?.unitLabel,
+          payoutBreakdownNote: `50% Share • Max ${maxPerDay}/day (Rs. ${Math.round(maxEarn)} max)`,
+        };
+      });
+
+    setTasks((current) => {
+      const nonCampaigns = current.filter((t) => !t.id.startsWith('campaign_'));
+      return [...mappedTasks, ...nonCampaigns].sort(
+        (a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign)
+      );
+    });
+  }, []);
+
+  const applyTaskSubmissions = useCallback((subs: Record<string, unknown>[]) => {
+    const statusByTaskId = new Map<string, 'completed' | 'pending'>();
+    subs.forEach((raw) => {
+      const cId = safeStr(raw.campaignId);
+      const tId = safeStr(raw.taskId) || (cId ? `campaign_${cId}` : '');
+      const hash = safeStr(raw.imageHash).toLowerCase();
+      if (hash) submittedImageHashesRef.current.add(hash);
+      const st = safeStr(raw.status).toUpperCase();
+      if (tId && (st === 'PENDING_VERIFICATION' || st === 'APPROVED')) {
+        submittedTaskIdsRef.current.add(tId);
+        if (cId) submittedTaskIdsRef.current.add(`campaign_${cId}`);
+        statusByTaskId.set(tId, st === 'APPROVED' ? 'completed' : 'pending');
+        if (cId) {
+          statusByTaskId.set(`campaign_${cId}`, st === 'APPROVED' ? 'completed' : 'pending');
+        }
+      }
+    });
+    if (statusByTaskId.size > 0) {
+      setTasks((prev) =>
+        prev.map((t) => {
+          const match = statusByTaskId.get(t.id);
+          if (!match) return t;
+          return match === 'completed'
+            ? { ...t, isCompleted: true, isPendingVerification: false }
+            : { ...t, isPendingVerification: true };
+        })
+      );
+    }
+  }, []);
+
+  const refreshEarnFeedAndSubmissions = useCallback(
+    async (force = false) => {
+      if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+        return;
+      }
+      const needFeed = force || fetchedFeedUidRef.current !== userId;
+      const needSubs = force || fetchedSubmissionsUidRef.current !== userId;
+      if (!needFeed && !needSubs) return;
+
+      if (needFeed) fetchedFeedUidRef.current = userId;
+      if (needSubs) fetchedSubmissionsUidRef.current = userId;
+
+      const [feedItems, subs] = await Promise.all([
+        needFeed ? fsService.fetchActiveFeedCampaignsOnce() : Promise.resolve(null),
+        needSubs ? fsService.fetchUserTaskSubmissionsOnce(userId) : Promise.resolve(null),
+      ]);
+
+      if (feedItems) applyActiveFeedCampaigns(feedItems);
+      if (subs) applyTaskSubmissions(subs);
+    },
+    [isFirebaseUser, userId, applyActiveFeedCampaigns, applyTaskSubmissions]
+  );
+
+  const refreshUserReferrals = useCallback(
+    async (force = false) => {
+      if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+        return;
+      }
+      if (!force && fetchedReferralsUidRef.current === userId) return;
+      fetchedReferralsUidRef.current = userId;
+      const fsReferrals = await fsService.fetchUserReferralsOnce(userId);
+      const mappedFriends: ReferralMember[] = fsReferrals.map((r) => ({
+        id: r.id,
+        name: r.refereeName || 'Boss Member',
+        status: r.status,
+        isActive: r.isActive,
+        referralBonusEarnedPKR: r.referralBonusEarnedPKR,
+        approvedTasksCount: r.approvedTasksCount,
+        joinedAtMillis: r.createdAt ? r.createdAt.toDate().getTime() : Date.now(),
+      }));
+      const qualifiedCount = mappedFriends.filter(
+        (m) => m.status === 'qualified' || m.approvedTasksCount >= 10
+      ).length;
+      setWalletState((current) => ({
+        ...current,
+        referralStatus: {
+          ...current.referralStatus,
+          totalInvited: Math.max(current.referralStatus.totalInvited, mappedFriends.length),
+          qualifiedReferees: Math.max(current.referralStatus.qualifiedReferees, qualifiedCount),
+          invitedFriends: mappedFriends,
+        },
+      }));
+    },
+    [isFirebaseUser, userId]
+  );
+
+  const refreshUserPayouts = useCallback(
+    async (force = false) => {
+      if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+        return;
+      }
+      if (!force && fetchedPayoutsUidRef.current === userId) return;
+      fetchedPayoutsUidRef.current = userId;
+      const fsPayouts = await fsService.fetchUserPayoutsOnce(userId);
+      const mapped = fsPayouts.map(mapFsPayout);
+      const activeBanner =
+        mapped.find(
+          (p) =>
+            p.status === WithdrawalStatus.PROCESSING ||
+            (p.status === WithdrawalStatus.APPROVED && p.remainingSeconds > 0)
+        ) || null;
+      setWalletState((current) => ({
+        ...current,
+        withdrawalHistory: mapped,
+        pendingWithdrawal: activeBanner,
+      }));
+    },
+    [isFirebaseUser, userId]
+  );
+
+  // Smart Firebase Sync:
+  // - One-time 1h localStorage-cached getDocs for pricingCatalog (no onSnapshot)
+  // - Lightweight visibility+idle-aware onSnapshot ONLY for userAccounts/{uid} & userWallets/{uid}
   useEffect(() => {
     if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
       return;
@@ -741,253 +968,101 @@ export function useEarnDashboard(params: {
       })
     );
 
+    void fsService.ensureUserWalletInitialized({
+      deviceId,
+      userName: userNameRef.current || 'Boss Earner',
+      userEmail: userEmailRef.current || '',
+      referredByCode: storage.getPendingReferralCode(),
+    });
+
     unsubs.push(
-      fsService.observeActiveFeedCampaigns((feedItems) => {
-        hasFirestoreFeedRef.current = true;
-        const w = walletRef.current;
-        const activeItems = feedItems
-          .filter((i) => i.status.toLowerCase() === 'active' && !i.autoHidden)
-          .sort((a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign));
-
-        const bannerAds: SponsoredBannerAd[] = activeItems
-          .filter(
-            (i) =>
-              i.serviceId.toLowerCase() === 'static-banner-ad-7d' ||
-              i.platform.toLowerCase() === 'banner_ads'
-          )
-          .map((item) => ({
-            id: item.id,
-            title: item.title || 'Featured Brand Promotion',
-            sponsorName: item.channelOrAppName || `Boss Sponsor #${item.id}`,
-            targetUrl: item.targetUrl,
-            isBoostedCampaign: item.isBoostedCampaign,
-          }));
-        setActiveBannerAds(bannerAds);
-
-        const mappedTasks: EarningTask[] = activeItems
-          .filter(
-            (i) =>
-              i.serviceId.toLowerCase() !== 'static-banner-ad-7d' &&
-              i.platform.toLowerCase() !== 'banner_ads'
-          )
-          .map((item) => {
-            const category = resolveTaskCategory(item.serviceId, item.platform);
-            const limitGroup = mapServiceToLimitGroup(item.serviceId, category);
-            const planDto = pricingPlansRef.current.find(
-              (p) => p.id.toLowerCase() === (item.serviceId || '').toLowerCase()
-            );
-            const matchedType = findCampaignTypeByServiceId(item.serviceId);
-            const reward = calculateEarnerTaskRewardPKR({
-              ratePerActionPKR: planDto?.ratePerActionPKR ?? matchedType?.basePricePkr,
-              userSharePKR: planDto?.userSharePKR,
-              userRewardPKR: item.userRewardPKR,
-              fallbackGroupRewardPKR: w.dailyRewardMap[limitGroup],
-            });
-            const maxPerDay = w.dailyLimitMaxMap[limitGroup];
-            const maxEarn = roundPkr(maxPerDay * reward);
-            const isGift =
-              item.isGiftCampaign ||
-              item.paymentMethod.toLowerCase() === 'admin free gift' ||
-              item.chargedAmountPKR === 0;
-            const urls = normalizeTargetUrlsList(item.targetUrls, item.targetUrl);
-            const selectedUrl = pickRandomTargetUrl(urls, item.targetUrl);
-            const isVideoSvc =
-              category === TaskCategory.YOUTUBE_VIDEO ||
-              supportsMultipleVideoLinks(item.serviceId);
-            return {
-              id: `campaign_${item.id}`,
-              title: item.title || `Live Campaign: ${selectedUrl.slice(0, 28)}...`,
-              description: `Live Client Campaign (${item.currentProgress}/${item.targetQuantity}): Complete action honestly & attach original proof.`,
-              category,
-              dailyLimitGroup: limitGroup,
-              rewardPkr: reward,
-              sponsorName: item.channelOrAppName || `Boss Client #${item.id}`,
-              targetUrl: selectedUrl,
-              targetUrls: urls.length > 0 ? urls : undefined,
-              serviceId: item.serviceId || 'yt-views-60s',
-              packageName:
-                category === TaskCategory.APP_DOWNLOAD || category === TaskCategory.PLAY_STORE_TESTER
-                  ? 'com.google.android.youtube'
-                  : null,
-              isCompleted: submittedTaskIdsRef.current.has(`campaign_${item.id}`),
-              isPendingVerification: false,
-              isBoostedCampaign: item.isBoostedCampaign,
-              isGiftCampaign: isGift,
-              durationSeconds:
-                item.serviceId?.toLowerCase() === 'yt-views-120s'
-                  ? 120
-                  : item.serviceId?.toLowerCase() === 'yt-views-60s' || category === TaskCategory.FACEBOOK
-                    ? 60
-                    : 30,
-              isVideoTask: isVideoSvc,
-              isFollowOrSubscribeTask:
-                category === TaskCategory.YOUTUBE_SUBSCRIBE ||
-                category === TaskCategory.WHATSAPP ||
-                (item.serviceId || '').toLowerCase().includes('follow') ||
-                (item.serviceId || '').toLowerCase().includes('sub'),
-              platform: item.platform || undefined,
-              metric: matchedType?.unitLabel,
-              payoutBreakdownNote: `50% Share • Max ${maxPerDay}/day (Rs. ${Math.round(maxEarn)} max)`,
-            };
-          });
-
-        setTasks((current) => {
-          const nonCampaigns = current.filter((t) => !t.id.startsWith('campaign_'));
-          return [...mappedTasks, ...nonCampaigns].sort(
-            (a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign)
-          );
-        });
+      fsService.observeUserAccount(userId, (account) => {
+        setWalletState((prev) => ({ ...prev, isSuspended: account?.isSuspended === true }));
       })
     );
 
-      void fsService.ensureUserWalletInitialized({
-        deviceId,
-        userName: userNameRef.current || 'Boss Earner',
-        userEmail: userEmailRef.current || '',
-        referredByCode: storage.getPendingReferralCode(),
-      });
-
-      unsubs.push(
-        fsService.observeUserAccount(userId, (account) => {
-          setWalletState((prev) => ({ ...prev, isSuspended: account?.isSuspended === true }));
-        })
-      );
-
-      unsubs.push(
-        fsService.observeUserWallet(userId, (fsWallet) => {
-          if (!fsWallet) return;
-          const todayDate = currentPktDateString();
-          const isNewDay = Boolean(fsWallet.todayLastActiveDate) && fsWallet.todayLastActiveDate !== todayDate;
-          const mappedCounts: Partial<Record<DailyLimitGroup, number>> = {};
-          if (!isNewDay) {
-            Object.entries(fsWallet.dailyTaskCounts || {}).forEach(([k, count]) => {
-              const g =
-                Object.values(DailyLimitGroup).find((dg) => dg.toLowerCase() === k.toLowerCase()) ||
-                mapSingleTaskPlanToGroup(k);
-              if (g) {
-                mappedCounts[g] = (mappedCounts[g] || 0) + count;
-              }
-            });
-          } else {
-            void fsService.updateUserWalletDailyActivity({
-              todayCompletedTasks: 0,
-              todayLastActiveDate: todayDate,
-              dailyTaskCounts: {},
-              deviceId,
-            });
-          }
-          setWalletState((current) => {
-            const unlocked =
-              current.hasPurchasedMin200Package || fsWallet.hasPurchasedMin200Package === true;
-            return {
-              ...current,
-              balancePkr: fsWallet.balancePKR,
-              pendingEarningsPkr: fsWallet.pendingEarningsPKR,
-              totalLifetimeEarnedPkr: fsWallet.totalEarnedPKR,
-              completedTasksCount: fsWallet.approvedTasksCount,
-              hasPurchasedMin200Package: unlocked,
-              isDepositVerified: unlocked,
-              todayCompletedTasks: isNewDay ? 0 : fsWallet.todayCompletedTasks,
-              todayLastActiveDate: fsWallet.todayLastActiveDate || todayDate,
-              dailyTaskCounts: isNewDay
-                ? {}
-                : Object.keys(mappedCounts).length > 0
-                  ? mappedCounts
-                  : current.dailyTaskCounts,
-              unfollowPenaltyCount: fsWallet.unfollowPenaltyCount,
-              totalFinesDeductedPkr: fsWallet.totalFinesDeductedPKR,
-              referralStatus: {
-                ...current.referralStatus,
-                referralCode: fsWallet.referralCode || current.referralStatus.referralCode,
-                totalInvited: fsWallet.totalReferralsCount,
-                qualifiedReferees: fsWallet.activeReferees,
-                joiningBonusUnlockedPkr: fsWallet.referralBonusEarnedPKR,
-                lifetimeCommissionPkr: fsWallet.referralCommissionPKR,
-              },
-            };
-          });
-        })
-      );
-
-      unsubs.push(
-        fsService.observeUserReferrals(userId, (fsReferrals) => {
-          const mappedFriends: ReferralMember[] = fsReferrals.map((r) => ({
-            id: r.id,
-            name: r.refereeName || 'Boss Member',
-            status: r.status,
-            isActive: r.isActive,
-            referralBonusEarnedPKR: r.referralBonusEarnedPKR,
-            approvedTasksCount: r.approvedTasksCount,
-            joinedAtMillis: r.createdAt ? r.createdAt.toDate().getTime() : Date.now(),
-          }));
-          const qualifiedCount = mappedFriends.filter(
-            (m) => m.status === 'qualified' || m.approvedTasksCount >= 10
-          ).length;
-          setWalletState((current) => ({
-            ...current,
-            referralStatus: {
-              ...current.referralStatus,
-              totalInvited: Math.max(current.referralStatus.totalInvited, mappedFriends.length),
-              qualifiedReferees: Math.max(current.referralStatus.qualifiedReferees, qualifiedCount),
-              invitedFriends: mappedFriends,
-            },
-          }));
-        })
-      );
-
-      unsubs.push(
-        fsService.observeUserPayouts(userId, (fsPayouts) => {
-          const mapped = fsPayouts.map(mapFsPayout);
-          const activeBanner =
-            mapped.find(
-              (p) =>
-                p.status === WithdrawalStatus.PROCESSING ||
-                (p.status === WithdrawalStatus.APPROVED && p.remainingSeconds > 0)
-            ) || null;
-          setWalletState((current) => ({
-            ...current,
-            withdrawalHistory: mapped,
-            pendingWithdrawal: activeBanner,
-          }));
-        })
-      );
-
-      unsubs.push(
-        fsService.observeUserTaskSubmissions(userId, (subs) => {
-          const statusByTaskId = new Map<string, 'completed' | 'pending'>();
-          subs.forEach((raw) => {
-            const cId = safeStr(raw.campaignId);
-            const tId = safeStr(raw.taskId) || (cId ? `campaign_${cId}` : '');
-            const hash = safeStr(raw.imageHash).toLowerCase();
-            if (hash) submittedImageHashesRef.current.add(hash);
-            const st = safeStr(raw.status).toUpperCase();
-            if (tId && (st === 'PENDING_VERIFICATION' || st === 'APPROVED')) {
-              submittedTaskIdsRef.current.add(tId);
-              if (cId) submittedTaskIdsRef.current.add(`campaign_${cId}`);
-              statusByTaskId.set(tId, st === 'APPROVED' ? 'completed' : 'pending');
-              if (cId) {
-                statusByTaskId.set(`campaign_${cId}`, st === 'APPROVED' ? 'completed' : 'pending');
-              }
+    unsubs.push(
+      fsService.observeUserWallet(userId, (fsWallet) => {
+        if (!fsWallet) return;
+        const todayDate = currentPktDateString();
+        const isNewDay =
+          Boolean(fsWallet.todayLastActiveDate) && fsWallet.todayLastActiveDate !== todayDate;
+        const mappedCounts: Partial<Record<DailyLimitGroup, number>> = {};
+        if (!isNewDay) {
+          Object.entries(fsWallet.dailyTaskCounts || {}).forEach(([k, count]) => {
+            const g =
+              Object.values(DailyLimitGroup).find((dg) => dg.toLowerCase() === k.toLowerCase()) ||
+              mapSingleTaskPlanToGroup(k);
+            if (g) {
+              mappedCounts[g] = (mappedCounts[g] || 0) + count;
             }
           });
-          if (statusByTaskId.size > 0) {
-            setTasks((prev) =>
-              prev.map((t) => {
-                const match = statusByTaskId.get(t.id);
-                if (!match) return t;
-                return match === 'completed'
-                  ? { ...t, isCompleted: true, isPendingVerification: false }
-                  : { ...t, isPendingVerification: true };
-              })
-            );
-          }
-        })
-      );
+        } else {
+          void fsService.updateUserWalletDailyActivity({
+            todayCompletedTasks: 0,
+            todayLastActiveDate: todayDate,
+            dailyTaskCounts: {},
+            deviceId,
+          });
+        }
+        setWalletState((current) => {
+          const unlocked =
+            current.hasPurchasedMin200Package || fsWallet.hasPurchasedMin200Package === true;
+          return {
+            ...current,
+            balancePkr: fsWallet.balancePKR,
+            pendingEarningsPkr: fsWallet.pendingEarningsPKR,
+            totalLifetimeEarnedPkr: fsWallet.totalEarnedPKR,
+            completedTasksCount: fsWallet.approvedTasksCount,
+            hasPurchasedMin200Package: unlocked,
+            isDepositVerified: unlocked,
+            todayCompletedTasks: isNewDay ? 0 : fsWallet.todayCompletedTasks,
+            todayLastActiveDate: fsWallet.todayLastActiveDate || todayDate,
+            dailyTaskCounts: isNewDay
+              ? {}
+              : Object.keys(mappedCounts).length > 0
+                ? mappedCounts
+                : current.dailyTaskCounts,
+            unfollowPenaltyCount: fsWallet.unfollowPenaltyCount,
+            totalFinesDeductedPkr: fsWallet.totalFinesDeductedPKR,
+            referralStatus: {
+              ...current.referralStatus,
+              referralCode: fsWallet.referralCode || current.referralStatus.referralCode,
+              totalInvited: fsWallet.totalReferralsCount,
+              qualifiedReferees: fsWallet.activeReferees,
+              joiningBonusUnlockedPkr: fsWallet.referralBonusEarnedPKR,
+              lifetimeCommissionPkr: fsWallet.referralCommissionPKR,
+            },
+          };
+        });
+      })
+    );
 
     return () => {
       unsubs.forEach((u) => u());
     };
   }, [userId, deviceId, isFirebaseUser, syncLimitsFromPricingPlans]);
+
+  // On-demand section hydration: fetch heavy lists only when user opens that tab/section
+  useEffect(() => {
+    if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+      return;
+    }
+    if (activeSection === 'EARN') {
+      void refreshEarnFeedAndSubmissions(false);
+    } else if (activeSection === 'TEAM') {
+      void refreshUserReferrals(false);
+    } else if (activeSection === 'WALLET_SUPPORT') {
+      void refreshUserPayouts(false);
+    }
+  }, [
+    activeSection,
+    isFirebaseUser,
+    userId,
+    refreshEarnFeedAndSubmissions,
+    refreshUserReferrals,
+    refreshUserPayouts,
+  ]);
 
   // API hydration
   useEffect(() => {
@@ -1107,7 +1182,7 @@ export function useEarnDashboard(params: {
       if (targetUid) {
         const [walletResp, payouts] = await Promise.all([
           adminApi.fetchUserWalletResponse(targetUid),
-          adminApi.fetchUserPayouts(targetUid),
+          isFirebaseUser ? Promise.resolve([]) : adminApi.fetchUserPayouts(targetUid),
         ]);
         if (cancelled) return;
         const wDto = walletResp?.wallet;
@@ -1567,6 +1642,9 @@ export function useEarnDashboard(params: {
           setTasks((prev) =>
             prev.map((t) => (t.id === task.id ? { ...t, isPendingVerification: true } : t))
           );
+          if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
+            void refreshEarnFeedAndSubmissions(true);
+          }
           setActiveTask(null);
           setHasLaunchedExternalLink(false);
           setVerificationError(null);
@@ -1658,9 +1736,22 @@ export function useEarnDashboard(params: {
         proofUrl: task.targetUrl,
         proofNotes: `Master Plan V2 Client Verified: ${task.title}`,
       });
+      if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
+        void refreshEarnFeedAndSubmissions(true);
+      }
+
       return true;
     },
-    [userId, userName, userEmail, deviceId, isFirebaseUser, supportInfo, rolloverDailyLimitsIfNeeded]
+    [
+      userId,
+      userName,
+      userEmail,
+      deviceId,
+      isFirebaseUser,
+      supportInfo,
+      rolloverDailyLimitsIfNeeded,
+      refreshEarnFeedAndSubmissions,
+    ]
   );
 
   const applyUnfollowPenalty = useCallback((taskTitle = 'Channel / Page') => {
@@ -1691,8 +1782,11 @@ export function useEarnDashboard(params: {
       );
       return;
     }
+    if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
+      void refreshUserPayouts(true);
+    }
     setShowWithdrawalDialog(true);
-  }, [supportInfo]);
+  }, [supportInfo, isFirebaseUser, userId, refreshUserPayouts]);
 
   const initiateWithdrawal = useCallback(
     async (
@@ -1783,6 +1877,9 @@ export function useEarnDashboard(params: {
             userName: resolvedName,
             userEmail: resolvedEmail,
           })
+          .then(() => {
+            void refreshUserPayouts(true);
+          })
           .catch(() => {});
       }
 
@@ -1811,7 +1908,7 @@ export function useEarnDashboard(params: {
         // local state & Firestore already saved
       }
     },
-    [userId, userName, userEmail, isFirebaseUser, supportInfo]
+    [userId, userName, userEmail, isFirebaseUser, supportInfo, refreshUserPayouts]
   );
 
   return {

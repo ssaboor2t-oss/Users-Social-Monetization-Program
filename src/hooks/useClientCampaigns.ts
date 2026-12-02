@@ -186,8 +186,18 @@ export function useClientCampaigns(params: {
   userEmail: string | null;
   deviceId: string;
   isFirebaseUser: boolean;
+  isActiveTab?: boolean;
+  externalIsSuspended?: boolean;
 }) {
-  const { userId, userName, userEmail, deviceId, isFirebaseUser } = params;
+  const {
+    userId,
+    userName,
+    userEmail,
+    deviceId,
+    isFirebaseUser,
+    isActiveTab = false,
+    externalIsSuspended = false,
+  } = params;
 
   const [serverPricingPlans, setServerPricingPlans] = useState<adminApi.PricingPlanDto[]>([]);
   const [serverQuote, setServerQuote] = useState<adminApi.PricingQuoteDto | null>(null);
@@ -203,7 +213,7 @@ export function useClientCampaigns(params: {
   const [targetCount, setTargetCount] = useState(CAMPAIGN_TYPES[1].minCount);
   const [targetCountString, setTargetCountString] = useState(String(CAMPAIGN_TYPES[1].minCount));
   const [isBoosted, setIsBoosted] = useState(false);
-  const [isSuspended, setIsSuspended] = useState(false);
+  const isSuspended = Boolean(externalIsSuspended);
   const [showPaymentDialog, setShowPaymentDialog] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [autoApprovalState, setAutoApprovalState] = useState<AutoApprovalState>({ kind: 'idle' });
@@ -212,12 +222,14 @@ export function useClientCampaigns(params: {
   );
 
   const pollingCancelRef = useRef(false);
+  const fetchedCampaignsUidRef = useRef<string | null>(null);
   const autoApprovalRef = useRef(autoApprovalState);
   autoApprovalRef.current = autoApprovalState;
   const serverPricingPlansRef = useRef<adminApi.PricingPlanDto[]>(serverPricingPlans);
   serverPricingPlansRef.current = serverPricingPlans;
 
   useEffect(() => {
+    fetchedCampaignsUidRef.current = null;
     setCampaigns(userId ? [] : DEMO_INITIAL_CAMPAIGNS);
   }, [userId]);
 
@@ -262,96 +274,103 @@ export function useClientCampaigns(params: {
     [subtotalPrice, taxPrice, boostFee]
   );
 
-  // Live Firestore pricing & campaigns observers (authenticated Firebase user only)
+  const refreshUserCampaigns = useCallback(
+    async (force = false) => {
+      if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+        return;
+      }
+      if (!force && fetchedCampaignsUidRef.current === userId) return;
+      fetchedCampaignsUidRef.current = userId;
+
+      const fsCampaigns = await fsService.fetchUserCampaignsOnce(userId);
+      const mapped: ClientCampaign[] = fsCampaigns.map((fc) => {
+        const type = findCampaignTypeByServiceId(fc.serviceId) || CAMPAIGN_TYPES[1];
+        const plan = resolvePlanStable(type);
+        const s = fc.status.toLowerCase();
+        const status =
+          s === 'active' || s === 'running'
+            ? CampaignStatus.RUNNING
+            : s === 'completed'
+              ? CampaignStatus.COMPLETED
+              : CampaignStatus.PENDING_VERIFICATION;
+        const isGift =
+          fc.isGiftCampaign ||
+          fc.paymentMethod.toLowerCase() === 'admin free gift' ||
+          fc.chargedAmountPKR === 0;
+        const urls = normalizeTargetUrlsList(fc.targetUrls, fc.targetUrl);
+        return {
+          id: fc.id,
+          type,
+          targetUrl: urls[0] || fc.targetUrl,
+          targetUrls: urls.length > 0 ? urls : undefined,
+          targetCount: Math.max(1, fc.targetQuantity),
+          deliveredCount: Math.max(0, fc.currentProgress),
+          subtotalPkr: fc.basePricePKR,
+          taxPercent: fc.taxPercent ?? plan.taxPercent,
+          taxPkr: fc.taxAmountPKR,
+          isBoosted: fc.isBoostedCampaign,
+          boostFeePkr: fc.boostingFeePKR,
+          totalPricePkr: fc.totalPayablePKR,
+          chargedAmountPKR: fc.chargedAmountPKR ?? fc.totalPayablePKR,
+          isGiftCampaign: isGift,
+          paymentMethod: fc.paymentMethod || (isGift ? 'Admin Free Gift' : 'Easypaisa Wallet'),
+          senderAccountTitle: fc.senderAccountTitle || fc.clientName,
+          senderAccountNumber: fc.senderAccountNumber,
+          transactionId: fc.transactionId,
+          receiptUploaded: Boolean(fc.paymentProofImage || fc.paymentReceiptUrl),
+          receiptUri: fc.paymentReceiptUrl || fc.paymentProofImage || null,
+          status,
+          createdAtMillis: fc.createdAt ? fc.createdAt.toDate().getTime() : Date.now(),
+        };
+      });
+      setCampaigns(mapped);
+
+      const curPoll = autoApprovalRef.current;
+      if (curPoll.kind === 'polling') {
+        const liveMatch = mapped.find(
+          (c) =>
+            (c.id.toLowerCase() === curPoll.campaignId.toLowerCase() ||
+              c.transactionId.toLowerCase() === curPoll.transactionId.toLowerCase()) &&
+            c.status === CampaignStatus.RUNNING
+        );
+        if (liveMatch) {
+          pollingCancelRef.current = true;
+          setAutoApprovalState({
+            kind: 'verified',
+            campaignId: liveMatch.id,
+            transactionId: liveMatch.transactionId,
+            serviceTitle: liveMatch.type.title,
+            targetQuantity: liveMatch.targetCount,
+            message: '✅ Payment Verified! Aapki campaign live chal chuki hai!',
+          });
+        }
+      }
+    },
+    [isFirebaseUser, userId, resolvePlanStable]
+  );
+
+  // One-time 1h localStorage-cached Firestore pricing catalog (no onSnapshot)
   useEffect(() => {
     if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
       return;
     }
-    const unsubs: (() => void)[] = [];
-    unsubs.push(
-      fsService.observePricingCatalog((fsPlans) => {
-        const active = fsPlans.filter((p) => p.isActive);
-        if (active.length) {
-          setServerPricingPlans(active);
-        }
-      })
-    );
-
-    unsubs.push(
-      fsService.observeUserAccount(userId, (account) => {
-        setIsSuspended(account?.isSuspended === true);
-      })
-    );
-      unsubs.push(
-        fsService.observeUserCampaigns(userId, (fsCampaigns) => {
-          const mapped: ClientCampaign[] = fsCampaigns.map((fc) => {
-            const type = findCampaignTypeByServiceId(fc.serviceId) || CAMPAIGN_TYPES[1];
-            const plan = resolvePlanStable(type);
-            const s = fc.status.toLowerCase();
-            const status =
-              s === 'active' || s === 'running'
-                ? CampaignStatus.RUNNING
-                : s === 'completed'
-                  ? CampaignStatus.COMPLETED
-                  : CampaignStatus.PENDING_VERIFICATION;
-            const isGift =
-              fc.isGiftCampaign ||
-              fc.paymentMethod.toLowerCase() === 'admin free gift' ||
-              fc.chargedAmountPKR === 0;
-            const urls = normalizeTargetUrlsList(fc.targetUrls, fc.targetUrl);
-            return {
-              id: fc.id,
-              type,
-              targetUrl: urls[0] || fc.targetUrl,
-              targetUrls: urls.length > 0 ? urls : undefined,
-              targetCount: Math.max(1, fc.targetQuantity),
-              deliveredCount: Math.max(0, fc.currentProgress),
-              subtotalPkr: fc.basePricePKR,
-              taxPercent: fc.taxPercent ?? plan.taxPercent,
-              taxPkr: fc.taxAmountPKR,
-              isBoosted: fc.isBoostedCampaign,
-              boostFeePkr: fc.boostingFeePKR,
-              totalPricePkr: fc.totalPayablePKR,
-              chargedAmountPKR: fc.chargedAmountPKR ?? fc.totalPayablePKR,
-              isGiftCampaign: isGift,
-              paymentMethod: fc.paymentMethod || (isGift ? 'Admin Free Gift' : 'Easypaisa Wallet'),
-              senderAccountTitle: fc.senderAccountTitle || fc.clientName,
-              senderAccountNumber: fc.senderAccountNumber,
-              transactionId: fc.transactionId,
-              receiptUploaded: Boolean(fc.paymentProofImage || fc.paymentReceiptUrl),
-              receiptUri: fc.paymentReceiptUrl || fc.paymentProofImage || null,
-              status,
-              createdAtMillis: fc.createdAt ? fc.createdAt.toDate().getTime() : Date.now(),
-            };
-          });
-          setCampaigns(mapped);
-
-          const curPoll = autoApprovalRef.current;
-          if (curPoll.kind === 'polling') {
-            const liveMatch = mapped.find(
-              (c) =>
-                (c.id.toLowerCase() === curPoll.campaignId.toLowerCase() ||
-                  c.transactionId.toLowerCase() === curPoll.transactionId.toLowerCase()) &&
-                c.status === CampaignStatus.RUNNING
-            );
-            if (liveMatch) {
-              pollingCancelRef.current = true;
-              setAutoApprovalState({
-                kind: 'verified',
-                campaignId: liveMatch.id,
-                transactionId: liveMatch.transactionId,
-                serviceTitle: liveMatch.type.title,
-                targetQuantity: liveMatch.targetCount,
-                message: '✅ Payment Verified! Aapki campaign live chal chuki hai!',
-              });
-            }
-          }
-        })
-      );
+    const unsub = fsService.observePricingCatalog((fsPlans) => {
+      const active = fsPlans.filter((p) => p.isActive);
+      if (active.length) {
+        setServerPricingPlans(active);
+      }
+    });
     return () => {
-      unsubs.forEach((u) => u());
+      unsub();
     };
-  }, [userId, isFirebaseUser, resolvePlanStable]);
+  }, [userId, isFirebaseUser]);
+
+  // On-demand campaign history fetch ONLY when PROMOTE tab is opened
+  useEffect(() => {
+    if (isActiveTab && isFirebaseUser && userId && fsService.isCloudUserVerified(userId)) {
+      void refreshUserCampaigns(false);
+    }
+  }, [isActiveTab, isFirebaseUser, userId, refreshUserCampaigns]);
 
   // API Pricing & user campaigns fallback
   useEffect(() => {
@@ -692,6 +711,7 @@ export function useClientCampaigns(params: {
             localDocId
           );
           firestoreSaved = true;
+          void refreshUserCampaigns(true);
         } catch (err) {
           console.warn('Firestore pending campaign save warning:', err);
         }
@@ -753,6 +773,9 @@ export function useClientCampaigns(params: {
             isLive = true;
             break;
           }
+          if (isFirebaseUser && elapsed % 15 === 0) {
+            void refreshUserCampaigns(true);
+          }
         }
       }
 
@@ -795,6 +818,7 @@ export function useClientCampaigns(params: {
       userEmail,
       deviceId,
       markCampaignActive,
+      refreshUserCampaigns,
     ]
   );
 

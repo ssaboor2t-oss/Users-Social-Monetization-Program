@@ -21,6 +21,7 @@ import {
   supportsMultipleVideoLinks,
 } from '../types/models';
 import {
+  estimateDataUrlBytes,
   fileToCompressedDataUrl,
   formatPkr,
   formatSecondsMmSs,
@@ -227,13 +228,17 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     onClearVerificationError();
+    setAntiFraudWarning(null);
     try {
       const [hash, dataUrl] = await Promise.all([sha256File(file), fileToCompressedDataUrl(file)]);
+      const sizeKb = Math.max(1, Math.round(estimateDataUrlBytes(dataUrl) / 1024));
       setProofHash(hash);
       setProofBase64(dataUrl);
-      setProofLabel(`${file.name} (SHA-256: ${hash.slice(0, 10)}...)`);
-    } catch {
-      setAntiFraudWarning('Image load karne mein masla aaya. Dubara select karein.');
+      setProofLabel(`${file.name} (${sizeKb} KB • SHA-256: ${hash.slice(0, 10)}...)`);
+    } catch (err) {
+      setAntiFraudWarning(
+        err instanceof Error ? err.message : 'Image load karne mein masla aaya. Dubara select karein.'
+      );
     }
   };
 
