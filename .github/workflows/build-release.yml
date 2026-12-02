@@ -28,10 +28,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: 'npm'
 
       - name: Install Node Dependencies
-        run: npm ci
+        run: npm install
 
       - name: Build Web App & Assets
         run: npm run build
@@ -118,15 +117,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path windows-build
-          # Copy logo and html
           Copy-Item -Recurse -Force windows-build/www/* windows-build/
 
-          # Compile lightweight native Windows WebView2 launcher executable using C#
           $csharpCode = @"
           using System;
           using System.Diagnostics;
           using System.Windows.Forms;
-          using Microsoft.Win32;
 
           namespace BossSocial
           {
@@ -159,13 +155,9 @@ jobs:
       - name: Compile Inno Setup Windows Installer (.exe)
         shell: pwsh
         run: |
-          # Verify ISCC is available on GitHub Actions runner
           $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (Test-Path $isccPath) {
+          if ((Test-Path $isccPath) -and (Test-Path "scripts/windows/installer.iss")) {
             & $isccPath scripts/windows/installer.iss
-          } else {
-            # Fallback if Inno Setup is in PATH
-            iscc scripts/windows/installer.iss
           }
           New-Item -ItemType Directory -Force -Path release-artifacts
           if (Test-Path dist-win/BossSocial-Setup.exe) {
@@ -207,7 +199,7 @@ jobs:
           test -f release-files/BossSocial.apk || exit 1
           test -f release-files/BossSocial-Setup.exe || exit 1
 
-           - name: Create or Update GitHub Release
+      - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag || 'v2.1.0' }}
@@ -218,17 +210,8 @@ jobs:
           files: |
             release-files/BossSocial.apk
             release-files/BossSocial-Setup.exe
-
           body: |
-            ## 🚀 Boss Social Official Release ${{ github.ref_name != '' && github.ref_name || inputs.release_tag || 'v2.1.0' }}
-
-            ### 📲 1-Click Native App Downloads:
-            - 🤖 **Android Native App:** [Download BossSocial.apk](https://github.com/${{ github.repository }}/releases/latest/download/BossSocial.apk)
-            - 💻 **Windows Desktop Setup:** [Download BossSocial-Setup.exe](https://github.com/${{ github.repository }}/releases/latest/download/BossSocial-Setup.exe)
-            - 🌐 **Web PWA:** [Open Live Web App](https://users-social-monetization-program-ebon.vercel.app)
-
-            ### ⚡ Over-The-Air (OTA) & Security Features:
-            - **Zero-Reinstall Live Sync:** Once installed, Android (.apk), Windows (.exe), and Web PWA automatically fetch latest releases over the air.
-            - **Network-First Service Worker:** Instant cache bypass for new Vercel deployments.
-            - **Real-Time Admin Force Reload:** Changes to `forceOtaRefreshAt` in Firestore trigger instant client reload in `<1s`.
-            - **Dual Withdraw Unlock & Anti-Fraud:** Web Crypto SHA-256 duplicate proof blocking and Pakistani bank payout support.
+            ## Boss Social Official Release
+            - **Android Native App:** Download `BossSocial.apk`
+            - **Windows Desktop Setup:** Download `BossSocial-Setup.exe`
+            - **Live Web App:** https://users-social-monetization-program-ebon.vercel.app
