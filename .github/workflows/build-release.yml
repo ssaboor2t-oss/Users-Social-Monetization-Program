@@ -30,14 +30,12 @@ jobs:
           distribution: 'temurin'
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Build Web App & Bundle into Android APK
         run: |
           set -e
           npm install --no-audit --no-fund --legacy-peer-deps
-          npm run build
+          node scripts/generate_version.mjs || true
+          npx vite build
 
           mkdir -p android-wrapper
           cp -r dist android-wrapper/www
@@ -109,7 +107,8 @@ jobs:
         run: |
           set -e
           npm install --no-audit --no-fund --legacy-peer-deps
-          npm run build
+          node scripts/generate_version.mjs || true
+          npx vite build
 
           mkdir -p electron-app/web-dist
           cp -r dist/* electron-app/web-dist/
