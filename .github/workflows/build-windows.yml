@@ -1,0 +1,133 @@
+name: Build Windows Setup EXE (Boss Social)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies & build web
+        run: |
+          npm install --legacy-peer-deps
+          npm run build
+
+      - name: Generate Windows .ico from Boss Social Logo
+        shell: bash
+        run: |
+          npm install png-to-ico --no-save
+          mkdir -p build
+          ICON_SRC=$(find public -maxdepth 2 \( -name "pwa-512x512.png" -o -name "icon.png" -o -name "logo.png" \) | head -n 1 || true)
+          if [ -n "$ICON_SRC" ]; then
+            node -e "const fs=require('fs'), mod=require('png-to-ico'), fn=mod.default||mod; fn('$ICON_SRC').then(buf=>fs.writeFileSync('build/icon.ico',buf));"
+          fi
+
+      - name: Ensure Electron Main Entry Exists
+        shell: bash
+        run: |
+          if [ ! -f "electron/main.cjs" ] && [ ! -f "electron/main.js" ]; then
+            mkdir -p electron
+            cat << 'EOF' > electron/main.cjs
+          const { app, BrowserWindow, shell } = require('electron');
+          const path = require('path');
+          const fs = require('fs');
+
+          const LIVE_URL = 'https://vercel.app';
+
+          function createWindow() {
+            const win = new BrowserWindow({
+              width: 1280,
+              height: 820,
+              minWidth: 900,
+              minHeight: 650,
+              title: 'Boss Social',
+              backgroundColor: '#071917',
+              autoHideMenuBar: true,
+              webPreferences: {
+                nodeIntegration: false,
+                contextIsolation: true,
+                partition: 'persist:bosssocial'
+              }
+            });
+
+            const localIndex = path.join(__dirname, '..', 'dist', 'index.html');
+            win.loadURL(LIVE_URL).catch(() => {
+              if (fs.existsSync(localIndex)) win.loadFile(localIndex);
+            });
+            win.webContents.on('did-fail-load', () => {
+              if (fs.existsSync(localIndex)) win.loadFile(localIndex);
+            });
+            win.webContents.setWindowOpenHandler(({ url }) => {
+              if (url.startsWith(LIVE_URL) || url.startsWith('file://') || url.includes('google.com')) {
+                return { action: 'allow' };
+              }
+              shell.openExternal(url);
+              return { action: 'deny' };
+            });
+          }
+
+          app.whenReady().then(createWindow);
+          app.on('window-all-closed', () => {
+            if (process.platform !== 'darwin') app.quit();
+          });
+          EOF
+          fi
+
+      - name: Build Windows NSIS Setup (.exe)
+        shell: bash
+        run: |
+          npm install electron electron-builder --save-dev --legacy-peer-deps
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json"));
+            pkg.main = fs.existsSync("electron/main.cjs") ? "electron/main.cjs" : "electron/main.js";
+            pkg.build = {
+              appId: "com.bosssocial.desktop",
+              productName: "Boss Social",
+              files: ["dist/**/*", "electron/**/*"],
+              win: {
+                target: [{ target: "nsis", arch: ["x64"] }],
+                ...(fs.existsSync("build/icon.ico") ? { icon: "build/icon.ico" } : {})
+              },
+              nsis: {
+                oneClick: false,
+                allowToChangeInstallationDirectory: true,
+                createDesktopShortcut: true,
+                createStartMenuShortcut: true,
+                ...(fs.existsSync("build/icon.ico") ? { installerIcon: "build/icon.ico", uninstallerIcon: "build/icon.ico" } : {})
+              }
+            };
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
+          '
+          npx electron-builder --win nsis --publish never
+          EXE_FILE=$(find dist -maxdepth 1 -name "*.exe" | head -n 1)
+          cp "$EXE_FILE" BossSocial-Setup.exe
+
+      - name: Upload BossSocial-Setup.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: BossSocial-Windows-Setup
+          path: BossSocial-Setup.exe
+
+      - name: Auto Release EXE to Latest
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.3.${{ github.run_number }}
+          name: Boss Social (Latest Auto-Build)
+          make_latest: true
+          files: BossSocial-Setup.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
