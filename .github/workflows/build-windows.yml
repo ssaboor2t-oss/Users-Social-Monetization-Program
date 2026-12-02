@@ -18,13 +18,16 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '20'
 
       - name: Install dependencies & build web
         shell: bash
         run: |
           npm install --legacy-peer-deps
-          npm run build
+          if [ -f "scripts/generate_version.mjs" ]; then
+            node scripts/generate_version.mjs
+          fi
+          npx vite build
 
       - name: Generate Windows .ico from Boss Social Logo
         shell: bash
@@ -46,7 +49,7 @@ jobs:
           const path = require('path');
           const fs = require('fs');
 
-          const LIVE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
+          const LIVE_URL = 'https://vercel.app';
 
           function createWindow() {
             const win = new BrowserWindow({
