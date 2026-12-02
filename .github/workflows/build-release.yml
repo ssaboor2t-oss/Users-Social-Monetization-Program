@@ -30,29 +30,22 @@ jobs:
           distribution: 'temurin'
           java-version: 17
 
-      - name: Build Live-Sync Android APK
+      - name: Build Web App & Bundle into Offline+OTA Android APK
         run: |
-          mkdir -p android-wrapper/www
+          npm ci || npm install
+          npm run build
+          mkdir -p android-wrapper
+          cp -r dist android-wrapper/www
           cd android-wrapper
           npm init -y
           npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-          cat << 'EOF' > www/index.html
-          <!DOCTYPE html>
-          <html>
-            <head><meta charset="utf-8"><title>Boss Social</title></head>
-            <body style="background:#071917;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
-              <h3>Connecting to Boss Social...</h3>
-              <script>window.location.replace("https://users-social-monetization-program-ebon.vercel.app");</script>
-            </body>
-          </html>
-          EOF
           cat << 'EOF' > capacitor.config.json
           {
             "appId": "com.bosssocial.app",
             "appName": "Boss Social",
             "webDir": "www",
             "server": {
-              "url": "https://users-social-monetization-program-ebon.vercel.app",
+              "url": "https://vercel.app",
               "cleartext": true,
               "allowNavigation": ["*"]
             }
@@ -92,10 +85,13 @@ jobs:
         with:
           node-version: 20
 
-      - name: Build Standalone Electron Portable EXE
+      - name: Build Web App & Bundle into NSIS Installer + Live OTA Windows EXE
         shell: bash
         run: |
+          npm ci || npm install
+          npm run build
           mkdir -p electron-app
+          cp -r dist electron-app/dist
           cd electron-app
           npm init -y
           npm install --save-dev electron@31 electron-builder@24
@@ -108,7 +104,7 @@ jobs:
           const path = require('path');
           const fs = require('fs');
 
-          const APP_URL = 'https://users-social-monetization-program-ebon.vercel.app';
+          const LIVE_URL = 'https://vercel.app';
 
           function createWindow() {
             const iconPath = path.join(__dirname, 'icon.png');
@@ -128,10 +124,21 @@ jobs:
               }
             });
 
-            win.loadURL(APP_URL);
+            const localIndex = path.join(__dirname, 'dist', 'index.html');
+            win.loadURL(LIVE_URL).catch(() => {
+              if (fs.existsSync(localIndex)) {
+                win.loadFile(localIndex);
+              }
+            });
+
+            win.webContents.on('did-fail-load', () => {
+              if (fs.existsSync(localIndex)) {
+                win.loadFile(localIndex);
+              }
+            });
 
             win.webContents.setWindowOpenHandler(({ url }) => {
-              if (url.startsWith(APP_URL) || url.includes('://google.com')) {
+              if (url.startsWith(LIVE_URL) || url.startsWith('file://') || url.includes('://google.com')) {
                 return { action: 'allow' };
               }
               shell.openExternal(url);
@@ -154,14 +161,21 @@ jobs:
             pkg.build = {
               appId: "com.bosssocial.desktop",
               productName: "BossSocial",
+              files: ["main.js", "dist/**/*", "icon.png"],
               win: {
-                target: "portable",
+                target: "nsis",
                 ...(fs.existsSync("icon.png") ? { icon: "icon.png" } : {})
+              },
+              nsis: {
+                oneClick: false,
+                allowToChangeInstallationDirectory: true,
+                createDesktopShortcut: true,
+                createStartMenuShortcut: true
               }
             };
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
           '
-          npx electron-builder --win portable
+          npx electron-builder --win nsis
           cp dist/BossSocial*.exe ../BossSocial-Setup.exe
 
       - name: Upload Windows EXE Artifact
