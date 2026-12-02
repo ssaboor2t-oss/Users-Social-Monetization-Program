@@ -25,20 +25,34 @@ jobs:
           node-version: 20
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: 17
 
-      - name: Build Web App & Bundle into Offline+OTA Android APK
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build Web App & Bundle into Android APK
         run: |
-          npm install --no-audit --no-fund
+          set -e
+          npm install --no-audit --no-fund --legacy-peer-deps
           npm run build
+
           mkdir -p android-wrapper
           cp -r dist android-wrapper/www
           cd android-wrapper
-          npm init -y
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+
+          cat << 'EOF' > package.json
+          {
+            "name": "boss-social-android",
+            "version": "2.3.0",
+            "private": true
+          }
+          EOF
+
+          npm install @capacitor/core@6.1.2 @capacitor/cli@6.1.2 @capacitor/android@6.1.2 --no-audit --no-fund
+
           cat << 'EOF' > capacitor.config.json
           {
             "appId": "com.bosssocial.app",
@@ -51,15 +65,20 @@ jobs:
             }
           }
           EOF
+
           npx cap add android
-          ICON_SRC=$(find ../public -maxdepth 3 \( -name "*512*.png" -o -name "*icon*.png" -o -name "*logo*.png" \) | head -n 1)
-          if [ -n "$ICON_SRC" ]; then
-            for dir in android/app/src/main/res/mipmap-*; do
-              cp "$ICON_SRC" "$dir/ic_launcher.png"
-              cp "$ICON_SRC" "$dir/ic_launcher_round.png"
-              cp "$ICON_SRC" "$dir/ic_launcher_foreground.png"
-            done
+
+          if [ -d "../public" ]; then
+            ICON_SRC=$(find ../public -maxdepth 3 \( -name "*512*.png" -o -name "*icon*.png" -o -name "*logo*.png" \) | head -n 1 || true)
+            if [ -n "$ICON_SRC" ]; then
+              for dir in android/app/src/main/res/mipmap-*; do
+                [ -d "$dir" ] && cp "$ICON_SRC" "$dir/ic_launcher.png"
+                [ -d "$dir" ] && cp "$ICON_SRC" "$dir/ic_launcher_round.png"
+                [ -d "$dir" ] && cp "$ICON_SRC" "$dir/ic_launcher_foreground.png"
+              done
+            fi
           fi
+
           npx cap sync android
           cd android
           chmod +x gradlew
@@ -85,19 +104,22 @@ jobs:
         with:
           node-version: 20
 
-      - name: Build Web App & Bundle into NSIS Installer + Live OTA Windows EXE
+      - name: Build Web App & Bundle into Windows EXE
         shell: bash
         run: |
           set -e
-          npm install --no-audit --no-fund
+          npm install --no-audit --no-fund --legacy-peer-deps
           npm run build
-          mkdir -p electron-app
-          cp -r dist electron-app/dist
+
+          mkdir -p electron-app/web-dist
+          cp -r dist/* electron-app/web-dist/
           cd electron-app
 
-          ICON_SRC=$(find ../public -maxdepth 3 \( -name "*512*.png" -o -name "*icon*.png" -o -name "*logo*.png" \) | head -n 1)
-          if [ -n "$ICON_SRC" ]; then
-            cp "$ICON_SRC" ./icon.png
+          if [ -d "../public" ]; then
+            ICON_SRC=$(find ../public -maxdepth 3 \( -name "*512*.png" -o -name "*icon*.png" -o -name "*logo*.png" \) | head -n 1 || true)
+            if [ -n "$ICON_SRC" ]; then
+              cp "$ICON_SRC" ./icon.png
+            fi
           fi
 
           cat << 'EOF' > package.json
@@ -106,14 +128,17 @@ jobs:
             "version": "2.3.0",
             "description": "Boss Social Desktop App",
             "main": "main.js",
-            "devDependencies": {
-              "electron": "31.7.7",
-              "electron-builder": "24.13.3"
-            },
+            "author": "Boss Social",
             "build": {
               "appId": "com.bosssocial.desktop",
               "productName": "BossSocial",
-              "files": ["main.js", "dist/**/*"],
+              "directories": {
+                "output": "release-out"
+              },
+              "files": [
+                "main.js",
+                "web-dist/**/*"
+              ],
               "win": {
                 "target": [
                   {
@@ -157,7 +182,7 @@ jobs:
               }
             });
 
-            const localIndex = path.join(__dirname, 'dist', 'index.html');
+            const localIndex = path.join(__dirname, 'web-dist', 'index.html');
             win.loadURL(LIVE_URL).catch(() => {
               if (fs.existsSync(localIndex)) {
                 win.loadFile(localIndex);
@@ -171,7 +196,7 @@ jobs:
             });
 
             win.webContents.setWindowOpenHandler(({ url }) => {
-              if (url.startsWith(LIVE_URL) || url.startsWith('file://') || url.includes('://google.com')) {
+              if (url.startsWith(LIVE_URL) || url.startsWith('file://') || url.includes('google.com')) {
                 return { action: 'allow' };
               }
               shell.openExternal(url);
@@ -185,9 +210,9 @@ jobs:
           });
           EOF
 
-          npm install --no-audit --no-fund
+          npm install electron@31.7.7 electron-builder@24.13.3 --save-dev --no-audit --no-fund
           npx electron-builder --win nsis --x64
-          EXE_FILE=$(find dist -maxdepth 1 -name "*.exe" | head -n 1)
+          EXE_FILE=$(find release-out -maxdepth 1 -name "*.exe" | head -n 1)
           echo "Found EXE: $EXE_FILE"
           cp "$EXE_FILE" ../BossSocial-Setup.exe
 
