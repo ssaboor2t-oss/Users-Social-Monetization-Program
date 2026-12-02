@@ -34,6 +34,8 @@ jobs:
       - name: Initialize Capacitor Android, Apply Logo & build APK
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/assets @capacitor/app @capacitor/browser @capacitor/share @capacitor/filesystem --legacy-peer-deps
+          rm -f capacitor.config.ts capacitor.config.json
+          npx cap init "Boss Social" "com.bosssocial.app" --web-dir=dist
           mkdir -p assets
           ICON_SRC=$(find public -maxdepth 2 \( -name "pwa-512x512.png" -o -name "icon.png" -o -name "logo.png" \) | head -n 1 || true)
           if [ -n "$ICON_SRC" ]; then
