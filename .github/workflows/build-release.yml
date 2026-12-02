@@ -45,14 +45,14 @@ jobs:
             "appName": "Boss Social",
             "webDir": "www",
             "server": {
-              "url": "https://vercel.app",
+              "url": "https://users-social-monetization-program-ebon.vercel.app",
               "cleartext": true,
               "allowNavigation": ["*"]
             }
           }
           EOF
           npx cap add android
-          ICON_SRC=$(find ../public -maxdepth 2 \( -name "pwa-512x512.png" -o -name "pwa-maskable-512x512.png" -o -name "icon-512.png" \) | head -n 1)
+          ICON_SRC=$(find ../public -maxdepth 3 \( -name "*512*.png" -o -name "*icon*.png" -o -name "*logo*.png" \) | head -n 1)
           if [ -n "$ICON_SRC" ]; then
             for dir in android/app/src/main/res/mipmap-*; do
               cp "$ICON_SRC" "$dir/ic_launcher.png"
@@ -95,15 +95,12 @@ jobs:
           cp -r dist electron-app/dist
           cd electron-app
 
-          ICON_SRC=$(find ../public -maxdepth 2 \( -name "pwa-512x512.png" -o -name "pwa-maskable-512x512.png" -o -name "icon-512.png" \) | head -n 1)
+          ICON_SRC=$(find ../public -maxdepth 3 \( -name "*512*.png" -o -name "*icon*.png" -o -name "*logo*.png" \) | head -n 1)
           if [ -n "$ICON_SRC" ]; then
             cp "$ICON_SRC" ./icon.png
-            ICON_LINE='"icon": "icon.png",'
-          else
-            ICON_LINE=""
           fi
 
-          cat << EOF > package.json
+          cat << 'EOF' > package.json
           {
             "name": "boss-social-desktop",
             "version": "2.3.0",
@@ -116,9 +113,8 @@ jobs:
             "build": {
               "appId": "com.bosssocial.desktop",
               "productName": "BossSocial",
-              "files": ["main.js", "dist/**/*", "icon.png"],
+              "files": ["main.js", "dist/**/*"],
               "win": {
-                ${ICON_LINE}
                 "target": [
                   {
                     "target": "nsis",
@@ -141,7 +137,7 @@ jobs:
           const path = require('path');
           const fs = require('fs');
 
-          const LIVE_URL = 'https://vercel.app';
+          const LIVE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
 
           function createWindow() {
             const iconPath = path.join(__dirname, 'icon.png');
