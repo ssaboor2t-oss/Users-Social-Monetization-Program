@@ -132,7 +132,7 @@ jobs:
       - name: Auto Release EXE to Latest
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.3.${{ github.run_number }}
+          tag_name: latest-build
           name: Boss Social (Latest Auto-Build)
           make_latest: true
           files: BossSocial-Setup.exe
