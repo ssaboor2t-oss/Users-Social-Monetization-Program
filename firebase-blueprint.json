@@ -254,6 +254,27 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["refereeUid", "referrerUid", "referralCode", "status", "isActive", "referralBonusEarnedPKR", "createdAt", "updatedAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Live user profile and online presence record synced across Android APK, Windows EXE, and Web",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "name": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "member", "admin"] },
+        "status": { "type": "string", "enum": ["active", "suspended", "blocked"] },
+        "platform": { "type": "string", "enum": ["android_apk", "windows_exe", "web"] },
+        "deviceId": { "type": "string" },
+        "isOnline": { "type": "boolean" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "role", "status", "platform", "deviceId", "isOnline", "lastLoginAt", "lastActiveAt", "createdAt"]
     }
   },
   "firestore": {
@@ -300,6 +321,10 @@
     "/referrals/{refereeUid}": {
       "schema": { "$ref": "#/entities/Referral" },
       "description": "Invited friends list and per-friend commission tracking"
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Live user profiles and online presence across Android APK, Windows EXE, and Web"
     }
   }
 }

@@ -18,11 +18,20 @@ function getClientAppsScriptUrl(): string {
   }
 }
 
-function isNativeOrDesktopWrapper(): boolean {
+export function detectClientPlatform(): 'android_apk' | 'windows_exe' | 'web' {
+  if (typeof window !== 'undefined') {
+    const cap = (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    if (cap?.isNativePlatform?.()) return 'android_apk';
+  }
+  if (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron')) {
+    return 'windows_exe';
+  }
+  return 'web';
+}
+
+export function isNativeOrDesktopWrapper(): boolean {
+  if (detectClientPlatform() !== 'web') return true;
   if (typeof window === 'undefined') return false;
-  const cap = (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
-  if (cap?.isNativePlatform?.()) return true;
-  if (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron')) return true;
   const proto = window.location.protocol;
   const host = window.location.hostname;
   return (
@@ -33,46 +42,16 @@ function isNativeOrDesktopWrapper(): boolean {
   );
 }
 
-function getApiEndpoints(): string[] {
-  if (isNativeOrDesktopWrapper()) {
-    return [VERCEL_BASE_URL, CLIENT_APP_BASE_URL];
-  }
-  if (
-    typeof window !== 'undefined' &&
-    window.location.protocol.startsWith('http') &&
-    window.location.hostname !== 'appassets.androidplatform.net' &&
-    window.location.hostname !== 'boss-social-project.vercel.app'
-  ) {
-    return [VERCEL_BASE_URL, ''];
-  }
+function getAdminPanelEndpoints(): string[] {
   return [VERCEL_BASE_URL];
 }
 
+function getApiEndpoints(): string[] {
+  return getAdminPanelEndpoints();
+}
+
 function getClientAuthEndpoints(): string[] {
-  const list: string[] = [];
-  if (isNativeOrDesktopWrapper()) {
-    list.push(CLIENT_APP_BASE_URL);
-    if (!list.includes(VERCEL_BASE_URL)) {
-      list.push(VERCEL_BASE_URL);
-    }
-    return list;
-  }
-  if (
-    typeof window !== 'undefined' &&
-    window.location.protocol.startsWith('http') &&
-    window.location.hostname !== 'appassets.androidplatform.net' &&
-    window.location.hostname !== 'localhost' &&
-    window.location.hostname !== '127.0.0.1'
-  ) {
-    list.push('');
-  }
-  if (!list.includes(CLIENT_APP_BASE_URL)) {
-    list.push(CLIENT_APP_BASE_URL);
-  }
-  if (!list.includes(VERCEL_BASE_URL)) {
-    list.push(VERCEL_BASE_URL);
-  }
-  return list;
+  return [CLIENT_APP_BASE_URL, VERCEL_BASE_URL];
 }
 
 let activeBearerToken: string | null = null;
@@ -358,6 +337,8 @@ export async function verifyGoogleSignIn(payload: {
   photoUrl?: string | null;
   emailVerified?: boolean;
   referredByCode?: string | null;
+  platform?: 'android_apk' | 'windows_exe' | 'web';
+  deviceId?: string;
 }): Promise<AuthResponse> {
   const res = await fetchJsonWithFallback<AuthResponse>(
     '/api/auth/google-verify',
@@ -368,9 +349,12 @@ export async function verifyGoogleSignIn(payload: {
         googleUid: payload.firebaseUid,
         emailVerified: payload.emailVerified ?? true,
         referredByCode: payload.referredByCode || undefined,
+        platform: payload.platform || detectClientPlatform(),
+        deviceId: payload.deviceId || undefined,
       }),
     },
-    true
+    true,
+    getAdminPanelEndpoints()
   );
   if (res.ok && res.data?.success && res.data.token) {
     return res.data;
@@ -573,19 +557,75 @@ export async function verifyEmailOtp(payload: {
   throw new Error(res.data?.error || res.data?.message || res.errorMessage || 'OTP ghalat ya expire ho chuka hai');
 }
 
-export async function loginWithPassword(email: string, password: string): Promise<AuthResponse> {
+export async function loginWithPassword(
+  email: string,
+  password: string,
+  deviceId?: string
+): Promise<AuthResponse> {
   const res = await fetchJsonWithFallback<AuthResponse>(
     '/api/auth/login',
     {
       method: 'POST',
-      body: JSON.stringify({ email: email.trim(), password }),
+      body: JSON.stringify({
+        email: email.trim(),
+        password,
+        platform: detectClientPlatform(),
+        deviceId: deviceId || undefined,
+      }),
     },
-    true
+    true,
+    getAdminPanelEndpoints()
   );
   if (res.ok && res.data?.success && res.data.token) {
     return res.data;
   }
   throw new Error(res.data?.error || res.data?.message || res.errorMessage || 'Email ya password ghalat hai');
+}
+
+export async function syncAdminUserPresence(payload: {
+  uid: string;
+  email: string;
+  name?: string;
+  photoURL?: string;
+  platform?: 'android_apk' | 'windows_exe' | 'web';
+  deviceId?: string;
+  authMethod: 'google' | 'password' | 'otp' | 'biometric' | 'quick_pin' | 'session_restore';
+}): Promise<void> {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  const cleanUid = payload.uid.trim();
+  if (!cleanUid && !cleanEmail) return;
+
+  const resolvedName =
+    payload.name?.trim() || (cleanEmail ? cleanEmail.split('@')[0] : 'Boss Member');
+  const nowIso = new Date().toISOString();
+
+  try {
+    await fetchJsonWithFallback<{ success?: boolean }>(
+      '/api/users/sync',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          uid: cleanUid || cleanEmail,
+          userId: cleanUid || cleanEmail,
+          email: cleanEmail,
+          name: resolvedName,
+          photoURL: payload.photoURL || '',
+          role: 'user',
+          status: 'active',
+          platform: payload.platform || detectClientPlatform(),
+          deviceId: payload.deviceId || undefined,
+          authMethod: payload.authMethod,
+          isOnline: true,
+          lastLoginAt: nowIso,
+          lastActiveAt: nowIso,
+        }),
+      },
+      false,
+      getAdminPanelEndpoints()
+    );
+  } catch {
+    // Non-blocking best-effort sync to Admin Panel
+  }
 }
 
 export async function fetchAuthMe(token: string): Promise<AuthResponse> {

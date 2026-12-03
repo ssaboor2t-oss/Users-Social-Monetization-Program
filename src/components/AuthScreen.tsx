@@ -66,7 +66,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   blockedNotice,
   releaseLinks,
 }) => {
-  const { signInWithGooglePopup, authRedirectError, clearAuthRedirectError } = useAuth();
+  const {
+    signInWithGooglePopup,
+    syncUserSessionPresence,
+    authRedirectError,
+    clearAuthRedirectError,
+  } = useAuth();
   const [selectedTab, setSelectedTab] = useState<AuthTab>('LOGIN');
   const [loginMethod, setLoginMethod] = useState<LoginMethod>('PASSWORD');
 
@@ -193,7 +198,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         storage.setFingerprintEnabled(fbUser.uid, kycIfValid.enableFingerprint);
       }
 
-      // Optional Admin backend verification sync (never blocks Firebase Auth)
+      // Admin backend verification + live Firestore/Admin user presence sync
       try {
         const idToken = await fbUser.getIdToken();
         const apiAuth = await adminApi.verifyGoogleSignIn({
@@ -204,6 +209,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           photoUrl: fbUser.photoURL,
           emailVerified: fbUser.emailVerified,
           referredByCode: pendingReferralCode,
+          deviceId,
         });
         if (apiAuth.token) {
           adminApi.setApiBearerToken(apiAuth.token);
@@ -220,6 +226,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       } catch {
         // Fallback smoothly to Firebase Auth session
       }
+
+      void syncUserSessionPresence({
+        uid: fbUser.uid,
+        email: resolvedEmail,
+        name: resolvedName,
+        photoURL: fbUser.photoURL || '',
+        authMethod: 'google',
+      });
 
       setIsSigningIn(false);
       onGoogleFirebaseSuccess({
@@ -274,6 +288,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const matchesLocked = await storage.verifySecurityPassword(lockedUid, pwd);
       const emailOk = !lockedEmail || lockedEmail.toLowerCase() === cleanEmail.toLowerCase();
       if (matchesLocked && emailOk) {
+        void syncUserSessionPresence({
+          uid: lockedUid,
+          email: cleanEmail,
+          name: lockedName || undefined,
+          authMethod: 'password',
+        });
         onQuickUnlock();
         return;
       }
@@ -282,14 +302,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setIsSigningIn(true);
     setBusyLabel('Verifying Password...');
     try {
-      const authResp = await adminApi.loginWithPassword(cleanEmail, pwd);
+      const authResp = await adminApi.loginWithPassword(cleanEmail, pwd, deviceId);
       setIsSigningIn(false);
       if (authResp.user && authResp.token) {
+        const resolvedUid = authResp.user.ownerUid || authResp.user.userId;
+        void syncUserSessionPresence({
+          uid: resolvedUid,
+          email: authResp.user.email || cleanEmail,
+          name: authResp.user.name || 'Boss Member',
+          authMethod: 'password',
+        });
         onBackendAuthSuccess({
           session: {
             token: authResp.token,
             userId: authResp.user.userId,
-            ownerUid: authResp.user.ownerUid || authResp.user.userId,
+            ownerUid: resolvedUid,
             email: authResp.user.email || cleanEmail,
             name: authResp.user.name || 'Boss Member',
             role: authResp.user.role || 'member',
@@ -347,11 +374,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       if (res.user && res.token) {
         setLoginChallengeToken(null);
         setLoginOtpCode('');
+        const resolvedUid = res.user.ownerUid || res.user.userId;
+        void syncUserSessionPresence({
+          uid: resolvedUid,
+          email: res.user.email || loginEmail.trim(),
+          name: res.user.name || 'Boss Member',
+          authMethod: 'otp',
+        });
         onBackendAuthSuccess({
           session: {
             token: res.token,
             userId: res.user.userId,
-            ownerUid: res.user.ownerUid || res.user.userId,
+            ownerUid: resolvedUid,
             email: res.user.email || loginEmail.trim(),
             name: res.user.name || 'Boss Member',
             role: res.user.role || 'member',
@@ -366,8 +400,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   };
 
-  const restoreSavedSessionForUid = async (targetUid: string): Promise<boolean> => {
+  const restoreSavedSessionForUid = async (
+    targetUid: string,
+    unlockMethod: 'biometric' | 'quick_pin' = 'biometric'
+  ): Promise<boolean> => {
     if (lockedUid && lockedUid === targetUid) {
+      void syncUserSessionPresence({
+        uid: targetUid,
+        email: lockedEmail || loginEmail.trim(),
+        name: lockedName || undefined,
+        authMethod: unlockMethod,
+      });
       onQuickUnlock();
       return true;
     }
@@ -380,11 +423,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         const me = await adminApi.fetchAuthMe(savedToken);
         setIsSigningIn(false);
         if (me.user) {
+          const resolvedUid = me.user.ownerUid || me.user.userId;
+          void syncUserSessionPresence({
+            uid: resolvedUid,
+            email: me.user.email,
+            name: me.user.name,
+            authMethod: unlockMethod,
+          });
           onBackendAuthSuccess({
             session: {
               token: savedToken,
               userId: me.user.userId,
-              ownerUid: me.user.ownerUid || me.user.userId,
+              ownerUid: resolvedUid,
               email: me.user.email,
               name: me.user.name,
               role: me.user.role || 'member',
@@ -421,7 +471,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
     setShowQuickPinBox(false);
     setQuickPinInput('');
-    const restored = await restoreSavedSessionForUid(targetUid);
+    const restored = await restoreSavedSessionForUid(targetUid, 'quick_pin');
     if (!restored && !errorMessage) {
       setInfoMessage('PIN verified! Ab Password, OTP, ya Google se session refresh karein.');
     }
@@ -605,11 +655,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setCreateChallengeToken(null);
         setCreateOtpCode('');
         const cleanPin = createQuickPin.replace(/\D/g, '');
+        const resolvedUid = res.user.ownerUid || res.user.userId;
+        void syncUserSessionPresence({
+          uid: resolvedUid,
+          email: res.user.email || cleanEmail,
+          name: res.user.name || cleanName,
+          authMethod: 'otp',
+        });
         onBackendAuthSuccess({
           session: {
             token: res.token,
             userId: res.user.userId,
-            ownerUid: res.user.ownerUid || res.user.userId,
+            ownerUid: resolvedUid,
             email: res.user.email || cleanEmail,
             name: res.user.name || cleanName,
             role: res.user.role || 'member',

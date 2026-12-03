@@ -448,6 +448,33 @@ test('Native APK & Windows EXE resolve absolute OTP endpoints, use native Google
   }
 });
 
+// 18. Firestore users/{uid} Live Sync & Absolute Admin Panel URLs
+test('Firestore users/{uid} rules, AuthContext live presence sync, and absolute Admin Panel URLs are enforced', () => {
+  const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
+  const authCtxTsx = fs.readFileSync(path.join(ROOT, 'src/context/AuthContext.tsx'), 'utf8');
+  const adminApiTs = fs.readFileSync(path.join(ROOT, 'src/services/adminApi.ts'), 'utf8');
+
+  if (!rules.includes('match /users/{uid}') || !rules.includes('isValidUserDoc')) {
+    throw new Error('firestore.rules must include hardened match /users/{uid} and isValidUserDoc');
+  }
+  if (
+    !authCtxTsx.includes("doc(db, 'users', uid)") ||
+    !authCtxTsx.includes('syncFirebaseUserToFirestore') ||
+    !authCtxTsx.includes("platform = getRuntimePlatform()") ||
+    !authCtxTsx.includes('isOnline: true') ||
+    !authCtxTsx.includes('syncUserSessionPresence')
+  ) {
+    throw new Error('AuthContext.tsx must create/update Firestore users/{uid} with platform, deviceId, and isOnline');
+  }
+  if (
+    !adminApiTs.includes('https://boss-social-project.vercel.app') ||
+    !adminApiTs.includes('syncAdminUserPresence') ||
+    adminApiTs.includes("return [VERCEL_BASE_URL, '']")
+  ) {
+    throw new Error('adminApi.ts must target full https://boss-social-project.vercel.app URLs without relative fallbacks');
+  }
+});
+
 console.log('--- ALL AUTOMATED AUDIT TESTS FINISHED ---');
 const passedCount = results.filter((r) => r.passed).length;
 const failedCount = results.filter((r) => !r.passed).length;

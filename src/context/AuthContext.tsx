@@ -14,12 +14,32 @@ import {
   User as FirebaseUser,
   UserCredential,
 } from 'firebase/auth';
-import { auth, authPersistenceReady, googleProvider } from '../firebase';
-import { resetUserAccountsPermissionCache } from '../services/firestoreService';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import { auth, authPersistenceReady, db, googleProvider } from '../firebase';
+import { resetUserAccountsPermissionCache, upsertUserAccount } from '../services/firestoreService';
+import * as adminApi from '../services/adminApi';
 import * as storage from '../utils/storage';
 
 const GOOGLE_WEB_CLIENT_ID =
   '677915322754-eck6f84simtgq6dokvq1r4lqdnh83tq7.apps.googleusercontent.com';
+
+export type LoginAuthMethod =
+  | 'google'
+  | 'password'
+  | 'otp'
+  | 'biometric'
+  | 'quick_pin'
+  | 'session_restore';
 
 interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
@@ -28,6 +48,13 @@ interface AuthContextValue {
   clearAuthRedirectError: () => void;
   signInWithGooglePopup: () => Promise<UserCredential>;
   signOutFirebase: () => Promise<void>;
+  syncUserSessionPresence: (params: {
+    uid?: string;
+    email?: string;
+    name?: string;
+    photoURL?: string;
+    authMethod: LoginAuthMethod;
+  }) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -38,6 +65,14 @@ function isCapacitorNativeAndroid(): boolean {
   } catch {
     return false;
   }
+}
+
+function getRuntimePlatform(): 'android_apk' | 'windows_exe' | 'web' {
+  if (isCapacitorNativeAndroid()) return 'android_apk';
+  if (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron')) {
+    return 'windows_exe';
+  }
+  return 'web';
 }
 
 function isDesktopOrFileWrapper(): boolean {
@@ -54,6 +89,7 @@ function isDesktopOrFileWrapper(): boolean {
 }
 
 let googleAuthInitPromise: Promise<void> | null = null;
+const inFlightUserDocSync = new Map<string, Promise<void>>();
 
 function ensureNativeGoogleAuthInitialized(): Promise<void> {
   if (!isCapacitorNativeAndroid()) return Promise.resolve();
@@ -69,6 +105,97 @@ function ensureNativeGoogleAuthInitialized(): Promise<void> {
   return googleAuthInitPromise;
 }
 
+async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<void> {
+  if (!fbUser || !fbUser.emailVerified) return;
+  const uid = fbUser.uid;
+  const existingPromise = inFlightUserDocSync.get(uid);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const syncTask = (async () => {
+    const deviceId = storage.getOrCreateDeviceId();
+    const platform = getRuntimePlatform();
+    const cleanEmail = (fbUser.email || '').trim().toLowerCase() || 'user@gmail.com';
+    const resolvedName = (
+      fbUser.displayName ||
+      cleanEmail.split('@')[0] ||
+      'Boss Member'
+    )
+      .trim()
+      .slice(0, 120);
+    const photoURL = (fbUser.photoURL || '').trim().slice(0, 1000);
+
+    try {
+      const userDocRef = doc(db, 'users', uid);
+      const snap = await getDoc(userDocRef);
+
+      if (!snap.exists()) {
+        // Check if an existing doc exists with the same lowercase email before creating users/{uid}
+        try {
+          const emailQ = query(
+            collection(db, 'users'),
+            where('email', '==', cleanEmail),
+            limit(1)
+          );
+          await getDocs(emailQ);
+        } catch {
+          // Safe fallback if email query is restricted or indexed differently
+        }
+
+        await setDoc(
+          userDocRef,
+          {
+            uid,
+            email: cleanEmail,
+            name: resolvedName,
+            photoURL,
+            role: 'user',
+            status: 'active',
+            platform,
+            deviceId,
+            lastLoginAt: serverTimestamp(),
+            lastActiveAt: serverTimestamp(),
+            isOnline: true,
+            createdAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } else {
+        await setDoc(
+          userDocRef,
+          {
+            lastLoginAt: serverTimestamp(),
+            lastActiveAt: serverTimestamp(),
+            isOnline: true,
+            platform,
+            deviceId,
+          },
+          { merge: true }
+        );
+      }
+    } catch (err) {
+      console.warn(
+        'Firestore users/{uid} sync notice:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+
+    // Keep userAccounts/{uid} in sync as well
+    await upsertUserAccount({
+      email: cleanEmail,
+      name: resolvedName,
+      accountType: 'both',
+      authProvider: 'google',
+    }).catch(() => {});
+  })().finally(() => {
+    inFlightUserDocSync.delete(uid);
+  });
+
+  inFlightUserDocSync.set(uid, syncTask);
+  return syncTask;
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
@@ -77,6 +204,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const clearAuthRedirectError = useCallback(() => {
     setAuthRedirectError(null);
   }, []);
+
+  const syncUserSessionPresence = useCallback(
+    async (params: {
+      uid?: string;
+      email?: string;
+      name?: string;
+      photoURL?: string;
+      authMethod: LoginAuthMethod;
+    }): Promise<void> => {
+      const currentFb = auth.currentUser;
+      if (currentFb && currentFb.emailVerified) {
+        await syncFirebaseUserToFirestore(currentFb);
+      }
+      const deviceId = storage.getOrCreateDeviceId();
+      await adminApi.syncAdminUserPresence({
+        uid: params.uid || currentFb?.uid || '',
+        email: params.email || currentFb?.email || '',
+        name: params.name || currentFb?.displayName || undefined,
+        photoURL: params.photoURL || currentFb?.photoURL || undefined,
+        platform: getRuntimePlatform(),
+        deviceId,
+        authMethod: params.authMethod,
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     let active = true;
@@ -97,6 +250,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (redirectRes.user.email) {
               storage.mapEmailToUid(redirectRes.user.email, redirectRes.user.uid);
             }
+            void syncFirebaseUserToFirestore(redirectRes.user);
           }
         } catch (err) {
           if (!active) return;
@@ -115,6 +269,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setFirebaseUser(verified);
           if (verified?.email) {
             storage.mapEmailToUid(verified.email, verified.uid);
+          }
+          if (verified) {
+            void syncFirebaseUserToFirestore(verified);
           }
           setIsAuthLoading(false);
         });
@@ -148,6 +305,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (cred.user.email) {
           storage.mapEmailToUid(cred.user.email, cred.user.uid);
         }
+        await syncFirebaseUserToFirestore(cred.user);
       }
       return cred;
     }
@@ -162,6 +320,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (redirectRes.user.email) {
               storage.mapEmailToUid(redirectRes.user.email, redirectRes.user.uid);
             }
+            await syncFirebaseUserToFirestore(redirectRes.user);
           }
           return redirectRes;
         }
@@ -179,6 +338,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (cred.user.email) {
         storage.mapEmailToUid(cred.user.email, cred.user.uid);
       }
+      await syncFirebaseUserToFirestore(cred.user);
     }
     return cred;
   }, []);
@@ -204,6 +364,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       clearAuthRedirectError,
       signInWithGooglePopup,
       signOutFirebase,
+      syncUserSessionPresence,
     }),
     [
       firebaseUser,
@@ -212,6 +373,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       clearAuthRedirectError,
       signInWithGooglePopup,
       signOutFirebase,
+      syncUserSessionPresence,
     ]
   );
 

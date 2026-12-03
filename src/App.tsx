@@ -75,7 +75,13 @@ export const App: React.FC = () => {
     storage.captureReferralCodeFromUrl();
   }, []);
 
-  const { firebaseUser, isAuthLoading, signInWithGooglePopup, signOutFirebase } = useAuth();
+  const {
+    firebaseUser,
+    isAuthLoading,
+    signInWithGooglePopup,
+    signOutFirebase,
+    syncUserSessionPresence,
+  } = useAuth();
   const [backendSession, setBackendSession] = useState<BackendAuthSession | null>(() => {
     const saved = storage.getBackendAuthSession();
     if (saved) {
@@ -264,23 +270,32 @@ export const App: React.FC = () => {
 
   const lastSyncedAccountUidRef = useRef<string | null>(null);
 
-  // Sync Firebase user profile & pending KYC to Firestore once per uid
+  // Sync Firebase user profile, live presence & pending KYC to Firestore & Admin Panel once per uid / unlock
   useEffect(() => {
-    if (!activeSession || !activeSession.isFirebaseUser) {
+    if (!activeSession || activeSession.isDemoGuest || !isSessionUnlocked) {
       lastSyncedAccountUidRef.current = null;
       return;
     }
     if (lastSyncedAccountUidRef.current !== activeSession.uid) {
       lastSyncedAccountUidRef.current = activeSession.uid;
-      void fsService.upsertUserAccount({
+      if (activeSession.isFirebaseUser) {
+        void fsService.upsertUserAccount({
+          email: activeSession.email,
+          name: activeSession.displayName,
+          accountType: 'both',
+          authProvider: 'google',
+        });
+      }
+      void syncUserSessionPresence({
+        uid: activeSession.uid,
         email: activeSession.email,
         name: activeSession.displayName,
-        accountType: 'both',
-        authProvider: 'google',
+        photoURL: firebaseUser?.photoURL || '',
+        authMethod: 'session_restore',
       });
     }
 
-    if (pendingKycData) {
+    if (activeSession.isFirebaseUser && pendingKycData) {
       void fsService
         .updateUserKycProfileInFirestore({
           userName: pendingKycData.fullName,
@@ -293,7 +308,32 @@ export const App: React.FC = () => {
         })
         .finally(() => setPendingKycData(null));
     }
-  }, [activeSession, pendingKycData, deviceId]);
+  }, [
+    activeSession,
+    isSessionUnlocked,
+    firebaseUser?.photoURL,
+    pendingKycData,
+    deviceId,
+    syncUserSessionPresence,
+  ]);
+
+  // Keep Admin Panel lastActiveAt / isOnline fresh when APK or Desktop app resumes to foreground
+  useEffect(() => {
+    if (!activeSession || activeSession.isDemoGuest || !isSessionUnlocked) return;
+    const handleVisibilityResume = () => {
+      if (!document.hidden) {
+        void syncUserSessionPresence({
+          uid: activeSession.uid,
+          email: activeSession.email,
+          name: activeSession.displayName,
+          photoURL: firebaseUser?.photoURL || '',
+          authMethod: 'session_restore',
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityResume);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityResume);
+  }, [activeSession, isSessionUnlocked, firebaseUser?.photoURL, syncUserSessionPresence]);
 
   const showToast = (msg: string) => {
     setUiToast(msg);
@@ -413,6 +453,7 @@ export const App: React.FC = () => {
             firebaseUid: fbUser.uid,
             photoUrl: fbUser.photoURL,
             emailVerified: fbUser.emailVerified,
+            deviceId,
           });
           if (apiAuth.token) {
             const syncedSession: BackendAuthSession = {

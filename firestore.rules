@@ -219,6 +219,18 @@ service cloud.firestore {
              (!('approvedTasksCount' in data) || (data.approvedTasksCount is int && data.approvedTasksCount >= 0));
     }
 
+    function isValidUserDoc(data) {
+      return data.uid is string && isValidId(data.uid) &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.role in ['user', 'member', 'admin'] &&
+             data.status in ['active', 'suspended', 'blocked'] &&
+             (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000)) &&
+             (!('platform' in data) || data.platform in ['android_apk', 'windows_exe', 'web']) &&
+             (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&
+             (!('isOnline' in data) || data.isOnline is bool);
+    }
+
     // --- COLLECTION RULES ---
 
     match /admins/{uid} {
@@ -264,6 +276,56 @@ service cloud.firestore {
                            incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'name', 'email', 'accountType', 'authProvider', 'lastLoginAt', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if false;
+    }
+
+    match /users/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) &&
+                    (request.auth.uid == uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+                     (existing().email == request.auth.token.email || existing().uid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+                       isValidId(uid) &&
+                       request.auth.uid == uid &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().role == 'user' &&
+                       incoming().status == 'active' &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().lastLoginAt is timestamp && incoming().lastLoginAt <= request.time &&
+                       incoming().lastActiveAt is timestamp && incoming().lastActiveAt <= request.time &&
+                       (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
+                       incoming().keys().hasAll([
+                         'uid', 'email', 'name', 'role', 'status',
+                         'platform', 'deviceId', 'lastLoginAt', 'lastActiveAt', 'isOnline', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'email', 'name', 'photoURL', 'role', 'status',
+                         'platform', 'deviceId', 'lastLoginAt', 'lastActiveAt', 'isOnline',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserDoc(incoming());
+      allow update: if isValidId(uid) &&
+                       isValidUserDoc(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isVerifiedUser() &&
+                           request.auth.uid == uid &&
+                           incoming().uid == request.auth.uid &&
+                           incoming().uid == existing().uid &&
+                           incoming().email == existing().email &&
+                           incoming().role == existing().role &&
+                           incoming().status == existing().status &&
+                           (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                           incoming().lastLoginAt is timestamp && incoming().lastLoginAt <= request.time &&
+                           incoming().lastActiveAt is timestamp && incoming().lastActiveAt <= request.time &&
+                           (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'photoURL', 'platform', 'deviceId',
+                             'lastLoginAt', 'lastActiveAt', 'isOnline', 'updatedAt'
                            ])
                          )
                        );
