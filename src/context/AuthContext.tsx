@@ -17,33 +17,75 @@ import * as storage from '../utils/storage';
 interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
   isAuthLoading: boolean;
+  authRedirectError: string | null;
+  clearAuthRedirectError: () => void;
   signInWithGooglePopup: () => Promise<UserCredential>;
   signOutFirebase: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function isNativeOrDesktopWrapper(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  if (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron')) return true;
+  const proto = window.location.protocol;
+  const host = window.location.hostname;
+  return (
+    proto === 'file:' ||
+    proto === 'capacitor:' ||
+    proto === 'ionic:' ||
+    host === 'appassets.androidplatform.net'
+  );
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
+  const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
+
+  const clearAuthRedirectError = useCallback(() => {
+    setAuthRedirectError(null);
+  }, []);
 
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | undefined;
 
-    void authPersistenceReady.finally(() => {
-      if (!active) return;
-      unsubscribe = onAuthStateChanged(auth, (fb) => {
+    void authPersistenceReady
+      .then(async () => {
         if (!active) return;
-        resetUserAccountsPermissionCache();
-        const verified = fb && fb.emailVerified ? fb : null;
-        setFirebaseUser(verified);
-        if (verified?.email) {
-          storage.mapEmailToUid(verified.email, verified.uid);
+        try {
+          const redirectRes = await getRedirectResult(auth);
+          if (!active) return;
+          if (redirectRes?.user && redirectRes.user.emailVerified) {
+            setFirebaseUser(redirectRes.user);
+            if (redirectRes.user.email) {
+              storage.mapEmailToUid(redirectRes.user.email, redirectRes.user.uid);
+            }
+          }
+        } catch (err) {
+          if (!active) return;
+          const rawMsg = err instanceof Error ? err.message : '';
+          if (rawMsg) {
+            setAuthRedirectError(rawMsg);
+          }
         }
-        setIsAuthLoading(false);
+      })
+      .finally(() => {
+        if (!active) return;
+        unsubscribe = onAuthStateChanged(auth, (fb) => {
+          if (!active) return;
+          resetUserAccountsPermissionCache();
+          const verified = fb && fb.emailVerified ? fb : null;
+          setFirebaseUser(verified);
+          if (verified?.email) {
+            storage.mapEmailToUid(verified.email, verified.uid);
+          }
+          setIsAuthLoading(false);
+        });
       });
-    });
 
     return () => {
       active = false;
@@ -54,15 +96,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const signInWithGooglePopup = useCallback(async (): Promise<UserCredential> => {
+    setAuthRedirectError(null);
     await authPersistenceReady;
     await setPersistence(auth, browserLocalPersistence).catch(() => {});
-    const isElectronOrMobileWrapper =
-      typeof navigator !== 'undefined' &&
-      (navigator.userAgent.includes('Electron') ||
-        window.location.protocol === 'file:' ||
-        window.location.hostname === 'appassets.androidplatform.net');
 
-    if (isElectronOrMobileWrapper) {
+    if (isNativeOrDesktopWrapper()) {
       try {
         const redirectRes = await getRedirectResult(auth);
         if (redirectRes?.user) {
@@ -75,10 +113,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return redirectRes;
         }
       } catch {
-        // Fallback to initiating redirect if no pending result
+        // Proceed with fresh redirect sign-in if no pending redirect credential
       }
       await signInWithRedirect(auth, googleProvider);
-      // Wait for redirect reload
       return new Promise(() => {});
     }
 
@@ -94,6 +131,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOutFirebase = useCallback(async () => {
     resetUserAccountsPermissionCache();
+    setAuthRedirectError(null);
     try {
       await signOut(auth);
     } finally {
@@ -105,10 +143,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     () => ({
       firebaseUser,
       isAuthLoading,
+      authRedirectError,
+      clearAuthRedirectError,
       signInWithGooglePopup,
       signOutFirebase,
     }),
-    [firebaseUser, isAuthLoading, signInWithGooglePopup, signOutFirebase]
+    [
+      firebaseUser,
+      isAuthLoading,
+      authRedirectError,
+      clearAuthRedirectError,
+      signInWithGooglePopup,
+      signOutFirebase,
+    ]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

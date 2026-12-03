@@ -453,6 +453,7 @@ export const App: React.FC = () => {
           lockedUid={activeSession?.uid ?? null}
           lockedName={activeSession?.displayName ?? null}
           lockedEmail={activeSession?.email ?? null}
+          deviceId={deviceId}
           blockedNotice={adminBlockedNotice}
           releaseLinks={releaseLinks}
           onGoogleFirebaseSuccess={({ uid, name, email, kycData }) => {
@@ -486,6 +487,7 @@ export const App: React.FC = () => {
           onBackendAuthSuccess={async ({
             session,
             password,
+            quickPin,
             enableFingerprint,
             kycProfile,
             isNewAccount,
@@ -496,6 +498,10 @@ export const App: React.FC = () => {
             storage.saveBackendAuthSession(session);
             if (password) {
               await storage.saveSecurityPassword(uid, password);
+              storage.markSecurityPromptShown(uid);
+            }
+            if (quickPin) {
+              await storage.saveQuickPin(uid, quickPin, deviceId);
               storage.markSecurityPromptShown(uid);
             }
             if (enableFingerprint) {
@@ -840,6 +846,7 @@ export const App: React.FC = () => {
           <SecurityLockModal
             userId={activeSession.uid}
             userEmail={activeSession.email || activeSession.displayName}
+            deviceId={deviceId}
             onClose={() => setShowSecurityModal(false)}
             onSaved={(msg) => showToast(msg)}
           />

@@ -9,6 +9,7 @@ import {
   Hash,
   Home,
   IdCard,
+  KeyRound,
   Lock,
   Mail,
   MailCheck,
@@ -28,15 +29,18 @@ interface AuthScreenProps {
   lockedUid?: string | null;
   lockedName?: string | null;
   lockedEmail?: string | null;
+  deviceId?: string;
   onGoogleFirebaseSuccess: (params: {
     uid: string;
     name: string;
     email: string;
     kycData?: KycRegistrationData | null;
+    quickPin?: string;
   }) => void;
   onBackendAuthSuccess: (params: {
     session: BackendAuthSession;
     password?: string;
+    quickPin?: string;
     enableFingerprint?: boolean;
     kycProfile?: KycRegistrationData;
     isNewAccount?: boolean;
@@ -54,6 +58,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   lockedUid,
   lockedName,
   lockedEmail,
+  deviceId,
   onGoogleFirebaseSuccess,
   onBackendAuthSuccess,
   onQuickUnlock,
@@ -61,7 +66,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   blockedNotice,
   releaseLinks,
 }) => {
-  const { signInWithGooglePopup } = useAuth();
+  const { signInWithGooglePopup, authRedirectError, clearAuthRedirectError } = useAuth();
   const [selectedTab, setSelectedTab] = useState<AuthTab>('LOGIN');
   const [loginMethod, setLoginMethod] = useState<LoginMethod>('PASSWORD');
 
@@ -74,6 +79,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [loginChallengeToken, setLoginChallengeToken] = useState<string | null>(null);
   const [loginOtpCountdown, setLoginOtpCountdown] = useState(0);
 
+  const [showQuickPinBox, setShowQuickPinBox] = useState(false);
+  const [quickPinTargetUid, setQuickPinTargetUid] = useState<string | null>(null);
+  const [quickPinInput, setQuickPinInput] = useState('');
+  const [bioSupport, setBioSupport] = useState<storage.BiometricSupportStatus | null>(null);
+
   const [createName, setCreateName] = useState('');
   const [createAddress, setCreateAddress] = useState('');
   const [createPhone, setCreatePhone] = useState('');
@@ -81,6 +91,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [createEmail, setCreateEmail] = useState('');
   const [createPassword, setCreatePassword] = useState('');
   const [createConfirmPassword, setCreateConfirmPassword] = useState('');
+  const [createQuickPin, setCreateQuickPin] = useState('');
   const [showCreatePassword, setShowCreatePassword] = useState(false);
   const [enableFingerprint, setEnableFingerprint] = useState(true);
   const [createOtpCode, setCreateOtpCode] = useState('');
@@ -94,6 +105,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [pendingReferralCode] = useState<string | null>(
     () => storage.captureReferralCodeFromUrl() || storage.getPendingReferralCode()
   );
+
+  useEffect(() => {
+    let active = true;
+    void storage.checkPlatformBiometricSupport().then((status) => {
+      if (active) setBioSupport(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authRedirectError) return;
+    if (authRedirectError.includes('auth/unauthorized-domain')) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      setErrorMessage(
+        `Google Sign-In blocked (auth/unauthorized-domain). Firebase Console (gen-lang-client-0326984109 → Authentication → Settings → Authorized domains) mein yeh domain add karein: ${host}`
+      );
+    } else {
+      setErrorMessage(authRedirectError);
+    }
+    clearAuthRedirectError();
+  }, [authRedirectError, clearAuthRedirectError]);
 
   useEffect(() => {
     if (loginOtpCountdown <= 0) return;
@@ -127,6 +161,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
     if (createPassword.trim() !== createConfirmPassword.trim()) {
       return 'Password aur Confirm Password match nahi kar rahe.';
+    }
+    const cleanPin = createQuickPin.replace(/\D/g, '');
+    if (cleanPin.length > 0 && cleanPin.length !== 4) {
+      return '4-Digit Quick PIN poora 4 numbers ka hona chahiye (ya khali chhorein).';
     }
     return null;
   };
@@ -312,27 +350,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   };
 
-  const handleFingerprintLogin = async () => {
-    setErrorMessage(null);
-    setInfoMessage(null);
-    const cleanEmail = loginEmail.trim() || storage.getLastRegisteredEmail();
-    const targetUid = lockedUid || storage.findUidByEmail(cleanEmail);
-    if (!targetUid || !storage.isFingerprintEnabled(targetUid)) {
-      setErrorMessage(
-        "Fingerprint login use karne ke liye pehle 'Create ID' mein Fingerprint enable karein (ya login ke baad top bar Lock icon se ON karein)."
-      );
-      return;
-    }
-
+  const restoreSavedSessionForUid = async (targetUid: string): Promise<boolean> => {
     if (lockedUid && lockedUid === targetUid) {
       onQuickUnlock();
-      return;
+      return true;
     }
 
     const savedToken = storage.getSavedTokenForUid(targetUid);
     if (savedToken) {
       setIsSigningIn(true);
-      setBusyLabel('Restoring Biometric Session...');
+      setBusyLabel('Restoring Secure Session...');
       try {
         const me = await adminApi.fetchAuthMe(savedToken);
         setIsSigningIn(false);
@@ -349,15 +376,121 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             },
             isNewAccount: false,
           });
-          return;
+          return true;
         }
       } catch {
         setIsSigningIn(false);
-        setErrorMessage('Saved session expire ho gaya hai. Password, OTP, ya Google se login karein.');
-        return;
+        setErrorMessage('Saved session expire ho gaya hai. Password, 6-Digit OTP, ya Google se login karein.');
+        return false;
       }
     }
-    void handleGoogleSignIn();
+    return false;
+  };
+
+  const handleVerifyQuickPinUnlock = async () => {
+    setErrorMessage(null);
+    const cleanPin = quickPinInput.replace(/\D/g, '');
+    const targetUid =
+      quickPinTargetUid ||
+      lockedUid ||
+      storage.findUidByEmail(loginEmail.trim() || storage.getLastRegisteredEmail());
+    if (!targetUid || cleanPin.length !== 4) {
+      setErrorMessage('Apna 4-Digit Quick PIN darj karein.');
+      return;
+    }
+    const ok = await storage.verifyQuickPin(targetUid, cleanPin, deviceId);
+    if (!ok) {
+      setErrorMessage('4-Digit Quick PIN ghalat hai. Dobara check karein.');
+      return;
+    }
+    setShowQuickPinBox(false);
+    setQuickPinInput('');
+    const restored = await restoreSavedSessionForUid(targetUid);
+    if (!restored && !errorMessage) {
+      setInfoMessage('PIN verified! Ab Password, OTP, ya Google se session refresh karein.');
+    }
+  };
+
+  const handleFingerprintLogin = async () => {
+    setErrorMessage(null);
+    setInfoMessage(null);
+    const cleanEmail = loginEmail.trim() || storage.getLastRegisteredEmail();
+    const targetUid = lockedUid || storage.findUidByEmail(cleanEmail);
+    const hasPin = Boolean(targetUid && storage.hasQuickPin(targetUid));
+    const fpEnabled = Boolean(targetUid && storage.isFingerprintEnabled(targetUid));
+
+    if (!targetUid || (!fpEnabled && !hasPin)) {
+      setErrorMessage(
+        "Fingerprint / Quick PIN use karne ke liye pehle 'Create ID' mein Quick Unlock ON karein (ya login ke baad Settings -> Security Lock se 4-Digit Quick PIN set karein)."
+      );
+      return;
+    }
+
+    const support = await storage.checkPlatformBiometricSupport();
+    setBioSupport(support);
+
+    if (support.available && storage.getWebAuthnCredentialId(targetUid)) {
+      setIsSigningIn(true);
+      setBusyLabel('Checking Device Biometrics...');
+      const bioRes = await storage.verifyPlatformBiometric(targetUid);
+      setIsSigningIn(false);
+
+      if (bioRes.verified) {
+        const restored = await restoreSavedSessionForUid(targetUid);
+        if (!restored) {
+          void handleGoogleSignIn();
+        }
+        return;
+      }
+
+      if (hasPin) {
+        setQuickPinTargetUid(targetUid);
+        setQuickPinInput('');
+        setShowQuickPinBox(true);
+        setInfoMessage(`${bioRes.message} Neeche apna 4-Digit Quick PIN darj karein.`);
+        return;
+      }
+
+      setErrorMessage(
+        `${bioRes.message} Password, 6-Digit Email OTP, ya Google Sign-In use karein.`
+      );
+      return;
+    }
+
+    if (hasPin) {
+      setQuickPinTargetUid(targetUid);
+      setQuickPinInput('');
+      setShowQuickPinBox(true);
+      setInfoMessage(
+        support.available
+          ? 'Is account ka 4-Digit Quick PIN darj kar ke instant unlock karein.'
+          : support.reason
+      );
+      return;
+    }
+
+    if (!support.available && lockedUid === targetUid) {
+      setInfoMessage(
+        `${support.reason} Quick Unlock active hai — settings mein 4-Digit Quick PIN bhi zaroor set karein.`
+      );
+      onQuickUnlock();
+      return;
+    }
+
+    if (!support.available) {
+      const restored = await restoreSavedSessionForUid(targetUid);
+      if (!restored) {
+        setErrorMessage(
+          `${support.reason} Agli baar ke liye Password, 6-Digit OTP, ya Google Sign-In use karein.`
+        );
+      }
+      return;
+    }
+
+    const restored = await restoreSavedSessionForUid(targetUid);
+    if (!restored) {
+      void handleGoogleSignIn();
+    }
   };
 
   const handleCreateSendOtp = async () => {
@@ -409,6 +542,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       if (res.user && res.token) {
         setCreateChallengeToken(null);
         setCreateOtpCode('');
+        const cleanPin = createQuickPin.replace(/\D/g, '');
         onBackendAuthSuccess({
           session: {
             token: res.token,
@@ -420,6 +554,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             emailVerified: res.user.emailVerified,
           },
           password: cleanPwd,
+          quickPin: cleanPin.length === 4 ? cleanPin : undefined,
           enableFingerprint,
           kycProfile: {
             fullName: cleanName,
@@ -739,8 +874,53 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   className="w-full h-11 rounded-xl border border-amber-400/70 text-amber-400 hover:bg-amber-400/10 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   <Fingerprint className="w-4 h-4" />
-                  Login with Fingerprint / Passkey
+                  {bioSupport?.available === false
+                    ? 'Unlock with 4-Digit Quick PIN / Biometric'
+                    : 'Login with Fingerprint / Passkey'}
                 </button>
+
+                {showQuickPinBox && (
+                  <div className="rounded-xl bg-[#1E293B] border border-amber-400/60 p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-extrabold text-amber-300 flex items-center gap-1.5">
+                        <KeyRound className="w-4 h-4" />
+                        4-Digit Quick PIN Unlock
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowQuickPinBox(false);
+                          setQuickPinInput('');
+                        }}
+                        className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={quickPinInput}
+                        onChange={(e) => {
+                          setQuickPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
+                          setErrorMessage(null);
+                        }}
+                        placeholder="Enter 4-Digit PIN"
+                        className="flex-1 h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-amber-400 outline-none text-sm font-mono tracking-widest text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSigningIn || quickPinInput.length !== 4}
+                        onClick={() => void handleVerifyQuickPinUnlock()}
+                        className="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#020617] font-extrabold text-xs transition cursor-pointer shrink-0"
+                      >
+                        Unlock
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center gap-3 py-1">
                   <div className="h-px flex-1 bg-[#334155]" />
@@ -903,21 +1083,41 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     </div>
                   </div>
 
-                  <label className="flex items-center justify-between rounded-xl bg-[#1E293B] border border-[#334155] px-3 py-2.5 cursor-pointer">
-                    <div className="flex items-center gap-2.5">
-                      <Fingerprint className="w-5 h-5 text-emerald-400" />
-                      <div>
-                        <p className="text-xs font-bold text-white">Enable Fingerprint / Quick Unlock</p>
-                        <p className="text-[10px] text-slate-400">Agli dafa fast unlock ke liye</p>
+                  <div className="rounded-xl bg-[#1E293B] border border-[#334155] px-3 py-2.5 space-y-2">
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <div className="flex items-center gap-2.5">
+                        <Fingerprint className="w-5 h-5 text-emerald-400" />
+                        <div>
+                          <p className="text-xs font-bold text-white">Enable Fingerprint / Quick Unlock</p>
+                          <p className="text-[10px] text-slate-400">
+                            Agli dafa fast unlock &amp; 4-Digit Quick PIN ke liye
+                          </p>
+                        </div>
                       </div>
+                      <input
+                        type="checkbox"
+                        checked={enableFingerprint}
+                        onChange={(e) => setEnableFingerprint(e.target.checked)}
+                        className="w-4 h-4 accent-emerald-400"
+                      />
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="w-3.5 h-3.5 text-amber-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={4}
+                        disabled={!formEditable}
+                        value={createQuickPin}
+                        onChange={(e) => {
+                          setCreateQuickPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                          setErrorMessage(null);
+                        }}
+                        placeholder="Optional: 4-Digit Quick PIN (APK/Desktop safe)"
+                        className="w-full h-9 pl-9 pr-3 rounded-lg bg-[#020617] border border-[#334155] focus:border-amber-400 outline-none text-xs font-mono text-white placeholder:text-slate-500 disabled:opacity-60"
+                      />
                     </div>
-                    <input
-                      type="checkbox"
-                      checked={enableFingerprint}
-                      onChange={(e) => setEnableFingerprint(e.target.checked)}
-                      className="w-4 h-4 accent-emerald-400"
-                    />
-                  </label>
+                  </div>
                 </div>
 
                 {createChallengeToken && (

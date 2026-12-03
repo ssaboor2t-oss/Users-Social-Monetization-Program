@@ -18,7 +18,25 @@ function getClientAppsScriptUrl(): string {
   }
 }
 
+function isNativeOrDesktopWrapper(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  if (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron')) return true;
+  const proto = window.location.protocol;
+  const host = window.location.hostname;
+  return (
+    proto === 'file:' ||
+    proto === 'capacitor:' ||
+    proto === 'ionic:' ||
+    host === 'appassets.androidplatform.net'
+  );
+}
+
 function getApiEndpoints(): string[] {
+  if (isNativeOrDesktopWrapper()) {
+    return [VERCEL_BASE_URL, CLIENT_APP_BASE_URL];
+  }
   if (
     typeof window !== 'undefined' &&
     window.location.protocol.startsWith('http') &&
@@ -32,6 +50,13 @@ function getApiEndpoints(): string[] {
 
 function getClientAuthEndpoints(): string[] {
   const list: string[] = [];
+  if (isNativeOrDesktopWrapper()) {
+    list.push(CLIENT_APP_BASE_URL);
+    if (!list.includes(VERCEL_BASE_URL)) {
+      list.push(VERCEL_BASE_URL);
+    }
+    return list;
+  }
   if (
     typeof window !== 'undefined' &&
     window.location.protocol.startsWith('http') &&
@@ -44,7 +69,9 @@ function getClientAuthEndpoints(): string[] {
   if (!list.includes(CLIENT_APP_BASE_URL)) {
     list.push(CLIENT_APP_BASE_URL);
   }
-  list.push(VERCEL_BASE_URL);
+  if (!list.includes(VERCEL_BASE_URL)) {
+    list.push(VERCEL_BASE_URL);
+  }
   return list;
 }
 
@@ -285,7 +312,14 @@ async function fetchJsonWithFallback<T>(
         msg.includes('Gmail OTP Mailer configured nahi hai') ||
         msg.includes('GMAIL_APP_PASSWORD') ||
         msg.includes('GOOGLE_APPS_SCRIPT_URL');
-      if (treatClientErrorAsFinal && !isMailerUnconfigured && res.status >= 400 && res.status < 500) {
+      if (
+        treatClientErrorAsFinal &&
+        !isMailerUnconfigured &&
+        res.status >= 400 &&
+        res.status < 500 &&
+        res.status !== 404 &&
+        res.status !== 405
+      ) {
         return lastError;
       }
     } catch (err) {

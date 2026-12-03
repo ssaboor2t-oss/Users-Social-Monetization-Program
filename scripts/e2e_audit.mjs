@@ -303,18 +303,34 @@ test('Native App Download buttons and platformConfig Firestore rules are configu
   }
 });
 
-// 14. GitHub Actions Release Workflow (.github/workflows/build-release.yml)
-test('GitHub Actions release workflow builds Android APK & Windows EXE for releases', () => {
-  const workflowPath = path.join(ROOT, '.github/workflows/build-release.yml');
-  if (!fs.existsSync(workflowPath)) {
-    throw new Error('.github/workflows/build-release.yml missing');
+// 14. GitHub Actions Release Workflows (.github/workflows/build-android.yml & build-windows.yml)
+test('GitHub Actions workflows build Android APK & Windows EXE for releases with clean Chrome UA', () => {
+  const androidPath = path.join(ROOT, '.github/workflows/build-android.yml');
+  const windowsPath = path.join(ROOT, '.github/workflows/build-windows.yml');
+  const capPath = path.join(ROOT, 'capacitor.config.json');
+  if (!fs.existsSync(androidPath) || !fs.existsSync(windowsPath)) {
+    throw new Error('Missing .github/workflows/build-android.yml or build-windows.yml');
   }
-  const yml = fs.readFileSync(workflowPath, 'utf8');
-  if (!yml.includes('BossSocial.apk') || !yml.includes('BossSocial-Setup.exe')) {
-    throw new Error('.github/workflows/build-release.yml must produce BossSocial.apk and BossSocial-Setup.exe');
+  if (!fs.existsSync(capPath)) {
+    throw new Error('capacitor.config.json missing');
   }
-  if (!yml.includes('softprops/action-gh-release@v2')) {
-    throw new Error('.github/workflows/build-release.yml must publish to GitHub releases');
+  const androidYml = fs.readFileSync(androidPath, 'utf8');
+  const windowsYml = fs.readFileSync(windowsPath, 'utf8');
+  const capJson = JSON.parse(fs.readFileSync(capPath, 'utf8'));
+  if (!androidYml.includes('BossSocial.apk') || !windowsYml.includes('BossSocial-Setup.exe')) {
+    throw new Error('Workflows must produce BossSocial.apk and BossSocial-Setup.exe');
+  }
+  if (!androidYml.includes('softprops/action-gh-release@v2') || !windowsYml.includes('softprops/action-gh-release@v2')) {
+    throw new Error('Workflows must publish to GitHub releases');
+  }
+  if (
+    !capJson.overrideUserAgent ||
+    capJson.overrideUserAgent.includes('; wv') ||
+    capJson.server?.url !== 'https://users-social-monetization-program-ebon.vercel.app' ||
+    !Array.isArray(capJson.server?.allowNavigation) ||
+    !capJson.server.allowNavigation.includes('*')
+  ) {
+    throw new Error('capacitor.config.json missing Chrome Mobile UA, Vercel URL, or allowNavigation=["*"]');
   }
 });
 
@@ -387,6 +403,30 @@ test('Smart On-Demand Firebase Sync eliminates idle onSnapshot listeners on stat
   }
   if (!promoteHookTs.includes('isActiveTab') || promoteHookTs.includes('observeUserAccount')) {
     throw new Error('useClientCampaigns.ts must gate campaigns fetch by isActiveTab and avoid duplicate observeUserAccount');
+  }
+});
+
+// 17. Native APK & Windows EXE Auth Fixes (Absolute OTP URL, Google Redirect, Biometric/Quick PIN)
+test('Native APK & Windows EXE resolve absolute OTP endpoints, use Google redirect, and guard WebAuthn with Quick PIN', () => {
+  const adminApiTs = fs.readFileSync(path.join(ROOT, 'src/services/adminApi.ts'), 'utf8');
+  const authCtxTsx = fs.readFileSync(path.join(ROOT, 'src/context/AuthContext.tsx'), 'utf8');
+  const storageTs = fs.readFileSync(path.join(ROOT, 'src/utils/storage.ts'), 'utf8');
+  const authTsx = fs.readFileSync(path.join(ROOT, 'src/components/AuthScreen.tsx'), 'utf8');
+
+  if (!adminApiTs.includes('isNativeOrDesktopWrapper') || !adminApiTs.includes('CLIENT_APP_BASE_URL')) {
+    throw new Error('adminApi.ts must detect Capacitor/Electron wrappers and resolve CLIENT_APP_BASE_URL');
+  }
+  if (!authCtxTsx.includes('isNativePlatform') || !authCtxTsx.includes('getRedirectResult')) {
+    throw new Error('AuthContext.tsx must detect Capacitor native platform and handle getRedirectResult on mount');
+  }
+  if (
+    !storageTs.includes('isUserVerifyingPlatformAuthenticatorAvailable') ||
+    !storageTs.includes('verifyQuickPin')
+  ) {
+    throw new Error('storage.ts must check WebAuthn platform availability and support device-bound 4-Digit Quick PIN');
+  }
+  if (!authTsx.includes('checkPlatformBiometricSupport') || !authTsx.includes('handleVerifyQuickPinUnlock')) {
+    throw new Error('AuthScreen.tsx must check biometric support and offer 4-Digit Quick PIN fallback');
   }
 });
 
