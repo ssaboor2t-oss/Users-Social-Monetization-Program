@@ -29,46 +29,36 @@ jobs:
       - name: Install dependencies & build web
         run: |
           npm install --legacy-peer-deps
-          npx vite build
+          npm run build
 
-      - name: Initialize Capacitor Android, Apply Live URL & Logo, Build APK
+      - name: Initialize Capacitor Android, Configure GoogleAuth & Build Release APK
         run: |
-          npm install @capacitor/core@6.1.2 @capacitor/cli@6.1.2 @capacitor/android@6.1.2 @capacitor/assets@3.0.5 --legacy-peer-deps
+          npm install @capacitor/core@6.1.2 @capacitor/cli@6.1.2 @capacitor/android@6.1.2 @capacitor/assets@3.0.5 @codetrix-studio/capacitor-google-auth --legacy-peer-deps
           rm -f capacitor.config.ts capacitor.config.json
-          cat << 'EOF' > capacitor.config.json
-          {
-            "appId": "com.bosssocial.app",
-            "appName": "Boss Social",
-            "webDir": "dist",
-            "server": {
-              "url": "https://vercel.app",
-              "cleartext": true,
-              "allowNavigation": ["*"]
-            },
-            "android": {
-              "overrideUserAgent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-            }
-          }
-          EOF
+          npx cap init "Boss Social" "com.aistudio.earndashboard.tzkqwm" --web-dir=dist
+          node scripts/configure-android-native.mjs
           mkdir -p assets
-          ICON_SRC=$(find public -maxdepth 2 \( -name "pwa-512x512.png" -o -name "icon.png" -o -name "boss_social_logo.png" \) | head -n 1 || true)
+          ICON_SRC=$(find public -maxdepth 2 \( -name "pwa-512x512.png" -o -name "icon.png" -o -name "logo.png" \) | head -n 1 || true)
           if [ -n "$ICON_SRC" ]; then
             cp "$ICON_SRC" assets/icon.png
             cp "$ICON_SRC" assets/splash.png
           fi
           rm -rf android
           npx cap add android
-          if [ -f "scripts/configure-android-native.mjs" ]; then
-            node scripts/configure-android-native.mjs
-          fi
+          node scripts/configure-android-native.mjs
           if [ -f "assets/icon.png" ]; then
             npx @capacitor/assets generate --android
           fi
           npx cap sync android
+          rm -f release.keystore android/app/release.keystore
+          keytool -genkey -v -keystore release.keystore -alias bosssocial -keyalg RSA -keysize 2048 -validity 10000 -storepass bosssocial123 -keypass bosssocial123 -dname "CN=Boss Social, OU=Mobile, O=BossSocial, L=Lahore, ST=Punjab, C=PK"
+          cp release.keystore android/app/release.keystore
+          echo "=== RELEASE KEYSTORE SHA-1 / SHA-256 (COPY SHA-1 TO FIREBASE CONSOLE) ==="
+          keytool -list -v -keystore release.keystore -alias bosssocial -storepass bosssocial123
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../BossSocial.apk
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../BossSocial.apk
 
       - name: Upload BossSocial.apk
         uses: actions/upload-artifact@v4

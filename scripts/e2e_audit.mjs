@@ -304,7 +304,7 @@ test('Native App Download buttons and platformConfig Firestore rules are configu
 });
 
 // 14. GitHub Actions Release Workflows (.github/workflows/build-android.yml & build-windows.yml)
-test('GitHub Actions workflows build Android APK & Windows EXE for releases with clean Chrome UA', () => {
+test('GitHub Actions workflows build Android APK & Windows EXE for releases with native GoogleAuth', () => {
   const androidPath = path.join(ROOT, '.github/workflows/build-android.yml');
   const windowsPath = path.join(ROOT, '.github/workflows/build-windows.yml');
   const capPath = path.join(ROOT, 'capacitor.config.json');
@@ -320,17 +320,23 @@ test('GitHub Actions workflows build Android APK & Windows EXE for releases with
   if (!androidYml.includes('BossSocial.apk') || !windowsYml.includes('BossSocial-Setup.exe')) {
     throw new Error('Workflows must produce BossSocial.apk and BossSocial-Setup.exe');
   }
+  if (!androidYml.includes('release.keystore') || !androidYml.includes('tag_name: latest-build')) {
+    throw new Error('build-android.yml must generate release.keystore, print SHA-1, and publish to latest-build');
+  }
   if (!androidYml.includes('softprops/action-gh-release@v2') || !windowsYml.includes('softprops/action-gh-release@v2')) {
     throw new Error('Workflows must publish to GitHub releases');
   }
   if (
+    capJson.appId !== 'com.aistudio.earndashboard.tzkqwm' ||
+    capJson.plugins?.GoogleAuth?.serverClientId !==
+      '677915322754-eck6f84simtgq6dokvq1r4lqdnh83tq7.apps.googleusercontent.com' ||
     !capJson.overrideUserAgent ||
     capJson.overrideUserAgent.includes('; wv') ||
     capJson.server?.url !== 'https://users-social-monetization-program-ebon.vercel.app' ||
     !Array.isArray(capJson.server?.allowNavigation) ||
     !capJson.server.allowNavigation.includes('*')
   ) {
-    throw new Error('capacitor.config.json missing Chrome Mobile UA, Vercel URL, or allowNavigation=["*"]');
+    throw new Error('capacitor.config.json missing Firebase package name, GoogleAuth client ID, Chrome UA, or Vercel URL');
   }
 });
 
@@ -406,8 +412,8 @@ test('Smart On-Demand Firebase Sync eliminates idle onSnapshot listeners on stat
   }
 });
 
-// 17. Native APK & Windows EXE Auth Fixes (Absolute OTP URL, Google Redirect, Biometric/Quick PIN)
-test('Native APK & Windows EXE resolve absolute OTP endpoints, use Google redirect, and guard WebAuthn with Quick PIN', () => {
+// 17. Native APK & Windows EXE Auth Fixes (Absolute OTP URL, Native 1-Tap GoogleAuth, Biometric/Quick PIN)
+test('Native APK & Windows EXE resolve absolute OTP endpoints, use native GoogleAuth + signInWithCredential, and guard WebAuthn with Quick PIN', () => {
   const adminApiTs = fs.readFileSync(path.join(ROOT, 'src/services/adminApi.ts'), 'utf8');
   const authCtxTsx = fs.readFileSync(path.join(ROOT, 'src/context/AuthContext.tsx'), 'utf8');
   const storageTs = fs.readFileSync(path.join(ROOT, 'src/utils/storage.ts'), 'utf8');
@@ -416,8 +422,14 @@ test('Native APK & Windows EXE resolve absolute OTP endpoints, use Google redire
   if (!adminApiTs.includes('isNativeOrDesktopWrapper') || !adminApiTs.includes('CLIENT_APP_BASE_URL')) {
     throw new Error('adminApi.ts must detect Capacitor/Electron wrappers and resolve CLIENT_APP_BASE_URL');
   }
-  if (!authCtxTsx.includes('isNativePlatform') || !authCtxTsx.includes('getRedirectResult')) {
-    throw new Error('AuthContext.tsx must detect Capacitor native platform and handle getRedirectResult on mount');
+  if (
+    !authCtxTsx.includes('GoogleAuth.initialize') ||
+    !authCtxTsx.includes('GoogleAuth.signIn') ||
+    !authCtxTsx.includes('GoogleAuthProvider.credential') ||
+    !authCtxTsx.includes('signInWithCredential') ||
+    !authCtxTsx.includes('getRedirectResult')
+  ) {
+    throw new Error('AuthContext.tsx must use Capacitor GoogleAuth + signInWithCredential on Android and keep redirect/popup for Electron/Web');
   }
   if (
     !storageTs.includes('isUserVerifyingPlatformAuthenticatorAvailable') ||

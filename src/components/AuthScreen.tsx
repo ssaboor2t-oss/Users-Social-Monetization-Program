@@ -228,7 +228,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       });
     } catch (err) {
       setIsSigningIn(false);
-      const rawMsg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      const errObj = err as { message?: string; code?: string | number; errorMessage?: string } | null;
+      const rawMsg =
+        err instanceof Error
+          ? err.message
+          : errObj?.message || errObj?.errorMessage || String(err || 'Google Sign-In failed.');
+      const codeStr = errObj?.code != null ? String(errObj.code) : '';
       if (rawMsg.includes('auth/unauthorized-domain')) {
         const host = typeof window !== 'undefined' ? window.location.hostname : '';
         setErrorMessage(
@@ -236,8 +241,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         );
       } else if (rawMsg.includes('auth/popup-blocked')) {
         setErrorMessage('Browser ne Google popup block kar diya hai. Popup allow karein ya Password/OTP login use karein.');
-      } else if (rawMsg.includes('auth/popup-closed-by-user')) {
-        setErrorMessage('Google Sign-In popup band kar diya gaya.');
+      } else if (
+        rawMsg.includes('auth/popup-closed-by-user') ||
+        rawMsg.includes('12501') ||
+        codeStr === '12501' ||
+        rawMsg.toLowerCase().includes('user canceled')
+      ) {
+        setErrorMessage('Google Sign-In cancel kar diya gaya.');
+      } else if (rawMsg.includes('Something went wrong') && (codeStr === '10' || rawMsg.includes('10'))) {
+        setErrorMessage(
+          'Android Google Sign-In SHA-1 mismatch (Error 10): GitHub Build log se release.keystore ka SHA-1 Firebase Console mein add karein.'
+        );
       } else {
         setErrorMessage(rawMsg);
       }
