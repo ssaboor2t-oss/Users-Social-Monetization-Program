@@ -68,11 +68,18 @@ if (fs.existsSync(androidAppDir)) {
   const manifestPath = path.join(androidAppDir, 'src', 'main', 'AndroidManifest.xml');
   if (fs.existsSync(manifestPath)) {
     let manifest = fs.readFileSync(manifestPath, 'utf8');
-    if (!manifest.includes('android.permission.INTERNET')) {
-      manifest = manifest.replace(
-        '<application',
-        '<uses-permission android:name="android.permission.INTERNET" />\n\n    <application'
-      );
+    const requiredPerms = [
+      'android.permission.INTERNET',
+      'android.permission.USE_BIOMETRIC',
+      'android.permission.USE_FINGERPRINT',
+    ];
+    for (const perm of requiredPerms) {
+      if (!manifest.includes(perm)) {
+        manifest = manifest.replace(
+          '<application',
+          `<uses-permission android:name="${perm}" />\n    <application`
+        );
+      }
     }
     if (!manifest.includes('android:usesCleartextTraffic')) {
       manifest = manifest.replace(
@@ -81,7 +88,7 @@ if (fs.existsSync(androidAppDir)) {
       );
     }
     fs.writeFileSync(manifestPath, manifest, 'utf8');
-    console.log('Patched AndroidManifest.xml cleanly.');
+    console.log('Patched AndroidManifest.xml with INTERNET, USE_BIOMETRIC, USE_FINGERPRINT & cleartext.');
   }
 
   // 3. Ensure server_client_id string resource exists in res/values/strings.xml
@@ -98,7 +105,7 @@ if (fs.existsSync(androidAppDir)) {
     }
   }
 
-  // 4. Register GoogleAuth plugin explicitly in MainActivity.java
+  // 4. Register GoogleAuth and BiometricAuthNative plugins explicitly in MainActivity.java
   const pkgPath = path.join(androidAppDir, 'src', 'main', 'java', ...APP_ID.split('.'));
   fs.mkdirSync(pkgPath, { recursive: true });
   const mainActivityPath = path.join(pkgPath, 'MainActivity.java');
@@ -107,17 +114,19 @@ if (fs.existsSync(androidAppDir)) {
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 import com.codetrixstudio.capacitor.GoogleAuth.GoogleAuth;
+import com.aparajita.capacitor.biometricauth.BiometricAuthNative;
 
 public class MainActivity extends BridgeActivity {
   @Override
   public void onCreate(Bundle savedInstanceState) {
     registerPlugin(GoogleAuth.class);
+    registerPlugin(BiometricAuthNative.class);
     super.onCreate(savedInstanceState);
   }
 }
 `;
   fs.writeFileSync(mainActivityPath, mainActivityCode, 'utf8');
-  console.log('Registered GoogleAuth plugin in MainActivity.java.');
+  console.log('Registered GoogleAuth & BiometricAuthNative plugins in MainActivity.java.');
 
   // 5. Configure release signing in android/app/build.gradle if not present
   const appGradlePath = path.join(androidAppDir, 'build.gradle');

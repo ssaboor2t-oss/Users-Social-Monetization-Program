@@ -93,7 +93,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [createConfirmPassword, setCreateConfirmPassword] = useState('');
   const [createQuickPin, setCreateQuickPin] = useState('');
   const [showCreatePassword, setShowCreatePassword] = useState(false);
-  const [enableFingerprint, setEnableFingerprint] = useState(true);
+  const [enableFingerprint, setEnableFingerprint] = useState(
+    () => !storage.isNativeCapacitorApp()
+  );
   const [createOtpCode, setCreateOtpCode] = useState('');
   const [createChallengeToken, setCreateChallengeToken] = useState<string | null>(null);
   const [createOtpCountdown, setCreateOtpCountdown] = useState(0);
@@ -425,6 +427,43 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   };
 
+  const handleToggleCreateFingerprint = async (nextVal: boolean) => {
+    setErrorMessage(null);
+    setInfoMessage(null);
+    if (!nextVal) {
+      setEnableFingerprint(false);
+      return;
+    }
+
+    const support = bioSupport ?? (await storage.checkPlatformBiometricSupport());
+    setBioSupport(support);
+
+    if (support.isNativeBiometric && support.available) {
+      setIsSigningIn(true);
+      setBusyLabel('Touch Fingerprint Sensor...');
+      const enrollRes = await storage.enrollPlatformBiometric(
+        createEmail.trim() || 'pending_member',
+        createEmail.trim() || 'Boss Social Member'
+      );
+      setIsSigningIn(false);
+      if (enrollRes.ok) {
+        setEnableFingerprint(true);
+        setInfoMessage(enrollRes.message);
+      } else {
+        setEnableFingerprint(false);
+        setErrorMessage(enrollRes.message);
+      }
+      return;
+    }
+
+    setEnableFingerprint(true);
+    if (!support.available) {
+      setInfoMessage(
+        `${support.reason} Neeche backup ke liye 4-Digit Quick PIN bhi set kar sakte hain.`
+      );
+    }
+  };
+
   const handleFingerprintLogin = async () => {
     setErrorMessage(null);
     setInfoMessage(null);
@@ -435,7 +474,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     if (!targetUid || (!fpEnabled && !hasPin)) {
       setErrorMessage(
-        "Fingerprint / Quick PIN use karne ke liye pehle 'Create ID' mein Quick Unlock ON karein (ya login ke baad Settings -> Security Lock se 4-Digit Quick PIN set karein)."
+        "Fingerprint / Quick PIN use karne ke liye pehle 'Create ID' mein Quick Unlock ON karein (ya login ke baad Settings -> Security Lock se 4-Digit Quick PIN / Fingerprint set karein)."
       );
       return;
     }
@@ -443,9 +482,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     const support = await storage.checkPlatformBiometricSupport();
     setBioSupport(support);
 
-    if (support.available && storage.getWebAuthnCredentialId(targetUid)) {
+    // 1. Native Android Fingerprint Sensor OR Web Passkey Verification
+    const canVerifyNative = support.isNativeBiometric && support.available;
+    const canVerifyWebAuthn =
+      !support.isNativeBiometric &&
+      support.available &&
+      Boolean(storage.getWebAuthnCredentialId(targetUid));
+
+    if (canVerifyNative || canVerifyWebAuthn) {
       setIsSigningIn(true);
-      setBusyLabel('Checking Device Biometrics...');
+      setBusyLabel(
+        canVerifyNative ? 'Touch Fingerprint Sensor...' : 'Checking Device Biometrics...'
+      );
       const bioRes = await storage.verifyPlatformBiometric(targetUid);
       setIsSigningIn(false);
 
@@ -888,9 +936,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   className="w-full h-11 rounded-xl border border-amber-400/70 text-amber-400 hover:bg-amber-400/10 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   <Fingerprint className="w-4 h-4" />
-                  {bioSupport?.available === false
-                    ? 'Unlock with 4-Digit Quick PIN / Biometric'
-                    : 'Login with Fingerprint / Passkey'}
+                  {bioSupport?.isNativeBiometric && bioSupport.available
+                    ? 'Login with Fingerprint Sensor'
+                    : bioSupport?.available === false
+                      ? 'Unlock with 4-Digit Quick PIN / Biometric'
+                      : 'Login with Fingerprint / Passkey'}
                 </button>
 
                 {showQuickPinBox && (
@@ -1110,9 +1160,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       </div>
                       <input
                         type="checkbox"
+                        disabled={isSigningIn}
                         checked={enableFingerprint}
-                        onChange={(e) => setEnableFingerprint(e.target.checked)}
-                        className="w-4 h-4 accent-emerald-400"
+                        onChange={(e) => void handleToggleCreateFingerprint(e.target.checked)}
+                        className="w-4 h-4 accent-emerald-400 cursor-pointer"
                       />
                     </label>
                     <div className="relative">

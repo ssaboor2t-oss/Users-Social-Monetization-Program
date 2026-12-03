@@ -46,29 +46,36 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
   const handleToggleFingerprint = async (enable: boolean) => {
     setErrorMsg(null);
     setInfoMsg(null);
-    setFingerprintEnabled(enable);
-    storage.setFingerprintEnabled(userId, enable);
     if (!enable) {
+      setFingerprintEnabled(false);
+      storage.setFingerprintEnabled(userId, false);
       storage.clearWebAuthnCredentialId(userId);
       setInfoMsg('Quick Biometric unlock disable kar diya gaya.');
       return;
     }
 
-    if (bioStatus?.available) {
+    const currentStatus = bioStatus ?? (await storage.checkPlatformBiometricSupport());
+    setBioStatus(currentStatus);
+
+    if (currentStatus.available) {
       setIsEnrollingBio(true);
       const enrollRes = await storage.enrollPlatformBiometric(userId, userEmail);
       setIsEnrollingBio(false);
       if (enrollRes.ok) {
-        onSaved('Hardware Fingerprint / Passkey unlock enable ho gaya!');
+        setFingerprintEnabled(true);
+        storage.setFingerprintEnabled(userId, true);
+        onSaved('Hardware Fingerprint / Biometric unlock enable ho gaya!');
         setInfoMsg(enrollRes.message);
       } else {
-        setInfoMsg(
-          `${enrollRes.message} Neeche apna 4-Digit Quick PIN set karein taake instant unlock ho sake.`
-        );
+        setFingerprintEnabled(false);
+        storage.setFingerprintEnabled(userId, false);
+        setErrorMsg(enrollRes.message);
       }
     } else {
+      setFingerprintEnabled(true);
+      storage.setFingerprintEnabled(userId, true);
       setInfoMsg(
-        'WebView/Desktop par 4-Digit Quick PIN aur Device Unlock active rahega. Neeche 4-Digit PIN set karein.'
+        `${currentStatus.reason} Backup ke liye neeche 4-Digit Quick PIN zaroor set karein.`
       );
       onSaved('Device Quick Unlock enable ho gaya! 4-Digit Quick PIN bhi set karein.');
     }

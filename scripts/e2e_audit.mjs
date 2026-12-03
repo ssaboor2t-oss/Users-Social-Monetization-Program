@@ -431,14 +431,20 @@ test('Native APK & Windows EXE resolve absolute OTP endpoints, use native Google
   ) {
     throw new Error('AuthContext.tsx must use Capacitor GoogleAuth + signInWithCredential on Android and keep redirect/popup for Electron/Web');
   }
+  const nativeCfg = fs.readFileSync(path.join(ROOT, 'scripts/configure-android-native.mjs'), 'utf8');
   if (
+    !storageTs.includes('BiometricAuth.checkBiometry') ||
+    !storageTs.includes('BiometricAuth.authenticate') ||
     !storageTs.includes('isUserVerifyingPlatformAuthenticatorAvailable') ||
     !storageTs.includes('verifyQuickPin')
   ) {
-    throw new Error('storage.ts must check WebAuthn platform availability and support device-bound 4-Digit Quick PIN');
+    throw new Error('storage.ts must use native BiometricAuth + WebAuthn check and device-bound 4-Digit Quick PIN');
   }
   if (!authTsx.includes('checkPlatformBiometricSupport') || !authTsx.includes('handleVerifyQuickPinUnlock')) {
     throw new Error('AuthScreen.tsx must check biometric support and offer 4-Digit Quick PIN fallback');
+  }
+  if (!nativeCfg.includes('USE_BIOMETRIC') || !nativeCfg.includes('USE_FINGERPRINT') || !nativeCfg.includes('BiometricAuthNative')) {
+    throw new Error('configure-android-native.mjs must configure USE_BIOMETRIC, USE_FINGERPRINT, and BiometricAuthNative');
   }
 });
 

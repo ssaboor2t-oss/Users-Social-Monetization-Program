@@ -33,7 +33,7 @@ jobs:
 
       - name: Initialize Capacitor Android, Configure GoogleAuth & Build Release APK
         run: |
-          npm install @capacitor/core@6.1.2 @capacitor/cli@6.1.2 @capacitor/android@6.1.2 @capacitor/assets@3.0.5 @codetrix-studio/capacitor-google-auth --legacy-peer-deps
+          npm install @capacitor/core@6.1.2 @capacitor/cli@6.1.2 @capacitor/android@6.1.2 @capacitor/assets@3.0.5 @codetrix-studio/capacitor-google-auth @aparajita/capacitor-biometric-auth@^6.0.0 --legacy-peer-deps
           rm -f capacitor.config.ts capacitor.config.json
           npx cap init "Boss Social" "com.aistudio.earndashboard.tzkqwm" --web-dir=dist
           node scripts/configure-android-native.mjs

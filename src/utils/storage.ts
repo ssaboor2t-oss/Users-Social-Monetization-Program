@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core';
+import { BiometricAuth, BiometryErrorType } from '@aparajita/capacitor-biometric-auth';
 import {
   AuthType,
   BackendAuthSession,
@@ -206,28 +208,67 @@ export function isQuickLockConfigured(uid: string): boolean {
 
 export interface BiometricSupportStatus {
   available: boolean;
+  isNativeBiometric: boolean;
   isWrapper: boolean;
   reason: string;
+}
+
+export function isNativeCapacitorApp(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
 }
 
 export async function checkPlatformBiometricSupport(): Promise<BiometricSupportStatus> {
   if (typeof window === 'undefined') {
     return {
       available: false,
+      isNativeBiometric: false,
       isWrapper: false,
       reason: 'Biometric check browser environment mein hi available hai.',
     };
   }
+
+  // 1. Native Android / iOS Capacitor App: use @aparajita/capacitor-biometric-auth
+  if (isNativeCapacitorApp()) {
+    try {
+      const info = await BiometricAuth.checkBiometry();
+      if (info.isAvailable) {
+        return {
+          available: true,
+          isNativeBiometric: true,
+          isWrapper: true,
+          reason: 'Android Fingerprint / Biometric sensor active hai!',
+        };
+      }
+      return {
+        available: false,
+        isNativeBiometric: true,
+        isWrapper: true,
+        reason:
+          info.reason ||
+          'Is phone par Fingerprint / Screen Lock set nahi hai. 4-Digit Quick PIN ya Password use karein.',
+      };
+    } catch {
+      return {
+        available: false,
+        isNativeBiometric: true,
+        isWrapper: true,
+        reason:
+          'Phone biometric sensor check nahi ho saka. 4-Digit Quick PIN ya Password use karein.',
+      };
+    }
+  }
+
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const isElectron = ua.includes('Electron');
-  const cap = (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
-  const isCapacitor = Boolean(cap?.isNativePlatform?.());
   const isWebViewUa = /; wv\)/i.test(ua);
   const proto = window.location.protocol;
   const host = window.location.hostname;
   const isWrapper =
     isElectron ||
-    isCapacitor ||
     isWebViewUa ||
     proto === 'file:' ||
     proto === 'capacitor:' ||
@@ -240,9 +281,10 @@ export async function checkPlatformBiometricSupport(): Promise<BiometricSupportS
   ) {
     return {
       available: false,
+      isNativeBiometric: false,
       isWrapper,
       reason: isWrapper
-        ? 'Android APK / Desktop WebView mein hardware WebAuthn available nahi. Apna 4-Digit Quick PIN ya Password use karein.'
+        ? 'Desktop / WebView mein hardware WebAuthn available nahi. Apna 4-Digit Quick PIN ya Password use karein.'
         : 'Is device/browser mein hardware Fingerprint/Passkey supported nahi. 4-Digit Quick PIN ya Password use karein.',
     };
   }
@@ -250,6 +292,7 @@ export async function checkPlatformBiometricSupport(): Promise<BiometricSupportS
   if (isElectron || proto === 'file:' || proto === 'capacitor:') {
     return {
       available: false,
+      isNativeBiometric: false,
       isWrapper: true,
       reason:
         'Desktop EXE / Native wrapper mein WebAuthn blocked hai. 4-Digit Quick PIN ya Password se instant unlock karein.',
@@ -262,20 +305,23 @@ export async function checkPlatformBiometricSupport(): Promise<BiometricSupportS
     if (!platformOk) {
       return {
         available: false,
+        isNativeBiometric: false,
         isWrapper,
         reason: isWrapper
-          ? 'Android WebView hardware fingerprint allow nahi kar raha. 4-Digit Quick PIN ya Password se unlock karein.'
+          ? 'WebView hardware fingerprint allow nahi kar raha. 4-Digit Quick PIN ya Password se unlock karein.'
           : 'Device par platform biometric sensor active nahi hai. 4-Digit Quick PIN ya Password use karein.',
       };
     }
     return {
       available: true,
+      isNativeBiometric: false,
       isWrapper,
       reason: 'Device Fingerprint / Passkey active hai.',
     };
   } catch {
     return {
       available: false,
+      isNativeBiometric: false,
       isWrapper,
       reason:
         'WebView security policy ki wajah se Biometric prompt blocked hai. 4-Digit Quick PIN ya Password use karein.',
@@ -314,15 +360,63 @@ export function clearWebAuthnCredentialId(uid: string): void {
 export async function enrollPlatformBiometric(
   uid: string,
   email: string
-): Promise<{ ok: boolean; blockedByWebView: boolean; message: string }> {
+): Promise<{
+  ok: boolean;
+  blockedByWebView: boolean;
+  isNativeBiometric: boolean;
+  message: string;
+}> {
   const support = await checkPlatformBiometricSupport();
   if (!support.available) {
-    return { ok: false, blockedByWebView: true, message: support.reason };
+    return {
+      ok: false,
+      blockedByWebView: !support.isNativeBiometric,
+      isNativeBiometric: support.isNativeBiometric,
+      message: support.reason,
+    };
   }
+
+  // Native Android Fingerprint Sensor Verification before enabling Quick Unlock
+  if (support.isNativeBiometric) {
+    try {
+      await BiometricAuth.authenticate({
+        reason: 'Verify your fingerprint to enable Quick Unlock',
+        cancelTitle: 'Cancel',
+        allowDeviceCredential: true,
+        androidTitle: 'Boss Social Fingerprint Setup',
+        androidSubtitle: 'Touch your fingerprint sensor',
+      });
+      writeItem(`native_bio_enrolled_${uid}`, '1');
+      return {
+        ok: true,
+        blockedByWebView: false,
+        isNativeBiometric: true,
+        message: 'Fingerprint verify ho gaya! Quick Unlock enable ho chuka hai.',
+      };
+    } catch (err) {
+      const bioErr = err as { code?: BiometryErrorType | string; message?: string } | null;
+      const code = bioErr?.code;
+      const cancelled =
+        code === BiometryErrorType.userCancel ||
+        code === BiometryErrorType.systemCancel ||
+        code === BiometryErrorType.appCancel ||
+        code === BiometryErrorType.userFallback;
+      return {
+        ok: false,
+        blockedByWebView: false,
+        isNativeBiometric: true,
+        message: cancelled
+          ? 'Fingerprint verification cancel ho gayi. Quick Unlock enable karne ke liye fingerprint scan karein ya 4-Digit Quick PIN set karein.'
+          : bioErr?.message || 'Fingerprint verify nahi ho saka. 4-Digit Quick PIN set karein.',
+      };
+    }
+  }
+
   if (!navigator.credentials?.create) {
     return {
       ok: false,
       blockedByWebView: true,
+      isNativeBiometric: false,
       message: 'WebAuthn credentials API available nahi. 4-Digit Quick PIN set karein.',
     };
   }
@@ -356,6 +450,7 @@ export async function enrollPlatformBiometric(
       return {
         ok: false,
         blockedByWebView: false,
+        isNativeBiometric: false,
         message: 'Biometric enrollment complete nahi ho saki. 4-Digit Quick PIN use karein.',
       };
     }
@@ -363,22 +458,76 @@ export async function enrollPlatformBiometric(
     return {
       ok: true,
       blockedByWebView: false,
+      isNativeBiometric: false,
       message: 'Device Fingerprint / Biometric passkey save ho gaya!',
     };
   } catch {
     return {
       ok: false,
       blockedByWebView: true,
+      isNativeBiometric: false,
       message:
         'WebView / Browser ne Biometric passkey create karne se roka hai. 4-Digit Quick PIN set karein.',
     };
   }
 }
 
-export async function verifyPlatformBiometric(
-  uid: string
-): Promise<{ verified: boolean; hasCredential: boolean; blockedByWebView: boolean; message: string }> {
+export async function verifyPlatformBiometric(uid: string): Promise<{
+  verified: boolean;
+  hasCredential: boolean;
+  blockedByWebView: boolean;
+  isNativeBiometric: boolean;
+  message: string;
+}> {
   const support = await checkPlatformBiometricSupport();
+
+  // Native Android Fingerprint Prompt
+  if (support.isNativeBiometric) {
+    if (!support.available) {
+      return {
+        verified: false,
+        hasCredential: false,
+        blockedByWebView: false,
+        isNativeBiometric: true,
+        message: support.reason,
+      };
+    }
+    try {
+      await BiometricAuth.authenticate({
+        reason: 'Unlock Boss Social with Fingerprint',
+        cancelTitle: 'Use PIN / Password',
+        allowDeviceCredential: true,
+        androidTitle: 'Unlock Boss Social',
+        androidSubtitle: 'Touch your fingerprint sensor',
+      });
+      return {
+        verified: true,
+        hasCredential: true,
+        blockedByWebView: false,
+        isNativeBiometric: true,
+        message: 'Fingerprint verified!',
+      };
+    } catch (err) {
+      const bioErr = err as { code?: BiometryErrorType | string; message?: string } | null;
+      const code = bioErr?.code;
+      const userChoseFallback =
+        code === BiometryErrorType.userCancel ||
+        code === BiometryErrorType.userFallback ||
+        code === BiometryErrorType.systemCancel ||
+        code === BiometryErrorType.appCancel;
+      return {
+        verified: false,
+        hasCredential: true,
+        blockedByWebView: false,
+        isNativeBiometric: true,
+        message: userChoseFallback
+          ? 'Fingerprint cancel ho gaya. 4-Digit Quick PIN ya Password se unlock karein.'
+          : bioErr?.message ||
+            'Fingerprint verify nahi ho saka. 4-Digit Quick PIN ya Password use karein.',
+      };
+    }
+  }
+
   const credId = getWebAuthnCredentialId(uid);
 
   if (!support.available) {
@@ -386,6 +535,7 @@ export async function verifyPlatformBiometric(
       verified: false,
       hasCredential: Boolean(credId),
       blockedByWebView: true,
+      isNativeBiometric: false,
       message: support.reason,
     };
   }
@@ -394,6 +544,7 @@ export async function verifyPlatformBiometric(
       verified: false,
       hasCredential: false,
       blockedByWebView: false,
+      isNativeBiometric: false,
       message: 'Is device par hardware passkey registered nahi hai.',
     };
   }
@@ -402,6 +553,7 @@ export async function verifyPlatformBiometric(
       verified: false,
       hasCredential: true,
       blockedByWebView: true,
+      isNativeBiometric: false,
       message: 'WebAuthn sensor unavailable. 4-Digit Quick PIN use karein.',
     };
   }
@@ -428,6 +580,7 @@ export async function verifyPlatformBiometric(
         verified: true,
         hasCredential: true,
         blockedByWebView: false,
+        isNativeBiometric: false,
         message: 'Biometric verified.',
       };
     }
@@ -435,6 +588,7 @@ export async function verifyPlatformBiometric(
       verified: false,
       hasCredential: true,
       blockedByWebView: false,
+      isNativeBiometric: false,
       message: 'Biometric verification cancel ho gayi. Dobara try karein ya Quick PIN use karein.',
     };
   } catch {
@@ -442,6 +596,7 @@ export async function verifyPlatformBiometric(
       verified: false,
       hasCredential: true,
       blockedByWebView: true,
+      isNativeBiometric: false,
       message:
         'Android WebView / Browser ne Biometric prompt block kar diya. 4-Digit Quick PIN ya Password use karein.',
     };
