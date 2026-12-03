@@ -1,9 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   browserLocalPersistence,
+  getRedirectResult,
   onAuthStateChanged,
   setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   User as FirebaseUser,
   UserCredential,
@@ -54,6 +56,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithGooglePopup = useCallback(async (): Promise<UserCredential> => {
     await authPersistenceReady;
     await setPersistence(auth, browserLocalPersistence).catch(() => {});
+    const isElectronOrMobileWrapper =
+      typeof navigator !== 'undefined' &&
+      (navigator.userAgent.includes('Electron') ||
+        window.location.protocol === 'file:' ||
+        window.location.hostname === 'appassets.androidplatform.net');
+
+    if (isElectronOrMobileWrapper) {
+      try {
+        const redirectRes = await getRedirectResult(auth);
+        if (redirectRes?.user) {
+          if (redirectRes.user.emailVerified) {
+            setFirebaseUser(redirectRes.user);
+            if (redirectRes.user.email) {
+              storage.mapEmailToUid(redirectRes.user.email, redirectRes.user.uid);
+            }
+          }
+          return redirectRes;
+        }
+      } catch {
+        // Fallback to initiating redirect if no pending result
+      }
+      await signInWithRedirect(auth, googleProvider);
+      // Wait for redirect reload
+      return new Promise(() => {});
+    }
+
     const cred = await signInWithPopup(auth, googleProvider);
     if (cred.user?.emailVerified) {
       setFirebaseUser(cred.user);
