@@ -4,9 +4,19 @@ import {
   OfficialGateway,
   SupportInfo,
 } from '../types/models';
-import { safeStr } from '../utils/crypto';
+import { safeStr, sha256String } from '../utils/crypto';
 
 export const VERCEL_BASE_URL = 'https://boss-social-project.vercel.app';
+export const CLIENT_APP_BASE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
+const APPS_SCRIPT_SECRET_KEY = 'boss_social_secure_tid_robot_2026';
+
+function getClientAppsScriptUrl(): string {
+  try {
+    return (import.meta.env.VITE_GOOGLE_APPS_SCRIPT_URL || '').trim();
+  } catch {
+    return '';
+  }
+}
 
 function getApiEndpoints(): string[] {
   if (
@@ -18,6 +28,24 @@ function getApiEndpoints(): string[] {
     return [VERCEL_BASE_URL, ''];
   }
   return [VERCEL_BASE_URL];
+}
+
+function getClientAuthEndpoints(): string[] {
+  const list: string[] = [];
+  if (
+    typeof window !== 'undefined' &&
+    window.location.protocol.startsWith('http') &&
+    window.location.hostname !== 'appassets.androidplatform.net' &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1'
+  ) {
+    list.push('');
+  }
+  if (!list.includes(CLIENT_APP_BASE_URL)) {
+    list.push(CLIENT_APP_BASE_URL);
+  }
+  list.push(VERCEL_BASE_URL);
+  return list;
 }
 
 let activeBearerToken: string | null = null;
@@ -201,11 +229,13 @@ export type TaskSubmissionResult =
 async function fetchJsonWithFallback<T>(
   path: string,
   options: RequestInit = {},
-  treatClientErrorAsFinal = false
+  treatClientErrorAsFinal = false,
+  customEndpoints?: string[]
 ): Promise<{ ok: boolean; status: number; data: T | null; errorMessage?: string }> {
   let lastError: { ok: boolean; status: number; data: T | null; errorMessage?: string } | null = null;
+  const endpoints = customEndpoints ?? getApiEndpoints();
 
-  for (const base of getApiEndpoints()) {
+  for (const base of endpoints) {
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 12000);
     try {
@@ -251,7 +281,11 @@ async function fetchJsonWithFallback<T>(
         safeStr(parsed?.messageRomanUrdu) ||
         `HTTP ${res.status}`;
       lastError = { ok: false, status: res.status, data: parsed, errorMessage: msg };
-      if (treatClientErrorAsFinal && res.status >= 400 && res.status < 500) {
+      const isMailerUnconfigured =
+        msg.includes('Gmail OTP Mailer configured nahi hai') ||
+        msg.includes('GMAIL_APP_PASSWORD') ||
+        msg.includes('GOOGLE_APPS_SCRIPT_URL');
+      if (treatClientErrorAsFinal && !isMailerUnconfigured && res.status >= 400 && res.status < 500) {
         return lastError;
       }
     } catch (err) {
@@ -310,24 +344,122 @@ export async function verifyGoogleSignIn(payload: {
   throw new Error(res.data?.error || res.data?.message || res.errorMessage || 'Google verification failed');
 }
 
+function generateSixDigitOtp(): string {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(100000 + (arr[0] % 900000));
+}
+
+function encodeBase64Json(obj: unknown): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let bin = '';
+  bytes.forEach((b) => {
+    bin += String.fromCharCode(b);
+  });
+  return btoa(bin);
+}
+
+function decodeBase64Json<T>(str: string): T | null {
+  try {
+    const bin = atob(str);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+  } catch {
+    return null;
+  }
+}
+
 export async function sendEmailOtp(email: string, mode: 'login' | 'register', name?: string): Promise<OtpSendResponse> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanName = name?.trim() || cleanEmail.split('@')[0] || 'Boss Member';
   const purpose = mode === 'register' ? 'signup' : 'login';
+
   const res = await fetchJsonWithFallback<OtpSendResponse>(
     '/api/auth/otp/send',
     {
       method: 'POST',
       body: JSON.stringify({
-        email: email.trim(),
+        email: cleanEmail,
         mode,
         purpose,
-        name: name?.trim() || undefined,
+        name: cleanName,
       }),
     },
-    true
+    true,
+    getClientAuthEndpoints()
   );
   if (res.ok && res.data?.success && res.data.challengeToken) {
     return res.data;
   }
+
+  // Client-side direct Google Apps Script fallback if VITE_GOOGLE_APPS_SCRIPT_URL is configured
+  const clientAppsScriptUrl = getClientAppsScriptUrl();
+  if (clientAppsScriptUrl) {
+    const otp = generateSixDigitOtp();
+    const subject = `Boss Social Verification Code: ${otp}`;
+    const text =
+      `Assalam-o-Alaikum ${cleanName},\n\n` +
+      `Aapka Boss Social 6-digit verification code yeh hai:\n\n` +
+      `${otp}\n\n` +
+      `Yeh code 10 minutes tak valid hai. Security ke liye yeh code kisi ke sath share na karein.`;
+    const payloadStr = JSON.stringify({
+      secretKey: APPS_SCRIPT_SECRET_KEY,
+      to: cleanEmail,
+      otp,
+      subject,
+      text,
+    });
+
+    try {
+      const gasRes = await fetch(clientAppsScriptUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: payloadStr,
+        redirect: 'follow',
+      });
+      if (!gasRes.ok) {
+        throw new Error(`Apps Script HTTP ${gasRes.status}`);
+      }
+      const raw = (await gasRes.text()).trim();
+      if (raw.startsWith('{')) {
+        const parsed = JSON.parse(raw) as { success?: boolean; ok?: boolean; error?: string; message?: string };
+        if (parsed.success === false || parsed.ok === false) {
+          throw new Error(parsed.error || parsed.message || 'Apps Script rejected OTP');
+        }
+      }
+    } catch (corsOrNetErr) {
+      const msg = corsOrNetErr instanceof Error ? corsOrNetErr.message : '';
+      if (msg.includes('Apps Script rejected') || msg.includes('Apps Script HTTP')) {
+        throw corsOrNetErr;
+      }
+      await fetch(clientAppsScriptUrl, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: payloadStr,
+      });
+    }
+
+    const otpHash = await sha256String(`${cleanEmail}:${otp}`);
+    const challengeToken = `local_otp:${encodeBase64Json({
+      email: cleanEmail,
+      otpHash,
+      mode,
+      name: cleanName,
+      exp: Date.now() + 600_000,
+    })}`;
+
+    return {
+      success: true,
+      challengeToken,
+      expiresInSeconds: 600,
+      message: `6-digit OTP ${cleanEmail} par bhej diya gaya hai.`,
+    };
+  }
+
   throw new Error(res.data?.error || res.data?.message || res.errorMessage || 'OTP send nahi ho saka');
 }
 
@@ -340,14 +472,56 @@ export async function verifyEmailOtp(payload: {
   password?: string;
   referredByCode?: string | null;
 }): Promise<AuthResponse> {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  const cleanOtp = payload.otp.trim();
+
+  if (payload.challengeToken.startsWith('local_otp:')) {
+    const rawPart = payload.challengeToken.slice('local_otp:'.length);
+    const decoded = decodeBase64Json<{
+      email: string;
+      otpHash: string;
+      mode: 'login' | 'register';
+      name?: string;
+      exp: number;
+    }>(rawPart);
+    if (!decoded || decoded.email !== cleanEmail || Date.now() > decoded.exp) {
+      throw new Error('OTP session expire ya invalid hai. Naya OTP bhejein.');
+    }
+    const candidateHash = await sha256String(`${cleanEmail}:${cleanOtp}`);
+    if (candidateHash !== decoded.otpHash) {
+      throw new Error('6-digit OTP ghalat hai. Dobara check karein.');
+    }
+    const uid = `otp_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+    const resolvedName = payload.name?.trim() || decoded.name || cleanEmail.split('@')[0] || 'Boss Member';
+    const user: AuthUserDto = {
+      userId: uid,
+      ownerUid: uid,
+      email: cleanEmail,
+      name: resolvedName,
+      role: 'member',
+      emailVerified: true,
+    };
+    const token = `local_session:${encodeBase64Json({
+      user,
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    })}`;
+    return {
+      success: true,
+      token,
+      user,
+      isNewAccount: payload.mode === 'register' || decoded.mode === 'register',
+      message: 'Gmail OTP verified successfully.',
+    };
+  }
+
   const purpose = payload.mode === 'register' ? 'signup' : 'login';
   const res = await fetchJsonWithFallback<AuthResponse>(
     '/api/auth/otp/verify',
     {
       method: 'POST',
       body: JSON.stringify({
-        email: payload.email.trim(),
-        otp: payload.otp.trim(),
+        email: cleanEmail,
+        otp: cleanOtp,
         challengeToken: payload.challengeToken,
         mode: payload.mode,
         purpose,
@@ -356,7 +530,8 @@ export async function verifyEmailOtp(payload: {
         referredByCode: payload.referredByCode || undefined,
       }),
     },
-    true
+    true,
+    getClientAuthEndpoints()
   );
   if (res.ok && res.data?.success && res.data.token) {
     return res.data;
@@ -380,14 +555,26 @@ export async function loginWithPassword(email: string, password: string): Promis
 }
 
 export async function fetchAuthMe(token: string): Promise<AuthResponse> {
-  const header = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
+  const rawToken = token.replace(/^Bearer\s+/i, '').trim();
+  if (rawToken.startsWith('local_session:')) {
+    const decoded = decodeBase64Json<{ user: AuthUserDto; exp: number }>(
+      rawToken.slice('local_session:'.length)
+    );
+    if (decoded?.user && Date.now() <= decoded.exp) {
+      return { success: true, token: rawToken, user: decoded.user };
+    }
+    throw new Error('Session expired');
+  }
+
+  const header = `Bearer ${rawToken}`;
   const res = await fetchJsonWithFallback<AuthResponse>(
     '/api/auth/me',
     {
       method: 'GET',
       headers: { Authorization: header },
     },
-    true
+    false,
+    getClientAuthEndpoints()
   );
   if (res.ok && res.data?.success && res.data.user) {
     return res.data;

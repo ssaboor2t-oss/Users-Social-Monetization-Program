@@ -2,8 +2,17 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
+const resolvedAppsScriptUrl = (
+  process.env.VITE_GOOGLE_APPS_SCRIPT_URL ||
+  process.env.GOOGLE_APPS_SCRIPT_URL ||
+  ''
+).trim();
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  define: {
+    'import.meta.env.VITE_GOOGLE_APPS_SCRIPT_URL': JSON.stringify(resolvedAppsScriptUrl),
+  },
   server: {
     host: '0.0.0.0',
     port: 3000,
