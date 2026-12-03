@@ -29,18 +29,29 @@ jobs:
       - name: Install dependencies & build web
         run: |
           npm install --legacy-peer-deps
-          npm run build
+          npx vite build
 
-      - name: Initialize Capacitor Android, Apply Logo & build APK
+      - name: Initialize Capacitor Android, Apply Live URL & Logo, Build APK
         run: |
           npm install @capacitor/core@6.1.2 @capacitor/cli@6.1.2 @capacitor/android@6.1.2 @capacitor/assets@3.0.5 --legacy-peer-deps
           rm -f capacitor.config.ts capacitor.config.json
-          npx cap init "Boss Social" "com.bosssocial.app" --web-dir=dist
-          if [ -f "scripts/configure-android-native.mjs" ]; then
-            node scripts/configure-android-native.mjs
-          fi
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.bosssocial.app",
+            "appName": "Boss Social",
+            "webDir": "dist",
+            "server": {
+              "url": "https://vercel.app",
+              "cleartext": true,
+              "allowNavigation": ["*"]
+            },
+            "android": {
+              "overrideUserAgent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            }
+          }
+          EOF
           mkdir -p assets
-          ICON_SRC=$(find public -maxdepth 2 \( -name "pwa-512x512.png" -o -name "icon.png" -o -name "logo.png" \) | head -n 1 || true)
+          ICON_SRC=$(find public -maxdepth 2 \( -name "pwa-512x512.png" -o -name "icon.png" -o -name "boss_social_logo.png" \) | head -n 1 || true)
           if [ -n "$ICON_SRC" ]; then
             cp "$ICON_SRC" assets/icon.png
             cp "$ICON_SRC" assets/splash.png
