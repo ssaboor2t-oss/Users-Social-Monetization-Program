@@ -785,8 +785,6 @@ export function useEarnDashboard(params: {
           userRewardPKR: item.userRewardPKR,
           fallbackGroupRewardPKR: w.dailyRewardMap[limitGroup],
         });
-        const maxPerDay = w.dailyLimitMaxMap[limitGroup];
-        const maxEarn = roundPkr(maxPerDay * reward);
         const isGift =
           item.isGiftCampaign ||
           item.paymentMethod.toLowerCase() === 'admin free gift' ||
@@ -829,7 +827,7 @@ export function useEarnDashboard(params: {
             (item.serviceId || '').toLowerCase().includes('sub'),
           platform: item.platform || undefined,
           metric: matchedType?.unitLabel,
-          payoutBreakdownNote: `50% Share • Max ${maxPerDay}/day (Rs. ${Math.round(maxEarn)} max)`,
+          payoutBreakdownNote: undefined,
         };
       });
 
@@ -1146,8 +1144,6 @@ export function useEarnDashboard(params: {
               userRewardPKR: apiReward,
               fallbackGroupRewardPKR: w.dailyRewardMap[limitGroup],
             });
-            const maxPerDay = w.dailyLimitMaxMap[limitGroup];
-            const maxEarn = roundPkr(maxPerDay * reward);
             const payMethod = safeStr(c.paymentMethod);
             const isGift =
               Boolean(c.isGiftCampaign) ||
@@ -1193,7 +1189,7 @@ export function useEarnDashboard(params: {
                 category === TaskCategory.YOUTUBE_SUBSCRIBE || category === TaskCategory.WHATSAPP,
               platform: plat || undefined,
               metric: matchedType?.unitLabel,
-              payoutBreakdownNote: `50% Share • Max ${maxPerDay}/day (Rs. ${Math.round(maxEarn)} max)`,
+              payoutBreakdownNote: undefined,
             };
           });
         setTasks((current) => {
@@ -1964,6 +1960,13 @@ export function useEarnDashboard(params: {
     openWithdrawalSheet,
     initiateWithdrawal,
     syncWithClientCampaigns,
+    refreshAllLiveData: useCallback(async () => {
+      await Promise.allSettled([
+        refreshEarnFeedAndSubmissions(true),
+        refreshUserReferrals(true),
+        refreshUserPayouts(true),
+      ]);
+    }, [refreshEarnFeedAndSubmissions, refreshUserReferrals, refreshUserPayouts]),
     makeFallbackProfile: useCallback(
       (name: string, email: string): UserProfile => ({
         userId: userId || 'user_12345',

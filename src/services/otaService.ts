@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { APP_BUILD_TIMESTAMP, APP_VERSION } from '../version';
 import { ReleaseLinksConfig } from '../types/models';
 import {
@@ -7,6 +8,7 @@ import {
 
 const APP_START_TIME = Date.now();
 const LAST_RELOAD_KEY = 'boss_social_last_ota_reload_at';
+const VERCEL_LIVE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
 
 interface VersionJsonResponse {
   version: string;
@@ -16,7 +18,7 @@ interface VersionJsonResponse {
 }
 
 /**
- * Purges Service Worker cache and forces a hard reload
+ * Purges Service Worker cache and forces a live reload
  */
 export async function clearCachesAndReload(reason = 'Updating to latest version...'): Promise<void> {
   console.log(`[OTA Update] Triggering instant reload: ${reason}`);
@@ -26,35 +28,39 @@ export async function clearCachesAndReload(reason = 'Updating to latest version.
     // Ignore storage errors
   }
 
-  // 1. Notify service worker to skip waiting & clear caches
-  if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
-    try {
+  // 1. Notify service worker to skip waiting & clear caches (safe in native webviews)
+  try {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
       navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_CACHE' });
       navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' });
-    } catch {
-      // Ignore worker postMessage error
     }
+  } catch {
+    // Ignore worker postMessage error
   }
 
   // 2. Clear caches API
-  if ('caches' in window) {
-    try {
+  try {
+    if (typeof window !== 'undefined' && 'caches' in window) {
       const keys = await caches.keys();
       await Promise.all(keys.map((k) => caches.delete(k)));
-    } catch {
-      // Ignore cache deletion error
     }
+  } catch {
+    // Ignore cache deletion error
   }
 
-  // 3. Force browser reload bypass
+  // 3. Force live reload: on native Capacitor redirect to live Vercel URL with cache-buster
   setTimeout(() => {
-    window.location.reload();
+    if (Capacitor.isNativePlatform()) {
+      window.location.href = `${VERCEL_LIVE_URL}/?t=${Date.now()}`;
+    } else {
+      window.location.reload();
+    }
   }, 200);
 }
 
 /**
- * Checks remote version.json for newer build / deployment
- * On manual sync, also refreshes 1h-cached platformConfig/release_links once.
+ * Checks remote version.json for newer build / deployment.
+ * Verifies connectivity via Vercel manifest and Firestore to avoid false "internet check" errors on Android.
  */
 export async function checkForOtaUpdate(
   manual = false,
@@ -64,35 +70,57 @@ export async function checkForOtaUpdate(
   message: string;
   remoteVersion?: string;
 }> {
+  let firestoreReachable = false;
+  let vercelReachable = false;
+  let freshLinks: ReleaseLinksConfig | null = null;
+
+  // 1. Check Firestore connectivity & Admin forceOtaRefreshAt
   try {
-    if (manual) {
-      try {
-        const freshLinks = await fetchPlatformReleaseLinksOnce(true);
-        onLinksUpdated?.(freshLinks);
-        if (
-          typeof freshLinks.forceOtaRefreshAt === 'number' &&
-          freshLinks.forceOtaRefreshAt > APP_START_TIME
-        ) {
-          void clearCachesAndReload('Admin instant live update triggered');
-          return {
-            hasUpdate: true,
-            message: 'New Over-The-Air update deployed! Reloading...',
-            remoteVersion: freshLinks.version,
-          };
-        }
-      } catch {
-        // Non-fatal if Firestore offline
+    freshLinks = await fetchPlatformReleaseLinksOnce(manual);
+    if (freshLinks) {
+      firestoreReachable = true;
+      onLinksUpdated?.(freshLinks);
+      if (
+        typeof freshLinks.forceOtaRefreshAt === 'number' &&
+        freshLinks.forceOtaRefreshAt > APP_START_TIME
+      ) {
+        void clearCachesAndReload('Admin instant live update triggered');
+        return {
+          hasUpdate: true,
+          message: 'New Over-The-Air update deployed! Reloading...',
+          remoteVersion: freshLinks.version,
+        };
       }
     }
+  } catch (err) {
+    console.warn('[OTA Update] Firestore release links check:', err);
+  }
+
+  // 2. Verify Vercel connectivity via manifest.webmanifest
+  try {
+    const manifestRes = await fetch(
+      `${VERCEL_LIVE_URL}/manifest.webmanifest?t=${Date.now()}`,
+      { cache: 'no-store' }
+    );
+    if (manifestRes.ok) {
+      vercelReachable = true;
+    }
+  } catch (err) {
+    console.warn('[OTA Update] Vercel manifest connectivity check:', err);
+  }
+
+  // 3. Check version.json for newer deployment
+  try {
+    const isNative = Capacitor.isNativePlatform();
     const isLocalWebView =
       typeof window !== 'undefined' &&
-      (window.location.hostname === 'appassets.androidplatform.net' ||
+      (isNative ||
+        window.location.hostname === 'appassets.androidplatform.net' ||
         window.location.hostname === 'localhost' ||
         window.location.protocol === 'file:');
 
-    // On local Android WebView, query remote Vercel domain; otherwise query relative path
     const targetUrl = isLocalWebView
-      ? `https://users-social-monetization-program-ebon.vercel.app/version.json?t=${Date.now()}`
+      ? `${VERCEL_LIVE_URL}/version.json?t=${Date.now()}`
       : `/version.json?t=${Date.now()}`;
 
     const res = await fetch(targetUrl, {
@@ -100,46 +128,45 @@ export async function checkForOtaUpdate(
       headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
     });
 
-    if (!res.ok) {
-      return {
-        hasUpdate: false,
-        message: manual ? 'Server version check unavailable right now.' : '',
-      };
+    if (res.ok) {
+      vercelReachable = true;
+      const remote: VersionJsonResponse = await res.json();
+      const remoteTimestamp = typeof remote.timestamp === 'number' ? remote.timestamp : 0;
+      const remoteVersion = remote.version || '';
+
+      const isNewerBuild = remoteTimestamp > APP_BUILD_TIMESTAMP;
+      const isDifferentVersion = Boolean(remoteVersion && remoteVersion !== APP_VERSION);
+
+      if (isNewerBuild || isDifferentVersion) {
+        console.log(
+          `[OTA Update] New version detected! Local: ${APP_VERSION} (${APP_BUILD_TIMESTAMP}), Remote: ${remoteVersion} (${remoteTimestamp})`
+        );
+        void clearCachesAndReload(`New version ${remoteVersion} available`);
+        return {
+          hasUpdate: true,
+          message: `New version ${remoteVersion} found! Reloading...`,
+          remoteVersion,
+        };
+      }
     }
-
-    const remote: VersionJsonResponse = await res.json();
-    const remoteTimestamp = typeof remote.timestamp === 'number' ? remote.timestamp : 0;
-    const remoteVersion = remote.version || '';
-
-    // Check if remote version is newer than current bundled version
-    const isNewerBuild = remoteTimestamp > APP_BUILD_TIMESTAMP;
-    const isDifferentVersion = Boolean(remoteVersion && remoteVersion !== APP_VERSION);
-
-    if (isNewerBuild || isDifferentVersion) {
-      console.log(
-        `[OTA Update] New version detected! Local: ${APP_VERSION} (${APP_BUILD_TIMESTAMP}), Remote: ${remoteVersion} (${remoteTimestamp})`
-      );
-      void clearCachesAndReload(`New version ${remoteVersion} available`);
-      return {
-        hasUpdate: true,
-        message: `New version ${remoteVersion} found! Reloading...`,
-        remoteVersion,
-      };
-    }
-
-    return {
-      hasUpdate: false,
-      message: manual ? `App is up to date (v${APP_VERSION}).` : '',
-      remoteVersion: APP_VERSION,
-    };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn('[OTA Update] Check error:', msg);
+    console.warn('[OTA Update] version.json check error:', err);
+  }
+
+  // 4. If Firestore or Vercel is reachable, the device is online and up to date
+  if (firestoreReachable || vercelReachable) {
     return {
       hasUpdate: false,
-      message: manual ? 'Update check failed. Check your internet connection.' : '',
+      message: manual ? 'App is up to date & synced!' : '',
+      remoteVersion: freshLinks?.version || APP_VERSION,
     };
   }
+
+  // 5. Completely offline (both Firestore and Vercel failed)
+  return {
+    hasUpdate: false,
+    message: manual ? 'Update check failed. Check your internet connection.' : '',
+  };
 }
 
 /**

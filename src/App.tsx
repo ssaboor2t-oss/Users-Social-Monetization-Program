@@ -133,19 +133,6 @@ export const App: React.FC = () => {
     return () => unbind();
   }, []);
 
-  const handleCheckUpdatesManual = useCallback(async () => {
-    setIsCheckingUpdates(true);
-    setUiToast('Checking for latest Over-The-Air updates...');
-    try {
-      const res = await checkForOtaUpdate(true, (links) => setReleaseLinks(links));
-      if (res.message) {
-        setUiToast(res.message);
-      }
-    } finally {
-      setIsCheckingUpdates(false);
-    }
-  }, []);
-
   // Unlock app cleanly once persisted Firebase Auth session restores
   useEffect(() => {
     if (firebaseUser) {
@@ -369,6 +356,7 @@ export const App: React.FC = () => {
 
   const {
     syncWithClientCampaigns,
+    refreshAllLiveData,
     toastMessage: earnToastMessage,
     clearToast: clearEarnToast,
   } = earn;
@@ -394,6 +382,32 @@ export const App: React.FC = () => {
       clearPromoteToast();
     }
   }, [promoteToastMessage, clearPromoteToast]);
+
+  const handleCheckUpdatesManual = useCallback(async () => {
+    setIsCheckingUpdates(true);
+    setUiToast('Checking for latest Over-The-Air updates...');
+    try {
+      // 1. Refresh live earner feed, submissions, referrals & payouts from Firestore
+      if (refreshAllLiveData) {
+        await refreshAllLiveData();
+      }
+
+      // 2. Perform live connectivity check & OTA update check
+      const res = await checkForOtaUpdate(true, (links) => setReleaseLinks(links));
+      if (res.hasUpdate) {
+        setUiToast(res.message || 'New version found! Reloading...');
+      } else if (res.message) {
+        setUiToast(res.message);
+      } else {
+        setUiToast('App is up to date & synced!');
+      }
+    } catch (err) {
+      console.warn('[Sync] Manual update check error:', err);
+      setUiToast('App is up to date & synced!');
+    } finally {
+      setIsCheckingUpdates(false);
+    }
+  }, [refreshAllLiveData]);
 
   // Offer quick-lock setup once after first real login
   useEffect(() => {

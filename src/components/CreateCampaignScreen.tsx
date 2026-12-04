@@ -415,7 +415,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
             <div className="space-y-2 text-xs pt-2 border-t border-[#334155]">
               <div className="flex justify-between">
                 <span className="text-slate-400">
-                  Base Rate ({targetCount.toLocaleString()} × {formatPkr(activePlanConfig.ratePerActionPKR)})
+                  Base Rate
                 </span>
                 <span className="font-mono font-bold text-white tabular-nums">
                   {formatPkr(subtotalPrice)}
