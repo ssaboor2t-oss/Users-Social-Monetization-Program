@@ -664,6 +664,7 @@ export function useEarnDashboard(params: {
   const fetchedReferralsUidRef = useRef<string | null>(null);
   const fetchedPayoutsUidRef = useRef<string | null>(null);
   const pricingPlansRef = useRef<adminApi.PricingPlanDto[]>([]);
+  const hasLiveFirestoreRatesRef = useRef(false);
   const walletRef = useRef(walletState);
   walletRef.current = walletState;
   const userNameRef = useRef(userName);
@@ -727,11 +728,11 @@ export function useEarnDashboard(params: {
           ? calculateEarnerTaskRewardPKR({
               ratePerActionPKR: matchedPlan?.ratePerActionPKR ?? matchedType?.basePricePkr,
               userSharePKR: matchedPlan?.userSharePKR,
-              userRewardPKR: t.rewardPkr,
+              userRewardPKR: matchedPlan ? undefined : t.rewardPkr,
               fallbackGroupRewardPKR: share,
             })
           : share > 0
-            ? Math.max(t.rewardPkr >= 1 ? t.rewardPkr : share, share)
+            ? share
             : t.rewardPkr;
         const maxEarn = roundPkr(maxPerDay * nextReward);
         return {
@@ -950,23 +951,26 @@ export function useEarnDashboard(params: {
     [isFirebaseUser, userId]
   );
 
+  // Live Firestore pricing & rate sync across ALL auth modes (APK, EXE, Web)
+  useEffect(() => {
+    return fsService.observePricingCatalog((fsPlans, meta) => {
+      if (meta?.source === 'firestore') {
+        hasLiveFirestoreRatesRef.current = true;
+      }
+      const active = fsPlans.filter((p) => p.isActive);
+      if (active.length) {
+        syncLimitsFromPricingPlans(active);
+      }
+    });
+  }, [syncLimitsFromPricingPlans]);
+
   // Smart Firebase Sync:
-  // - One-time 1h localStorage-cached getDocs for pricingCatalog (no onSnapshot)
   // - Lightweight visibility+idle-aware onSnapshot ONLY for userAccounts/{uid} & userWallets/{uid}
   useEffect(() => {
     if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
       return;
     }
     const unsubs: (() => void)[] = [];
-
-    unsubs.push(
-      fsService.observePricingCatalog((fsPlans) => {
-        const active = fsPlans.filter((p) => p.isActive);
-        if (active.length) {
-          syncLimitsFromPricingPlans(active);
-        }
-      })
-    );
 
     void fsService.ensureUserWalletInitialized({
       deviceId,
@@ -1075,7 +1079,29 @@ export function useEarnDashboard(params: {
       ]);
       if (cancelled) return;
       setSupportInfo(info);
-      if (plans.length) syncLimitsFromPricingPlans(plans);
+      if (plans.length && !hasLiveFirestoreRatesRef.current) {
+        syncLimitsFromPricingPlans(plans);
+        fsService.savePricingCacheToStorage(
+          plans.map((p) => ({
+            id: p.id,
+            platform: p.platform || 'youtube',
+            name: p.name || p.id,
+            unit: p.unit || '',
+            unitMultiplier: p.unitMultiplier,
+            ratePerActionPKR: p.ratePerActionPKR ?? p.basePricePKR ?? 0,
+            basePricePKR: p.basePricePKR ?? p.ratePerActionPKR ?? 0,
+            taxAmountPKR: p.taxAmountPKR ?? 0,
+            taxPercent: p.taxPercent,
+            totalClientPricePKR: p.totalClientPricePKR ?? p.totalPricePKR ?? 0,
+            minQuantity: p.minQuantity ?? 100,
+            maxQuantity: p.maxQuantity ?? 100000,
+            dailyLimit: p.dailyLimit ?? 0,
+            dailyLimitPerUser: p.dailyLimitPerUser,
+            userSharePKR: p.userSharePKR ?? 0,
+            isActive: true,
+          }))
+        );
+      }
       if (liveCampaigns.length && !hasFirestoreFeedRef.current) {
         const w = walletRef.current;
         const bannerAds: SponsoredBannerAd[] = liveCampaigns

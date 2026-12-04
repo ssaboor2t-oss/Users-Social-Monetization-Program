@@ -275,12 +275,35 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "name", "role", "status", "platform", "deviceId", "isOnline", "lastLoginAt", "lastActiveAt", "createdAt"]
+    },
+    "PublicRateSetting": {
+      "title": "PublicRateSetting",
+      "description": "Live Admin rate overrides, pricing settings, and platform configs",
+      "type": "object",
+      "properties": {
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "ratePerActionPKR": { "type": "number" },
+        "userSharePKR": { "type": "number" },
+        "taxPercent": { "type": "number" }
+      }
     }
   },
   "firestore": {
     "/pricingCatalog/{serviceId}": {
       "schema": { "$ref": "#/entities/PricingPlan" },
       "description": "Live Master Plan V2 service rates"
+    },
+    "/platformSettings/{docId}": {
+      "schema": { "$ref": "#/entities/PublicRateSetting" },
+      "description": "Live platform settings and rate configurations"
+    },
+    "/rates/{docId}": {
+      "schema": { "$ref": "#/entities/PublicRateSetting" },
+      "description": "Live Admin rate overrides synced in real time"
+    },
+    "/configs/{docId}": {
+      "schema": { "$ref": "#/entities/PublicRateSetting" },
+      "description": "Live Admin platform configs and pricing parameters"
     },
     "/activeFeedCampaigns/{campaignId}": {
       "schema": { "$ref": "#/entities/ActiveFeedCampaign" },

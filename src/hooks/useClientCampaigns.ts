@@ -227,6 +227,7 @@ export function useClientCampaigns(params: {
   autoApprovalRef.current = autoApprovalState;
   const serverPricingPlansRef = useRef<adminApi.PricingPlanDto[]>(serverPricingPlans);
   serverPricingPlansRef.current = serverPricingPlans;
+  const hasLiveFirestoreRatesRef = useRef(false);
 
   useEffect(() => {
     fetchedCampaignsUidRef.current = null;
@@ -349,12 +350,12 @@ export function useClientCampaigns(params: {
     [isFirebaseUser, userId, resolvePlanStable]
   );
 
-  // One-time 1h localStorage-cached Firestore pricing catalog (no onSnapshot)
+  // Live Firestore pricing catalog across ALL auth modes (APK, EXE, Web)
   useEffect(() => {
-    if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
-      return;
-    }
-    const unsub = fsService.observePricingCatalog((fsPlans) => {
+    const unsub = fsService.observePricingCatalog((fsPlans, meta) => {
+      if (meta?.source === 'firestore') {
+        hasLiveFirestoreRatesRef.current = true;
+      }
       const active = fsPlans.filter((p) => p.isActive);
       if (active.length) {
         setServerPricingPlans(active);
@@ -363,7 +364,7 @@ export function useClientCampaigns(params: {
     return () => {
       unsub();
     };
-  }, [userId, isFirebaseUser]);
+  }, []);
 
   // On-demand campaign history fetch ONLY when PROMOTE tab is opened
   useEffect(() => {
@@ -377,8 +378,28 @@ export function useClientCampaigns(params: {
     let cancelled = false;
     void (async () => {
       const plans = await adminApi.fetchPricingPlans();
-      if (!cancelled && plans.length) {
+      if (!cancelled && plans.length && !hasLiveFirestoreRatesRef.current) {
         setServerPricingPlans(plans);
+        fsService.savePricingCacheToStorage(
+          plans.map((p) => ({
+            id: p.id,
+            platform: p.platform || 'youtube',
+            name: p.name || p.id,
+            unit: p.unit || '',
+            unitMultiplier: p.unitMultiplier,
+            ratePerActionPKR: p.ratePerActionPKR ?? p.basePricePKR ?? 0,
+            basePricePKR: p.basePricePKR ?? p.ratePerActionPKR ?? 0,
+            taxAmountPKR: p.taxAmountPKR ?? 0,
+            taxPercent: p.taxPercent,
+            totalClientPricePKR: p.totalClientPricePKR ?? p.totalPricePKR ?? 0,
+            minQuantity: p.minQuantity ?? 100,
+            maxQuantity: p.maxQuantity ?? 100000,
+            dailyLimit: p.dailyLimit ?? 0,
+            dailyLimitPerUser: p.dailyLimitPerUser,
+            userSharePKR: p.userSharePKR ?? 0,
+            isActive: true,
+          }))
+        );
       }
       if (!isFirebaseUser && userId) {
         const remote = await adminApi.fetchAllCampaigns();

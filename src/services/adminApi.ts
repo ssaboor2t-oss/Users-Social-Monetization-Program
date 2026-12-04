@@ -47,7 +47,7 @@ function getAdminPanelEndpoints(): string[] {
 }
 
 function getApiEndpoints(): string[] {
-  return getAdminPanelEndpoints();
+  return [VERCEL_BASE_URL, CLIENT_APP_BASE_URL];
 }
 
 function getClientAuthEndpoints(): string[] {
@@ -234,28 +234,36 @@ export type TaskSubmissionResult =
 
 async function fetchJsonWithFallback<T>(
   path: string,
-  options: RequestInit = {},
+  options: RequestInit & { skipAuthHeader?: boolean } = {},
   treatClientErrorAsFinal = false,
   customEndpoints?: string[]
 ): Promise<{ ok: boolean; status: number; data: T | null; errorMessage?: string }> {
   let lastError: { ok: boolean; status: number; data: T | null; errorMessage?: string } | null = null;
-  const endpoints = customEndpoints ?? getApiEndpoints();
+  const endpoints = (customEndpoints ?? getApiEndpoints()).filter(
+    (base) => base.startsWith('https://') || base.startsWith('http://')
+  );
+  const { skipAuthHeader, ...fetchOptions } = options;
 
   for (const base of endpoints) {
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 12000);
     try {
-      const headers = new Headers(options.headers);
-      headers.set('Accept', 'application/json');
-      if (options.body && !headers.has('Content-Type')) {
+      const headers = new Headers(fetchOptions.headers);
+      if (!headers.has('Accept')) {
+        headers.set('Accept', 'application/json');
+      }
+      if (fetchOptions.body && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
       }
-      if (activeBearerToken && !headers.has('Authorization')) {
+      if (!skipAuthHeader && activeBearerToken && !headers.has('Authorization')) {
         headers.set('Authorization', `Bearer ${activeBearerToken}`);
       }
 
-      const res = await fetch(`${base}${path}`, {
-        ...options,
+      const cleanPath = path.startsWith('/') ? path : `/${path}`;
+      const res = await fetch(`${base}${cleanPath}`, {
+        ...fetchOptions,
+        cache: fetchOptions.cache ?? 'no-store',
+        mode: 'cors',
         headers,
         signal: controller.signal,
       });
@@ -272,11 +280,24 @@ async function fetchJsonWithFallback<T>(
         continue;
       }
 
-      const parsed = JSON.parse(rawText) as T & {
-        error?: unknown;
-        message?: unknown;
-        messageRomanUrdu?: unknown;
-      };
+      let parsed:
+        | (T & {
+            error?: unknown;
+            message?: unknown;
+            messageRomanUrdu?: unknown;
+          })
+        | null = null;
+      try {
+        parsed = JSON.parse(rawText) as T & {
+          error?: unknown;
+          message?: unknown;
+          messageRomanUrdu?: unknown;
+        };
+      } catch {
+        // Optional endpoint returned malformed/non-JSON body — skip gracefully to fallback URL
+        continue;
+      }
+
       if (res.ok) {
         return { ok: true, status: res.status, data: parsed };
       }
@@ -657,32 +678,65 @@ export async function fetchAuthMe(token: string): Promise<AuthResponse> {
 }
 
 export async function fetchPaymentGateways(): Promise<OfficialGateway[]> {
-  const res = await fetchJsonWithFallback<{ success: boolean; gateways?: OfficialGateway[] }>('/api/payment-gateways');
-  if (res.ok && res.data?.success && Array.isArray(res.data.gateways) && res.data.gateways.length > 0) {
-    return res.data.gateways;
+  try {
+    const res = await fetchJsonWithFallback<{ success: boolean; gateways?: OfficialGateway[] }>(
+      '/api/payment-gateways',
+      { method: 'GET', skipAuthHeader: true }
+    );
+    if (res.ok && res.data?.success && Array.isArray(res.data.gateways) && res.data.gateways.length > 0) {
+      return res.data.gateways;
+    }
+  } catch {
+    // fallback safely
   }
   return LOCKED_OFFICIAL_GATEWAYS;
 }
 
-export async function fetchPricingPlans(): Promise<PricingPlanDto[]> {
-  const res = await fetchJsonWithFallback<{
-    success: boolean;
-    catalog?: PricingPlanDto[];
-    plans?: PricingPlanDto[];
-    services?: PricingPlanDto[];
-  }>('/api/pricing');
-  if (res.ok && res.data?.success) {
-    const plans = res.data.catalog || res.data.plans || res.data.services || [];
-    if (plans.length > 0) return plans;
+function normalizePlansPayload(raw: unknown): PricingPlanDto[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const obj = raw as {
+    success?: boolean;
+    catalog?: unknown;
+    plans?: unknown;
+    services?: unknown;
+    rates?: unknown;
+    data?: unknown;
+  };
+  const candidateList = [obj.catalog, obj.plans, obj.services, obj.rates, obj.data];
+  for (const item of candidateList) {
+    if (Array.isArray(item) && item.length > 0) {
+      return item.filter(
+        (p): p is PricingPlanDto => Boolean(p && typeof p === 'object' && 'id' in p)
+      );
+    }
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const mapped = Object.entries(item as Record<string, unknown>)
+        .filter(([, v]) => v && typeof v === 'object')
+        .map(([id, v]) => ({ id, ...(v as Record<string, unknown>) }) as PricingPlanDto);
+      if (mapped.length > 0) return mapped;
+    }
   }
-  const fallback = await fetchJsonWithFallback<{
-    success: boolean;
-    catalog?: PricingPlanDto[];
-    plans?: PricingPlanDto[];
-    services?: PricingPlanDto[];
-  }>('/api/pricing-plans');
-  if (fallback.ok && fallback.data?.success) {
-    return fallback.data.catalog || fallback.data.plans || fallback.data.services || [];
+  return [];
+}
+
+export async function fetchPricingPlans(): Promise<PricingPlanDto[]> {
+  const paths = ['/api/pricing', '/api/pricing-plans', '/api/rates'];
+  for (const apiPath of paths) {
+    try {
+      const res = await fetchJsonWithFallback<Record<string, unknown>>(apiPath, {
+        method: 'GET',
+        skipAuthHeader: true,
+        cache: 'no-store',
+      });
+      if (res.ok && res.data) {
+        const plans = normalizePlansPayload(res.data);
+        if (plans.length > 0) {
+          return plans;
+        }
+      }
+    } catch {
+      // Never crash on optional pricing endpoints
+    }
   }
   return [];
 }
@@ -870,37 +924,41 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
 }
 
 export async function fetchSupportInfo(): Promise<SupportInfo> {
-  const res = await fetchJsonWithFallback<{
-    success: boolean;
-    support?: Partial<SupportInfo>;
-    whatsapp?: string;
-    supportWhatsApp?: string;
-    whatsappUrl?: string;
-    whatsappDirectUrl?: string;
-    email?: string;
-    supportEmail?: string;
-    operationsHead?: string;
-    accountHolder?: string;
-    hours?: string;
-  }>('/api/support/info');
-  if (res.ok && res.data?.success) {
-    const d = res.data;
-    const s = d.support;
-    return {
-      whatsapp: safeStr(s?.whatsapp) || safeStr(d.supportWhatsApp) || safeStr(d.whatsapp) || DEFAULT_SUPPORT_INFO.whatsapp,
-      whatsappUrl:
-        safeStr(s?.whatsappUrl) ||
-        safeStr(d.whatsappDirectUrl) ||
-        safeStr(d.whatsappUrl) ||
-        DEFAULT_SUPPORT_INFO.whatsappUrl,
-      email: safeStr(s?.email) || safeStr(d.supportEmail) || safeStr(d.email) || DEFAULT_SUPPORT_INFO.email,
-      operationsHead:
-        safeStr(s?.operationsHead) ||
-        safeStr(d.accountHolder) ||
-        safeStr(d.operationsHead) ||
-        DEFAULT_SUPPORT_INFO.operationsHead,
-      hours: safeStr(s?.hours) || safeStr(d.hours) || DEFAULT_SUPPORT_INFO.hours,
-    };
+  try {
+    const res = await fetchJsonWithFallback<{
+      success: boolean;
+      support?: Partial<SupportInfo>;
+      whatsapp?: string;
+      supportWhatsApp?: string;
+      whatsappUrl?: string;
+      whatsappDirectUrl?: string;
+      email?: string;
+      supportEmail?: string;
+      operationsHead?: string;
+      accountHolder?: string;
+      hours?: string;
+    }>('/api/support/info', { method: 'GET', skipAuthHeader: true });
+    if (res.ok && res.data?.success) {
+      const d = res.data;
+      const s = d.support;
+      return {
+        whatsapp: safeStr(s?.whatsapp) || safeStr(d.supportWhatsApp) || safeStr(d.whatsapp) || DEFAULT_SUPPORT_INFO.whatsapp,
+        whatsappUrl:
+          safeStr(s?.whatsappUrl) ||
+          safeStr(d.whatsappDirectUrl) ||
+          safeStr(d.whatsappUrl) ||
+          DEFAULT_SUPPORT_INFO.whatsappUrl,
+        email: safeStr(s?.email) || safeStr(d.supportEmail) || safeStr(d.email) || DEFAULT_SUPPORT_INFO.email,
+        operationsHead:
+          safeStr(s?.operationsHead) ||
+          safeStr(d.accountHolder) ||
+          safeStr(d.operationsHead) ||
+          DEFAULT_SUPPORT_INFO.operationsHead,
+        hours: safeStr(s?.hours) || safeStr(d.hours) || DEFAULT_SUPPORT_INFO.hours,
+      };
+    }
+  } catch {
+    // fallback safely
   }
   return DEFAULT_SUPPORT_INFO;
 }

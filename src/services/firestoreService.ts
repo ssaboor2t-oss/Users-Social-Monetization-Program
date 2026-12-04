@@ -295,8 +295,77 @@ function createVisibilityAwareObserver(
 }
 
 const PRICING_CACHE_STORAGE_KEY = 'boss_social_pricing_catalog_cache_v2';
+const LEGACY_PRICING_CACHE_KEYS = [
+  'boss_social_pricing_catalog_cache_v1',
+  'boss_social_rates_cache_v1',
+];
 const PRICING_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour localStorage cache
 let pricingInFlightPromise: Promise<FsPricingPlan[]> | null = null;
+
+function mapRawToPricingPlan(id: string, raw: Record<string, unknown>): FsPricingPlan {
+  return {
+    id,
+    platform: safeStr(raw.platform, 'youtube'),
+    name: safeStr(raw.name, id),
+    unit: safeStr(raw.unit),
+    unitMultiplier: typeof raw.unitMultiplier === 'number' ? raw.unitMultiplier : undefined,
+    ratePerActionPKR: safeNum(raw.ratePerActionPKR ?? raw.rate ?? raw.pricePKR ?? raw.basePricePKR, 0),
+    basePricePKR: safeNum(raw.basePricePKR ?? raw.ratePerActionPKR ?? raw.rate, 0),
+    taxAmountPKR: safeNum(raw.taxAmountPKR, 0),
+    taxPercent: typeof raw.taxPercent === 'number' ? raw.taxPercent : undefined,
+    totalClientPricePKR: safeNum(raw.totalClientPricePKR, 0),
+    minQuantity: safeNum(raw.minQuantity, 100),
+    maxQuantity: safeNum(raw.maxQuantity, 100000),
+    dailyLimit: safeNum(raw.dailyLimit, 0),
+    dailyLimitPerUser:
+      typeof raw.dailyLimitPerUser === 'number' ? raw.dailyLimitPerUser : undefined,
+    userSharePKR: safeNum(raw.userSharePKR ?? raw.earnerSharePKR, 0),
+    isActive: raw.isActive !== false,
+  };
+}
+
+function extractPlansFromCollectionSnapshot(
+  docs: { id: string; data: () => Record<string, unknown> }[]
+): FsPricingPlan[] {
+  const byId = new Map<string, FsPricingPlan>();
+  for (const d of docs) {
+    const raw = d.data();
+    const nestedLists = [raw.plans, raw.catalog, raw.services, raw.rates, raw.pricing];
+    let parsedNested = false;
+    for (const container of nestedLists) {
+      if (Array.isArray(container)) {
+        parsedNested = true;
+        container.forEach((entry) => {
+          if (entry && typeof entry === 'object' && 'id' in entry) {
+            const rec = entry as Record<string, unknown>;
+            const sid = safeStr(rec.id);
+            if (sid) byId.set(sid, mapRawToPricingPlan(sid, rec));
+          }
+        });
+      } else if (container && typeof container === 'object') {
+        parsedNested = true;
+        Object.entries(container as Record<string, unknown>).forEach(([sid, val]) => {
+          if (val && typeof val === 'object') {
+            byId.set(sid, mapRawToPricingPlan(sid, val as Record<string, unknown>));
+          } else if (typeof val === 'number' && Number.isFinite(val)) {
+            byId.set(sid, mapRawToPricingPlan(sid, { ratePerActionPKR: val }));
+          }
+        });
+      }
+    }
+
+    if (
+      !parsedNested &&
+      (typeof raw.ratePerActionPKR === 'number' ||
+        typeof raw.basePricePKR === 'number' ||
+        typeof raw.userSharePKR === 'number' ||
+        typeof raw.rate === 'number')
+    ) {
+      byId.set(d.id, mapRawToPricingPlan(d.id, raw));
+    }
+  }
+  return Array.from(byId.values());
+}
 
 function getPricingCacheFromStorage(): { plans: FsPricingPlan[]; timestamp: number } | null {
   try {
@@ -314,8 +383,9 @@ function getPricingCacheFromStorage(): { plans: FsPricingPlan[]; timestamp: numb
   return null;
 }
 
-function savePricingCacheToStorage(plans: FsPricingPlan[]) {
+export function savePricingCacheToStorage(plans: FsPricingPlan[]): void {
   try {
+    LEGACY_PRICING_CACHE_KEYS.forEach((k) => localStorage.removeItem(k));
     localStorage.setItem(
       PRICING_CACHE_STORAGE_KEY,
       JSON.stringify({ plans, timestamp: Date.now() })
@@ -340,27 +410,7 @@ export async function fetchPricingCatalogOnce(forceRefresh = false): Promise<FsP
     try {
       const q = query(collection(db, path), limit(25));
       const snapshot = await getDocs(q);
-      const plans: FsPricingPlan[] = snapshot.docs.map((d) => {
-        const raw = d.data();
-        return {
-          id: d.id,
-          platform: safeStr(raw.platform, 'youtube'),
-          name: safeStr(raw.name),
-          unit: safeStr(raw.unit),
-          unitMultiplier: typeof raw.unitMultiplier === 'number' ? raw.unitMultiplier : undefined,
-          ratePerActionPKR: safeNum(raw.ratePerActionPKR, 0),
-          basePricePKR: safeNum(raw.basePricePKR, 0),
-          taxAmountPKR: safeNum(raw.taxAmountPKR, 0),
-          taxPercent: typeof raw.taxPercent === 'number' ? raw.taxPercent : undefined,
-          totalClientPricePKR: safeNum(raw.totalClientPricePKR, 0),
-          minQuantity: safeNum(raw.minQuantity, 100),
-          maxQuantity: safeNum(raw.maxQuantity, 100000),
-          dailyLimit: safeNum(raw.dailyLimit, 0),
-          dailyLimitPerUser: typeof raw.dailyLimitPerUser === 'number' ? raw.dailyLimitPerUser : undefined,
-          userSharePKR: safeNum(raw.userSharePKR, 0),
-          isActive: raw.isActive !== false,
-        };
-      });
+      const plans = extractPlansFromCollectionSnapshot(snapshot.docs);
       if (plans.length > 0) {
         savePricingCacheToStorage(plans);
       }
@@ -378,15 +428,100 @@ export async function fetchPricingCatalogOnce(forceRefresh = false): Promise<FsP
   return pricingInFlightPromise;
 }
 
-export function observePricingCatalog(onData: (plans: FsPricingPlan[]) => void): Unsubscribe {
-  let cancelled = false;
-  void fetchPricingCatalogOnce(false).then((plans) => {
-    if (!cancelled && plans.length > 0) {
-      onData(plans);
+type PricingCatalogListener = (
+  plans: FsPricingPlan[],
+  meta?: { source: 'cache' | 'firestore' }
+) => void;
+
+const liveRateSubscribers = new Set<PricingCatalogListener>();
+let liveRateSnapshotCache: Map<string, FsPricingPlan[]> = new Map();
+let liveRateUnsubs: Unsubscribe[] = [];
+
+function mergeLiveRateCollections(): FsPricingPlan[] {
+  const merged = new Map<string, FsPricingPlan>();
+  const order = ['pricingCatalog', 'configs', 'platformSettings', 'rates'];
+  for (const colName of order) {
+    const items = liveRateSnapshotCache.get(colName);
+    if (!items) continue;
+    for (const plan of items) {
+      const prev = merged.get(plan.id);
+      if (!prev) {
+        merged.set(plan.id, plan);
+      } else {
+        merged.set(plan.id, {
+          ...prev,
+          ratePerActionPKR: plan.ratePerActionPKR > 0 ? plan.ratePerActionPKR : prev.ratePerActionPKR,
+          basePricePKR: plan.basePricePKR > 0 ? plan.basePricePKR : prev.basePricePKR,
+          userSharePKR: plan.userSharePKR > 0 ? plan.userSharePKR : prev.userSharePKR,
+          taxPercent: plan.taxPercent !== undefined ? plan.taxPercent : prev.taxPercent,
+          dailyLimit: plan.dailyLimit > 0 ? plan.dailyLimit : prev.dailyLimit,
+          dailyLimitPerUser:
+            plan.dailyLimitPerUser !== undefined ? plan.dailyLimitPerUser : prev.dailyLimitPerUser,
+          minQuantity: plan.minQuantity > 0 ? plan.minQuantity : prev.minQuantity,
+          maxQuantity: plan.maxQuantity > 0 ? plan.maxQuantity : prev.maxQuantity,
+          isActive: plan.isActive,
+        });
+      }
+    }
+  }
+  return Array.from(merged.values());
+}
+
+function startSharedRateListeners(): void {
+  if (liveRateUnsubs.length > 0) return;
+  const collectionsToWatch = ['pricingCatalog', 'platformSettings', 'rates', 'configs'];
+
+  liveRateUnsubs = collectionsToWatch.map((colName) =>
+    onSnapshot(
+      collection(db, colName),
+      { includeMetadataChanges: false },
+      (snapshot) => {
+        const extracted = extractPlansFromCollectionSnapshot(snapshot.docs);
+        if (extracted.length > 0) {
+          liveRateSnapshotCache.set(colName, extracted);
+          const merged = mergeLiveRateCollections();
+          if (merged.length > 0) {
+            // Immediately overwrite any stale localStorage rate cache on live Admin update
+            savePricingCacheToStorage(merged);
+            liveRateSubscribers.forEach((cb) => cb(merged, { source: 'firestore' }));
+          }
+        }
+      },
+      (error) => {
+        if (!isPermissionDeniedError(error)) {
+          handleFirestoreError(error, OperationType.LIST, colName, false);
+        }
+      }
+    )
+  );
+}
+
+function stopSharedRateListeners(): void {
+  if (liveRateUnsubs.length === 0) return;
+  liveRateUnsubs.forEach((unsub) => {
+    try {
+      unsub();
+    } catch {
+      // ignore
     }
   });
+  liveRateUnsubs = [];
+  liveRateSnapshotCache = new Map();
+}
+
+export function observePricingCatalog(onData: PricingCatalogListener): Unsubscribe {
+  liveRateSubscribers.add(onData);
+  const cached = getPricingCacheFromStorage();
+  if (cached?.plans.length) {
+    onData(cached.plans, { source: 'cache' });
+  }
+  startSharedRateListeners();
+
   return () => {
-    cancelled = true;
+    liveRateSubscribers.delete(onData);
+    if (liveRateSubscribers.size === 0) {
+      stopSharedRateListeners();
+    }
   };
 }
 

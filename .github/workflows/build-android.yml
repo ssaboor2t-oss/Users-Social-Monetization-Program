@@ -26,6 +26,9 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Setup Gradle & Cache
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Install dependencies & build web
         run: |
           npm install --legacy-peer-deps
@@ -50,11 +53,17 @@ jobs:
             npx @capacitor/assets generate --android
           fi
           npx cap sync android
-          rm -f release.keystore android/app/release.keystore
-          keytool -genkey -v -keystore release.keystore -alias bosssocial -keyalg RSA -keysize 2048 -validity 10000 -storepass bosssocial123 -keypass bosssocial123 -dname "CN=Boss Social, OU=Mobile, O=BossSocial, L=Lahore, ST=Punjab, C=PK"
-          cp release.keystore android/app/release.keystore
-          echo "=== RELEASE KEYSTORE SHA-1 / SHA-256 (COPY SHA-1 TO FIREBASE CONSOLE) ==="
-          keytool -list -v -keystore release.keystore -alias bosssocial -storepass bosssocial123
+          node scripts/configure-android-native.mjs
+          mkdir -p android-signing
+          if [ ! -f android-signing/release.keystore ]; then
+            echo "Generating permanent android-signing/release.keystore..."
+            keytool -genkey -v -keystore android-signing/release.keystore -alias bosssocial -keyalg RSA -keysize 2048 -validity 10000 -storepass bosssocial123 -keypass bosssocial123 -dname "CN=Boss Social, OU=Mobile, O=BossSocial, L=Lahore, ST=Punjab, C=PK"
+          else
+            echo "Using existing permanent android-signing/release.keystore (fixed SHA-1)."
+          fi
+          cp android-signing/release.keystore android/app/release.keystore
+          echo "=== PERMANENT RELEASE KEYSTORE SHA-1 / SHA-256 ==="
+          keytool -list -v -keystore android-signing/release.keystore -alias bosssocial -storepass bosssocial123
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon

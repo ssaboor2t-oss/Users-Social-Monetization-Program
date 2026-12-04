@@ -378,13 +378,16 @@ test('Smart On-Demand Firebase Sync eliminates idle onSnapshot listeners on stat
     throw new Error('1-hour localStorage cache TTL missing for pricingCatalog or release_links');
   }
 
-  // Only userWallets & userAccounts may use onSnapshot, guarded by visibility + idle timeout
+  // Only userWallets, userAccounts, and shared rate catalog listeners may use onSnapshot
   const onSnapshotMatches = fsServiceTs.match(/\bonSnapshot\s*\(/g) || [];
-  if (onSnapshotMatches.length !== 2) {
-    throw new Error(`Expected exactly 2 lightweight onSnapshot listeners (userWallets & userAccounts), found ${onSnapshotMatches.length}`);
+  if (onSnapshotMatches.length !== 3) {
+    throw new Error(`Expected 3 targeted onSnapshot calls (userWallets, userAccounts, shared rate catalog), found ${onSnapshotMatches.length}`);
   }
   if (!fsServiceTs.includes('DEFAULT_IDLE_DETACH_MS') || !fsServiceTs.includes('visibilitychange')) {
     throw new Error('createVisibilityAwareObserver must detach listeners on tab hidden and idle timeout');
+  }
+  if (!fsServiceTs.includes('includeMetadataChanges: false') || !fsServiceTs.includes('savePricingCacheToStorage')) {
+    throw new Error('observePricingCatalog must use includeMetadataChanges: false and overwrite localStorage cache immediately');
   }
 
   // Heavy lists use on-demand getDocs fetchers
@@ -472,6 +475,53 @@ test('Firestore users/{uid} rules, AuthContext live presence sync, and absolute 
     adminApiTs.includes("return [VERCEL_BASE_URL, '']")
   ) {
     throw new Error('adminApi.ts must target full https://boss-social-project.vercel.app URLs without relative fallbacks');
+  }
+});
+
+// 19. Gradle 429 Fix, Permanent Keystore (Fixed SHA-1), CORS-Safe API Parsing & Instant Live Rate Sync
+test('Gradle 429 cache/mirrors, permanent release.keystore, CORS-safe API parsing, and un-gated live rate sync are configured', () => {
+  const keystorePath = path.join(ROOT, 'android-signing', 'release.keystore');
+  if (!fs.existsSync(keystorePath) || fs.statSync(keystorePath).size < 1024) {
+    throw new Error('Permanent android-signing/release.keystore must exist and be non-empty');
+  }
+  const workflowYml = fs.readFileSync(path.join(ROOT, '.github/workflows/build-android.yml'), 'utf8');
+  if (
+    !workflowYml.includes('gradle/actions/setup-gradle@v4') ||
+    !workflowYml.includes('android-signing/release.keystore') ||
+    workflowYml.includes('rm -f android-signing/release.keystore')
+  ) {
+    throw new Error('build-android.yml must cache Gradle via setup-gradle@v4 and reuse android-signing/release.keystore');
+  }
+  const nativeCfg = fs.readFileSync(path.join(ROOT, 'scripts/configure-android-native.mjs'), 'utf8');
+  if (
+    !nativeCfg.includes('google()') ||
+    !nativeCfg.includes('mavenCentral()') ||
+    !nativeCfg.includes('maven-central.storage-download.googleapis.com') ||
+    !nativeCfg.includes('minifyEnabled true') ||
+    !nativeCfg.includes('shrinkResources true')
+  ) {
+    throw new Error('configure-android-native.mjs must prioritize Google/Maven mirrors and preserve minifyEnabled/shrinkResources');
+  }
+  const adminApiTs = fs.readFileSync(path.join(ROOT, 'src/services/adminApi.ts'), 'utf8');
+  if (
+    !adminApiTs.includes('skipAuthHeader') ||
+    !adminApiTs.includes("mode: 'cors'") ||
+    !adminApiTs.includes("cache: fetchOptions.cache ?? 'no-store'") ||
+    !adminApiTs.includes('JSON.parse(rawText)')
+  ) {
+    throw new Error('adminApi.ts must strip custom auth headers on public GETs, enforce no-store CORS, and safely parse JSON');
+  }
+  const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
+  if (
+    !rules.includes('match /platformSettings/{docId}') ||
+    !rules.includes('match /rates/{docId}') ||
+    !rules.includes('match /configs/{docId}')
+  ) {
+    throw new Error('firestore.rules must permit public read access on platformSettings, rates, and configs');
+  }
+  const earnHookTs = fs.readFileSync(path.join(ROOT, 'src/hooks/useEarnDashboard.ts'), 'utf8');
+  if (!earnHookTs.includes('userRewardPKR: matchedPlan ? undefined : t.rewardPkr')) {
+    throw new Error('useEarnDashboard.ts must allow live pricing rate reductions to update existing task rewards');
   }
 });
 

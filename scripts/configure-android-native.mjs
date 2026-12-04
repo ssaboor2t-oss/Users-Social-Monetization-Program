@@ -128,7 +128,64 @@ public class MainActivity extends BridgeActivity {
   fs.writeFileSync(mainActivityPath, mainActivityCode, 'utf8');
   console.log('Registered GoogleAuth & BiometricAuthNative plugins in MainActivity.java.');
 
-  // 5. Configure release signing in android/app/build.gradle if not present
+  // 5. Prioritize google() and mavenCentral() (with Google Maven mirror) before repo.maven.apache.org in android/build.gradle & android/settings.gradle
+  const androidDir = path.join(ROOT, 'android');
+  const prioritizeRepositories = (content) => {
+    return content.replace(
+      /repositories\s*\{([\s\S]*?)\}/g,
+      (fullMatch, inner) => {
+        if (inner.includes('maven-central.storage-download.googleapis.com')) {
+          return fullMatch;
+        }
+        const cleanedLines = inner
+          .split('\n')
+          .map((l) => l.trimEnd())
+          .filter((l) => {
+            const t = l.trim();
+            return t !== 'google()' && t !== 'mavenCentral()';
+          })
+          .join('\n');
+        return `repositories {
+        google()
+        maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+        mavenCentral()${cleanedLines ? `\n${cleanedLines}` : ''}
+    }`;
+      }
+    );
+  };
+
+  for (const gradleFile of ['build.gradle', 'settings.gradle']) {
+    const targetPath = path.join(androidDir, gradleFile);
+    if (fs.existsSync(targetPath)) {
+      const original = fs.readFileSync(targetPath, 'utf8');
+      const updated = prioritizeRepositories(original);
+      if (updated !== original) {
+        fs.writeFileSync(targetPath, updated, 'utf8');
+        console.log(`Prioritized google() and mavenCentral() in android/${gradleFile}.`);
+      }
+    }
+  }
+
+  // Tune android/gradle.properties to reduce concurrent connection bursts (429 rate-limits)
+  const androidGradlePropsPath = path.join(androidDir, 'gradle.properties');
+  if (fs.existsSync(androidGradlePropsPath)) {
+    let props = fs.readFileSync(androidGradlePropsPath, 'utf8');
+    const tuningLines = [
+      'org.gradle.daemon=false',
+      'org.gradle.parallel=true',
+      'systemProp.http.keepAlive=true',
+      'systemProp.http.maxConnections=5',
+    ];
+    for (const line of tuningLines) {
+      const key = line.split('=')[0];
+      if (!props.includes(key)) {
+        props += `${props.endsWith('\n') ? '' : '\n'}${line}\n`;
+      }
+    }
+    fs.writeFileSync(androidGradlePropsPath, props, 'utf8');
+  }
+
+  // 6. Configure release signing, minifyEnabled true, and shrinkResources true in android/app/build.gradle
   const appGradlePath = path.join(androidAppDir, 'build.gradle');
   if (fs.existsSync(appGradlePath)) {
     let gradle = fs.readFileSync(appGradlePath, 'utf8');
@@ -152,7 +209,42 @@ public class MainActivity extends BridgeActivity {
         `buildTypes {\n        release {\n            signingConfig signingConfigs.release`
       );
     }
+    // Enforce minifyEnabled true and shrinkResources true for lightweight release APK (~6-8 MB)
+    if (/minifyEnabled\s+false/.test(gradle)) {
+      gradle = gradle.replace(/minifyEnabled\s+false/g, 'minifyEnabled true');
+    } else if (!/minifyEnabled\s+true/.test(gradle)) {
+      gradle = gradle.replace(
+        /buildTypes\s*\{\s*release\s*\{/,
+        `buildTypes {\n        release {\n            minifyEnabled true`
+      );
+    }
+    if (/shrinkResources\s+false/.test(gradle)) {
+      gradle = gradle.replace(/shrinkResources\s+false/g, 'shrinkResources true');
+    } else if (!/shrinkResources\s+true/.test(gradle)) {
+      gradle = gradle.replace(
+        /minifyEnabled\s+true/,
+        `minifyEnabled true\n            shrinkResources true`
+      );
+    }
     fs.writeFileSync(appGradlePath, gradle, 'utf8');
-    console.log('Configured release signingConfig in android/app/build.gradle.');
+    console.log('Configured release signingConfig, minifyEnabled true & shrinkResources true in android/app/build.gradle.');
+  }
+
+  // 7. Preserve Capacitor, GoogleAuth & BiometricAuth classes under R8/ProGuard minification
+  const proguardPath = path.join(androidAppDir, 'proguard-rules.pro');
+  const keepRules = `
+# Boss Social Capacitor Native Plugin Keep Rules
+-keep class com.getcapacitor.** { *; }
+-keep class com.codetrixstudio.capacitor.GoogleAuth.** { *; }
+-keep class com.aparajita.capacitor.biometricauth.** { *; }
+-keep class com.google.android.gms.** { *; }
+-dontwarn com.google.android.gms.**
+`;
+  const existingProguard = fs.existsSync(proguardPath)
+    ? fs.readFileSync(proguardPath, 'utf8')
+    : '';
+  if (!existingProguard.includes('com.codetrixstudio.capacitor.GoogleAuth')) {
+    fs.writeFileSync(proguardPath, `${existingProguard.trimEnd()}\n${keepRules}`, 'utf8');
+    console.log('Updated android/app/proguard-rules.pro with Capacitor plugin keep rules.');
   }
 }

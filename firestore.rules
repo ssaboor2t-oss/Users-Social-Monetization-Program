@@ -348,6 +348,30 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /platformSettings/{docId} {
+      // Public live platform rate settings updated by Admin
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(docId);
+      allow delete: if false;
+    }
+
+    match /rates/{docId} {
+      // Public live Admin rate overrides
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(docId);
+      allow delete: if false;
+    }
+
+    match /configs/{docId} {
+      // Public live Admin configuration docs
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(docId);
+      allow delete: if false;
+    }
+
     match /activeFeedCampaigns/{campaignId} {
       // PII-free public active earner feed strictly filtered to status == 'active' && autoHidden == false
       allow get: if isValidId(campaignId) &&
