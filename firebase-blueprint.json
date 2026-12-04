@@ -207,19 +207,26 @@
     },
     "UserAccount": {
       "title": "UserAccount",
-      "description": "Owner-isolated user account record with suspension status",
+      "description": "Owner-isolated user account record with suspension status and dual-synced presence",
       "type": "object",
       "properties": {
+        "uid": { "type": "string" },
         "userId": { "type": "string" },
         "ownerUid": { "type": "string" },
         "email": { "type": "string" },
         "name": { "type": "string" },
+        "photoURL": { "type": "string" },
         "role": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "suspended", "blocked"] },
+        "platform": { "type": "string", "enum": ["android_apk", "windows_exe", "web"] },
+        "deviceId": { "type": "string" },
+        "isOnline": { "type": "boolean" },
         "accountType": { "type": "string" },
         "authProvider": { "type": "string" },
         "emailVerified": { "type": "boolean" },
         "isSuspended": { "type": "boolean" },
         "lastLoginAt": { "type": "string" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -269,6 +276,9 @@
         "platform": { "type": "string", "enum": ["android_apk", "windows_exe", "web"] },
         "deviceId": { "type": "string" },
         "isOnline": { "type": "boolean" },
+        "accountType": { "type": "string" },
+        "authProvider": { "type": "string" },
+        "emailVerified": { "type": "boolean" },
         "lastLoginAt": { "type": "string", "format": "date-time" },
         "lastActiveAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -304,6 +314,10 @@
     "/configs/{docId}": {
       "schema": { "$ref": "#/entities/PublicRateSetting" },
       "description": "Live Admin platform configs and pricing parameters"
+    },
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/PublicRateSetting" },
+      "description": "Live Admin rate settings including settings/rates"
     },
     "/activeFeedCampaigns/{campaignId}": {
       "schema": { "$ref": "#/entities/ActiveFeedCampaign" },

@@ -469,7 +469,13 @@ function mergeLiveRateCollections(): FsPricingPlan[] {
 
 function startSharedRateListeners(): void {
   if (liveRateUnsubs.length > 0) return;
-  const collectionsToWatch = ['pricingCatalog', 'platformSettings', 'rates', 'configs'];
+  const collectionsToWatch = [
+    'pricingCatalog',
+    'platformSettings',
+    'rates',
+    'configs',
+    'settings',
+  ];
 
   liveRateUnsubs = collectionsToWatch.map((colName) =>
     onSnapshot(

@@ -226,8 +226,24 @@ public class MainActivity extends BridgeActivity {
         `minifyEnabled true\n            shrinkResources true`
       );
     }
+    // Inject dynamic versionCode & versionName for seamless over-the-air APK updates
+    const runNum = Number(process.env.GITHUB_RUN_NUMBER || 1);
+    const dynamicCode = 100 + runNum;
+    const dynamicName = `2.4.${runNum}`;
+    if (/versionCode\s+\d+/.test(gradle)) {
+      gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${dynamicCode}`);
+    }
+    if (/versionName\s+"[^"]+"/.test(gradle)) {
+      gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${dynamicName}"`);
+    } else if (/defaultConfig\s*\{/.test(gradle)) {
+      gradle = gradle.replace(
+        /defaultConfig\s*\{/,
+        `defaultConfig {\n        versionCode ${dynamicCode}\n        versionName "${dynamicName}"`
+      );
+    }
+
     fs.writeFileSync(appGradlePath, gradle, 'utf8');
-    console.log('Configured release signingConfig, minifyEnabled true & shrinkResources true in android/app/build.gradle.');
+    console.log(`Configured release signingConfig, minifyEnabled true, shrinkResources true, versionCode ${dynamicCode}, versionName "${dynamicName}" in android/app/build.gradle.`);
   }
 
   // 7. Preserve Capacitor, GoogleAuth & BiometricAuth classes under R8/ProGuard minification

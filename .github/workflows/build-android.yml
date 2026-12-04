@@ -39,7 +39,7 @@ jobs:
           npm install @capacitor/core@6.1.2 @capacitor/cli@6.1.2 @capacitor/android@6.1.2 @capacitor/assets@3.0.5 @codetrix-studio/capacitor-google-auth @aparajita/capacitor-biometric-auth@^6.0.0 --legacy-peer-deps
           rm -f capacitor.config.ts capacitor.config.json
           npx cap init "Boss Social" "com.aistudio.earndashboard.tzkqwm" --web-dir=dist
-          node scripts/configure-android-native.mjs
+          GITHUB_RUN_NUMBER="${{ github.run_number }}" node scripts/configure-android-native.mjs
           mkdir -p assets
           ICON_SRC=$(find public -maxdepth 2 \( -name "pwa-512x512.png" -o -name "icon.png" -o -name "logo.png" \) | head -n 1 || true)
           if [ -n "$ICON_SRC" ]; then
@@ -48,12 +48,12 @@ jobs:
           fi
           rm -rf android
           npx cap add android
-          node scripts/configure-android-native.mjs
+          GITHUB_RUN_NUMBER="${{ github.run_number }}" node scripts/configure-android-native.mjs
           if [ -f "assets/icon.png" ]; then
             npx @capacitor/assets generate --android
           fi
           npx cap sync android
-          node scripts/configure-android-native.mjs
+          GITHUB_RUN_NUMBER="${{ github.run_number }}" node scripts/configure-android-native.mjs
           mkdir -p android-signing
           if [ ! -f android-signing/release.keystore ]; then
             echo "Generating permanent android-signing/release.keystore..."

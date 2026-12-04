@@ -305,11 +305,11 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
         <ul className="space-y-2 text-xs text-slate-300 leading-relaxed">
           <li className="flex items-start gap-2">
             <span className="text-emerald-400 font-bold">•</span>
-            <span>Minimum Withdrawal: <strong className="text-white">Rs. 100 PKR</strong> (Solo earning supported, no referral required)</span>
+            <span>Minimum Withdrawal: <strong className="text-white">Rs. 100 PKR</strong> (Unlocked via Rs. 200+ Promo Package OR 20 Referrals + 3 Buyers)</span>
           </li>
           <li className="flex items-start gap-2">
             <span className="text-emerald-400 font-bold">•</span>
-            <span>Payout Processing: <strong className="text-white">24-Hour Reverse Countdown Timer</strong></span>
+            <span>Payout Processing: <strong className="text-white">24-Hour Reverse Countdown Timer</strong> (JazzCash, EasyPaisa, SadaPay, NayaPay & Banks)</span>
           </li>
           <li className="flex items-start gap-2">
             <span className="text-emerald-400 font-bold">•</span>
@@ -317,7 +317,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
           </li>
           <li className="flex items-start gap-2">
             <span className="text-emerald-400 font-bold">•</span>
-            <span>Video Integrity: Skipping or muting video tasks resets the countdown timer to 0s</span>
+            <span>Video Integrity: <strong className="text-white">In-App Video Player</strong> — skipping or muting resets countdown timer to 0s</span>
           </li>
           <li className="flex items-start gap-2">
             <span className="text-emerald-400 font-bold">•</span>
@@ -325,7 +325,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
           </li>
           <li className="flex items-start gap-2">
             <span className="text-emerald-400 font-bold">•</span>
-            <span>Optional Referral: Rs. 10 joining bonus after 10 tasks + 10% lifetime commission</span>
+            <span>Referral Program: <strong className="text-white">10% Lifetime Commission</strong> on every approved task & package purchase</span>
           </li>
         </ul>
       </section>

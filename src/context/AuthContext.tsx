@@ -126,62 +126,94 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<void> 
       .slice(0, 120);
     const photoURL = (fbUser.photoURL || '').trim().slice(0, 1000);
 
+    // 1. Resolve existing matching document across users / userAccounts by email if present
+    let resolvedTargetUid = uid;
     try {
-      const userDocRef = doc(db, 'users', uid);
-      const snap = await getDoc(userDocRef);
-
-      if (!snap.exists()) {
-        // Check if an existing doc exists with the same lowercase email before creating users/{uid}
-        try {
-          const emailQ = query(
-            collection(db, 'users'),
-            where('email', '==', cleanEmail),
-            limit(1)
-          );
-          await getDocs(emailQ);
-        } catch {
-          // Safe fallback if email query is restricted or indexed differently
+      const emailQ = query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1));
+      const emailSnap = await getDocs(emailQ);
+      if (!emailSnap.empty) {
+        resolvedTargetUid = emailSnap.docs[0].id;
+      } else {
+        const accEmailQ = query(collection(db, 'userAccounts'), where('email', '==', cleanEmail), limit(1));
+        const accEmailSnap = await getDocs(accEmailQ);
+        if (!accEmailSnap.empty) {
+          resolvedTargetUid = accEmailSnap.docs[0].id;
         }
+      }
+    } catch {
+      // fallback to current uid
+    }
 
-        await setDoc(
-          userDocRef,
-          {
-            uid,
-            email: cleanEmail,
-            name: resolvedName,
-            photoURL,
-            role: 'user',
-            status: 'active',
-            platform,
-            deviceId,
-            lastLoginAt: serverTimestamp(),
-            lastActiveAt: serverTimestamp(),
-            isOnline: true,
-            createdAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
+    const payload = {
+      uid: resolvedTargetUid,
+      userId: resolvedTargetUid,
+      ownerUid: resolvedTargetUid,
+      email: cleanEmail,
+      name: resolvedName,
+      photoURL,
+      role: 'user',
+      status: 'active',
+      platform,
+      deviceId,
+      isOnline: true,
+      accountType: 'both',
+      authProvider: 'google',
+      emailVerified: true,
+      lastLoginAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      // Sync to users/{resolvedTargetUid}
+      const userRef = doc(db, 'users', resolvedTargetUid);
+      const userSnap = await getDoc(userRef);
+      if (!userSnap.exists()) {
+        await setDoc(userRef, payload, { merge: true });
       } else {
         await setDoc(
-          userDocRef,
+          userRef,
           {
             lastLoginAt: serverTimestamp(),
             lastActiveAt: serverTimestamp(),
             isOnline: true,
             platform,
             deviceId,
+            updatedAt: serverTimestamp(),
           },
           { merge: true }
         );
       }
     } catch (err) {
-      console.warn(
-        'Firestore users/{uid} sync notice:',
-        err instanceof Error ? err.message : String(err)
-      );
+      console.warn('Firestore users sync notice:', err instanceof Error ? err.message : String(err));
     }
 
-    // Keep userAccounts/{uid} in sync as well
+    try {
+      // Sync to userAccounts/{resolvedTargetUid}
+      const accRef = doc(db, 'userAccounts', resolvedTargetUid);
+      const accSnap = await getDoc(accRef);
+      if (!accSnap.exists()) {
+        await setDoc(accRef, payload, { merge: true });
+      } else {
+        await setDoc(
+          accRef,
+          {
+            lastLoginAt: serverTimestamp(),
+            lastActiveAt: serverTimestamp(),
+            isOnline: true,
+            platform,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+    } catch (err) {
+      console.warn('Firestore userAccounts sync notice:', err instanceof Error ? err.message : String(err));
+    }
+
+    // Also invoke upsertUserAccount for backup helper sync
     await upsertUserAccount({
       email: cleanEmail,
       name: resolvedName,
