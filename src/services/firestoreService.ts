@@ -41,6 +41,8 @@ export interface FsPricingPlan {
 
 export interface FsActiveFeedCampaign {
   id: string;
+  ownerUid?: string;
+  clientEmail?: string;
   title: string;
   channelOrAppName: string;
   targetUrl: string;
@@ -554,6 +556,8 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
         const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
         return {
           id: d.id,
+          ownerUid: safeStr(raw.ownerUid || raw.creatorUid) || undefined,
+          clientEmail: safeStr(raw.clientEmail || raw.creatorEmail).toLowerCase() || undefined,
           title: safeStr(raw.title),
           channelOrAppName: safeStr(raw.channelOrAppName),
           targetUrl: primaryUrl,
@@ -561,7 +565,7 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
           serviceId: safeStr(raw.serviceId),
           platform: safeStr(raw.platform, 'youtube'),
           targetQuantity: safeNum(raw.targetQuantity, 1000),
-          currentProgress: safeNum(raw.currentProgress, 0),
+          currentProgress: safeNum(raw.currentProgress ?? raw.completedCount, 0),
           userRewardPKR: safeNum(raw.userRewardPKR, 0),
           status: safeStr(raw.status, 'active'),
           autoHidden: Boolean(raw.autoHidden),
@@ -572,7 +576,13 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
           createdAt: (raw.createdAt as Timestamp | null) ?? null,
         };
       })
-      .filter((i) => i.status === 'active' && !i.autoHidden)
+      .filter(
+        (i) =>
+          i.status.toLowerCase() === 'active' &&
+          !i.autoHidden &&
+          i.targetUrl.trim().length > 0 &&
+          (i.targetQuantity <= 0 || i.currentProgress < i.targetQuantity)
+      )
       .sort((a, b) => {
         if (a.isBoostedCampaign !== b.isBoostedCampaign) {
           return a.isBoostedCampaign ? -1 : 1;
@@ -707,6 +717,110 @@ export async function createCampaignInFirestore(
     handleFirestoreError(error, OperationType.CREATE, `campaigns/${safeDocId}`);
     throw error;
   }
+}
+
+export async function verifyCampaignTaskBeforeSubmission(params: {
+  campaignId: string;
+  taskId: string;
+  currentUserUid: string;
+  currentUserEmail?: string | null;
+}): Promise<{ valid: boolean; reason?: string }> {
+  const cleanUid = params.currentUserUid.trim();
+  const cleanEmail = (params.currentUserEmail || '').trim().toLowerCase();
+  const cleanCampaignId = params.campaignId.trim();
+
+  if (!cleanUid || !cleanCampaignId) {
+    return { valid: false, reason: 'No active task available — reward blocked' };
+  }
+
+  let validatedCampaign = false;
+
+  // 1. Live Firestore check on campaigns/{campaignId}
+  try {
+    const cmpSnap = await getDoc(doc(db, 'campaigns', cleanCampaignId));
+    if (cmpSnap.exists()) {
+      const data = cmpSnap.data();
+      const status = safeStr(data.status).toLowerCase();
+      const owner = safeStr(data.ownerUid || data.creatorUid);
+      const ownerEmail = safeStr(data.clientEmail || data.creatorEmail).toLowerCase();
+      const completed = safeNum(data.completedCount ?? data.currentProgress, 0);
+      const target = safeNum(data.targetQuantity, 0);
+
+      if (
+        status !== 'active' ||
+        Boolean(data.autoHidden) ||
+        (owner && owner === cleanUid) ||
+        (cleanEmail && ownerEmail && ownerEmail === cleanEmail) ||
+        (target > 0 && completed >= target)
+      ) {
+        return { valid: false, reason: 'No active task available — reward blocked' };
+      }
+      validatedCampaign = true;
+    }
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) {
+      return { valid: false, reason: 'No active task available — reward blocked' };
+    }
+  }
+
+  // 2. Live Firestore check on activeFeedCampaigns/{campaignId}
+  try {
+    const feedSnap = await getDoc(doc(db, 'activeFeedCampaigns', cleanCampaignId));
+    if (feedSnap.exists()) {
+      const data = feedSnap.data();
+      const status = safeStr(data.status).toLowerCase();
+      const owner = safeStr(data.ownerUid || data.creatorUid);
+      const ownerEmail = safeStr(data.clientEmail || data.creatorEmail).toLowerCase();
+      const completed = safeNum(data.completedCount ?? data.currentProgress, 0);
+      const target = safeNum(data.targetQuantity, 0);
+
+      if (
+        status !== 'active' ||
+        Boolean(data.autoHidden) ||
+        (owner && owner === cleanUid) ||
+        (cleanEmail && ownerEmail && ownerEmail === cleanEmail) ||
+        (target > 0 && completed >= target)
+      ) {
+        return { valid: false, reason: 'No active task available — reward blocked' };
+      }
+      validatedCampaign = true;
+    } else if (!validatedCampaign) {
+      return { valid: false, reason: 'No active task available — reward blocked' };
+    }
+  } catch {
+    if (!validatedCampaign) {
+      return { valid: false, reason: 'No active task available — reward blocked' };
+    }
+  }
+
+  if (!validatedCampaign) {
+    return { valid: false, reason: 'No active task available — reward blocked' };
+  }
+
+  // 3. Enforce 1 User = 1 Task constraint via live Firestore taskSubmissions query
+  try {
+    const subQuery = query(
+      collection(db, 'taskSubmissions'),
+      where('userId', '==', cleanUid),
+      limit(100)
+    );
+    const subSnap = await getDocs(subQuery);
+    const alreadySubmitted = subSnap.docs.some((d) => {
+      const raw = d.data();
+      const st = safeStr(raw.status).toUpperCase();
+      if (st !== 'PENDING_VERIFICATION' && st !== 'APPROVED') return false;
+      const cId = safeStr(raw.campaignId);
+      const tId = safeStr(raw.taskId);
+      return cId === cleanCampaignId || (params.taskId && tId === params.taskId);
+    });
+    if (alreadySubmitted) {
+      return { valid: false, reason: 'No active task available — reward blocked' };
+    }
+  } catch {
+    // Allow atomic batch commit to enforce if list query temporarily fails
+  }
+
+  return { valid: true };
 }
 
 export async function submitTaskProofAtomic(params: {

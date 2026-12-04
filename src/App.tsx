@@ -783,6 +783,9 @@ export const App: React.FC = () => {
             onInitiateWithdrawal={earn.initiateWithdrawal}
             onNavigateToPromote={() => setCurrentTab('PROMOTE')}
             onNotify={showToast}
+            autoPlayNext={earn.autoPlayNext}
+            onToggleAutoPlay={earn.setAutoPlayNext}
+            onSkipTask={earn.skipToNextTask}
           />
         )}
 

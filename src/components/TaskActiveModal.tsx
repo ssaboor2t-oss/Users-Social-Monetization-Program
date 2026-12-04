@@ -9,6 +9,7 @@ import {
   Play,
   PlayCircle,
   ShieldAlert,
+  SkipForward,
   Smartphone,
   Volume2,
   VolumeX,
@@ -40,6 +41,9 @@ export interface TaskActiveModalProps {
     options?: { isInstalledOnDevice?: boolean; screenshotHash?: string; screenshotBase64?: string }
   ) => Promise<boolean>;
   onTriggerUnfollowPenalty?: () => void;
+  queuePosition?: number;
+  queueTotal?: number;
+  onSkip?: () => void;
 }
 
 function checkIsVideoViewTask(task: EarningTask): boolean {
@@ -161,6 +165,9 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   onClearVerificationError,
   onCancel,
   onComplete,
+  queuePosition,
+  queueTotal,
+  onSkip,
 }) => {
   const isVideoTask = useMemo(() => checkIsVideoViewTask(task), [task]);
   const playerInfo = useMemo(
@@ -168,10 +175,21 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     [isVideoTask, task]
   );
 
+  const isTaskInvalid =
+    !task ||
+    !task.id ||
+    !task.targetUrl ||
+    (task.status ? task.status.toLowerCase() !== 'active' : false) ||
+    (typeof task.targetQuantity === 'number' &&
+      task.targetQuantity > 0 &&
+      (task.completedCount || 0) >= task.targetQuantity) ||
+    task.isCompleted ||
+    task.isPendingVerification;
+
   const [remainingSeconds, setRemainingSeconds] = useState(
-    isVideoTask ? Math.max(1, task.durationSeconds || 30) : 0
+    !isTaskInvalid && isVideoTask ? Math.max(1, task.durationSeconds || 30) : 0
   );
-  const [isVideoPlaying, setIsVideoPlaying] = useState(isVideoTask);
+  const [isVideoPlaying, setIsVideoPlaying] = useState(!isTaskInvalid && isVideoTask);
   const [isPlayerLoaded, setIsPlayerLoaded] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [isTabHidden, setIsTabHidden] = useState(
@@ -186,22 +204,48 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   );
   const [submitting, setSubmitting] = useState(false);
 
+  // Defensive anti-fraud guard: stop/reset timer and close immediately if task is invalid/empty/full
+  useEffect(() => {
+    if (isTaskInvalid) {
+      setRemainingSeconds(0);
+      setIsVideoPlaying(false);
+      onCancel();
+    }
+  }, [isTaskInvalid, onCancel]);
+
+  // Reset player & proof state cleanly whenever transitioning to a new task in Auto-Play queue
+  useEffect(() => {
+    if (isTaskInvalid) return;
+    setRemainingSeconds(isVideoTask ? Math.max(1, task.durationSeconds || 30) : 0);
+    setIsVideoPlaying(isVideoTask);
+    setIsPlayerLoaded(false);
+    setIsMuted(false);
+    setAntiFraudWarning(null);
+    setProofBase64(null);
+    setProofHash(null);
+    setProofLabel(null);
+    setAppInstalledConfirmed(
+      task.category !== TaskCategory.APP_DOWNLOAD && task.category !== TaskCategory.PLAY_STORE_TESTER
+    );
+    setSubmitting(false);
+  }, [task.id, task.category, task.durationSeconds, isVideoTask, isTaskInvalid]);
+
   // Mark in-app video session active automatically so video tasks never require leaving the app
   useEffect(() => {
-    if (isVideoTask && isVideoPlaying && !hasLaunchedExternalLink) {
+    if (!isTaskInvalid && isVideoTask && isVideoPlaying && !hasLaunchedExternalLink) {
       onMarkExternalLinkOpened();
     }
-  }, [isVideoTask, isVideoPlaying, hasLaunchedExternalLink, onMarkExternalLinkOpened]);
+  }, [isTaskInvalid, isVideoTask, isVideoPlaying, hasLaunchedExternalLink, onMarkExternalLinkOpened]);
 
   // Pause countdown if user switches browser tab / minimizes app
   useEffect(() => {
-    if (!isVideoTask || typeof document === 'undefined') return;
+    if (isTaskInvalid || !isVideoTask || typeof document === 'undefined') return;
     const onVisChange = () => {
       setIsTabHidden(document.visibilityState === 'hidden');
     };
     document.addEventListener('visibilitychange', onVisChange);
     return () => document.removeEventListener('visibilitychange', onVisChange);
-  }, [isVideoTask]);
+  }, [isTaskInvalid, isVideoTask]);
 
   // Strict real-second countdown only while video is playing, sound is ON, and tab is visible
   useEffect(() => {
@@ -254,15 +298,26 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     appInstalledConfirmed &&
     !submitting;
 
+  if (isTaskInvalid) {
+    return null;
+  }
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
       <div className="w-full max-w-lg rounded-2xl bg-[#0F172A] border border-emerald-400/50 shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col">
         <div className="px-5 py-3.5 border-b border-[#334155] flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-[11px] font-extrabold uppercase text-emerald-400">
-              {TASK_CATEGORY_META[task.category].titleEn} • +{formatPkr(task.rewardPkr)}
-            </p>
-            <h3 className="text-sm font-extrabold text-white truncate">{task.title}</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-[11px] font-extrabold uppercase text-emerald-400">
+                {TASK_CATEGORY_META[task.category].titleEn} • +{formatPkr(task.rewardPkr)}
+              </p>
+              {typeof queueTotal === 'number' && queueTotal > 0 && (
+                <span className="px-2 py-0.5 rounded-md bg-cyan-400/15 border border-cyan-400/35 text-[10px] font-extrabold text-cyan-300 tabular-nums">
+                  Task {queuePosition || 1} of {queueTotal} Remaining
+                </span>
+              )}
+            </div>
+            <h3 className="text-sm font-extrabold text-white truncate mt-0.5">{task.title}</h3>
           </div>
           <button
             type="button"
@@ -478,14 +533,25 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
           )}
         </div>
 
-        <div className="px-5 py-3.5 border-t border-[#334155] flex items-center gap-2.5">
+        <div className="px-5 py-3.5 border-t border-[#334155] flex items-center gap-2">
           <button
             type="button"
             onClick={onCancel}
-            className="flex-1 h-11 rounded-xl border border-[#334155] text-slate-300 hover:text-white text-xs font-bold cursor-pointer"
+            className="h-11 px-3.5 rounded-xl border border-[#334155] text-slate-300 hover:text-white text-xs font-bold cursor-pointer shrink-0"
           >
             Cancel
           </button>
+          {onSkip && typeof queueTotal === 'number' && queueTotal > 1 && (
+            <button
+              type="button"
+              onClick={onSkip}
+              disabled={submitting}
+              className="h-11 px-3.5 rounded-xl bg-[#1E293B] border border-[#334155] hover:border-cyan-400/50 text-cyan-300 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <span>Skip →</span>
+              <SkipForward className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             disabled={!canVerify}
@@ -497,7 +563,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
                 screenshotBase64: proofBase64 || undefined,
               }).finally(() => setSubmitting(false));
             }}
-            className="flex-[2] h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] text-xs font-extrabold transition cursor-pointer"
+            className="flex-1 h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] text-xs font-extrabold transition cursor-pointer"
           >
             {submitting ? 'Verifying SHA-256...' : `Verify & Claim ${formatPkr(task.rewardPkr)}`}
           </button>

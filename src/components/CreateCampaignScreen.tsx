@@ -662,15 +662,20 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
       return;
     }
     setSubmitting(true);
-    await onSubmit({
-      paymentMethod: selectedGateway.name,
-      transactionId: transactionId.trim(),
-      receiptUploaded: true,
-      senderAccountNumber: senderAccountNumber.trim(),
-      senderAccountTitle: senderAccountTitle.trim(),
-      receiptUri: receiptDataUrl,
-    });
-    setSubmitting(false);
+    try {
+      await onSubmit({
+        paymentMethod: selectedGateway.name,
+        transactionId: transactionId.trim(),
+        receiptUploaded: true,
+        senderAccountNumber: senderAccountNumber.trim(),
+        senderAccountTitle: senderAccountTitle.trim(),
+        receiptUri: receiptDataUrl,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Campaign submit nahi ho saki');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (

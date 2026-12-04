@@ -622,6 +622,12 @@ export const TASK_CATEGORY_META: Record<
 
 export interface EarningTask {
   id: string;
+  campaignId?: string;
+  creatorUid?: string;
+  creatorEmail?: string;
+  status?: string;
+  completedCount?: number;
+  targetQuantity?: number;
   title: string;
   description: string;
   category: TaskCategory;

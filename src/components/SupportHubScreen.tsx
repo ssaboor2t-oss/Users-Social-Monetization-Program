@@ -62,7 +62,13 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const handleCopy = (id: string, text: string, label: string) => {
-    void navigator.clipboard?.writeText(text);
+    try {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+    } catch {
+      // safe fallback
+    }
     setCopiedId(id);
     onNotify(`${label} copied: ${text}`);
     window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);

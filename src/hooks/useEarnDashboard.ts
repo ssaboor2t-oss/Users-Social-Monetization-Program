@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AuthType,
   calculateEarnerTaskRewardPKR,
@@ -36,267 +36,36 @@ import * as storage from '../utils/storage';
 import * as adminApi from '../services/adminApi';
 import * as fsService from '../services/firestoreService';
 
-const INITIAL_TASKS: EarningTask[] = [
-  {
-    id: 'v2_gmaps_review_1',
-    title: 'Google Maps 5-Star Review: Lahore Tech Hub',
-    description: 'Open Google Maps link, write an authentic 5-star local review, and attach screenshot proof.',
-    category: TaskCategory.GOOGLE_MAPS,
-    dailyLimitGroup: DailyLimitGroup.MAPS_REVIEW,
-    rewardPkr: 30,
-    sponsorName: 'Lahore Tech Hub',
-    targetUrl: 'https://maps.google.com/?q=Lahore+Tech+Hub',
-    serviceId: 'google-maps-review',
-    platform: 'google_maps',
-    metric: 'Reviews',
-    durationSeconds: 45,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: false,
-    isFollowOrSubscribeTask: false,
-    payoutBreakdownNote: '50% Share • Daily Limit: Max 10/day (Rs. 300 max)',
-  },
-  {
-    id: 'v2_play_store_pack_1',
-    title: 'Play Store 15 Testers Pack (15 Days Keep)',
-    description: 'Join closed testing program & keep app for 15 days. 50% share Rs. 125/tester verified reward.',
-    category: TaskCategory.PLAY_STORE_TESTER,
-    dailyLimitGroup: DailyLimitGroup.PLAY_STORE_PACK,
-    rewardPkr: 125,
-    sponsorName: 'PakPay Wallet Beta',
-    targetUrl: 'https://play.google.com/store/apps/details?id=com.google.android.youtube',
-    serviceId: 'play-store-launching-pack',
-    platform: 'play_store_testing',
-    metric: 'Testers',
-    packageName: 'com.google.android.youtube',
-    durationSeconds: 90,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: false,
-    isFollowOrSubscribeTask: false,
-    payoutBreakdownNote: '50% Share (Rs. 125/tester) • 15 Days Keep • Max 1/day',
-  },
-  {
-    id: 'v2_normal_app_1',
-    title: 'App Install & 1-Week Keep',
-    description: 'Install from Google Play Store and open daily for 7 days. Exact 50% share Rs. 50/install.',
-    category: TaskCategory.APP_DOWNLOAD,
-    dailyLimitGroup: DailyLimitGroup.NORMAL_APP,
-    rewardPkr: 50,
-    sponsorName: 'RideShare PK',
-    targetUrl: 'https://play.google.com/store/apps/details?id=com.example.ridesharepk',
-    serviceId: 'app-install-normal',
-    platform: 'app_downloads',
-    metric: 'Installs',
-    packageName: 'com.example.ridesharepk',
-    durationSeconds: 60,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: false,
-    isFollowOrSubscribeTask: false,
-    payoutBreakdownNote: '50% Share (Rs. 50/install) • 1-Week Keep • Max 2/day',
-  },
-  {
-    id: 'v2_yt_subs_1',
-    title: 'YouTube Subscribe + Bell: CodePakistan',
-    description: 'Subscribe channel & keep Bell ON. Warning: Unsubscribing later causes Rs. 50 anti-fraud fine!',
-    category: TaskCategory.YOUTUBE_SUBSCRIBE,
-    dailyLimitGroup: DailyLimitGroup.YT_SUBS,
-    rewardPkr: 15,
-    sponsorName: 'CodePakistan Official',
-    targetUrl: 'https://www.youtube.com/@CodePakistanOfficial',
-    serviceId: 'yt-subs',
-    platform: 'youtube',
-    metric: 'Subscribers',
-    durationSeconds: 20,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: false,
-    isFollowOrSubscribeTask: true,
-    payoutBreakdownNote: 'Max 10/day (Rs. 150 max) • No Unsubscribe',
-  },
-  {
-    id: 'v2_yt_120s_1',
-    title: 'YouTube 120s Watch: Pak Tech Review',
-    description: 'Watch full 120 seconds with volume ON. Skipping or muting resets anti-fraud timer!',
-    category: TaskCategory.YOUTUBE_VIDEO,
-    dailyLimitGroup: DailyLimitGroup.YT_120S_VIEW,
-    rewardPkr: 10,
-    sponsorName: 'TechPK Official',
-    targetUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-    serviceId: 'yt-views-120s',
-    durationSeconds: 120,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: true,
-    isFollowOrSubscribeTask: false,
-    payoutBreakdownNote: 'Max 10/day (Rs. 100 max) • Skip/Mute resets timer',
-  },
-  {
-    id: 'v2_tt_follow_1',
-    title: 'TikTok Follow: @ViralPakistanOfficial',
-    description: 'Follow profile on TikTok and attach proof. Unfollowing deducts Rs. 50 fine.',
-    category: TaskCategory.TIKTOK,
-    dailyLimitGroup: DailyLimitGroup.TIKTOK_FOLLOW,
-    rewardPkr: 10,
-    sponsorName: 'ViralTikTok PK',
-    targetUrl: 'https://www.tiktok.com/@paktech',
-    serviceId: 'tt-followers',
-    durationSeconds: 20,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: false,
-    isFollowOrSubscribeTask: true,
-    payoutBreakdownNote: 'Max 10/day (Rs. 100 max)',
-  },
-  {
-    id: 'v2_tt_view_60s_1',
-    title: 'TikTok 60s Video Watch: Comedy Highlights',
-    description: 'Watch TikTok video for 60s with sound ON (mute/skip resets timer).',
-    category: TaskCategory.TIKTOK,
-    dailyLimitGroup: DailyLimitGroup.TIKTOK_60S_VIEW,
-    rewardPkr: 5,
-    sponsorName: 'Lahore Vibes',
-    targetUrl: 'https://www.tiktok.com/@tiktok/video/7106594312292453675',
-    serviceId: 'tt-views-30s',
-    durationSeconds: 60,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: true,
-    isFollowOrSubscribeTask: false,
-    payoutBreakdownNote: 'Max 20/day (Rs. 100 max)',
-  },
-  {
-    id: 'v2_ig_follow_1',
-    title: 'Instagram Follow: @KarachiFoodies',
-    description: 'Follow Instagram account & submit original screenshot proof.',
-    category: TaskCategory.INSTAGRAM,
-    dailyLimitGroup: DailyLimitGroup.IG_FOLLOW,
-    rewardPkr: 10,
-    sponsorName: 'KarachiFoodies',
-    targetUrl: 'https://www.instagram.com/karachifoodies',
-    serviceId: 'ig-followers',
-    durationSeconds: 20,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: false,
-    isFollowOrSubscribeTask: true,
-    payoutBreakdownNote: 'Max 10/day (Rs. 100 max)',
-  },
-  {
-    id: 'v2_ig_reels_60s_1',
-    title: 'Instagram Reels 60s Watch: Fashion PK',
-    description: 'Watch reel for 60s without skipping or muting audio.',
-    category: TaskCategory.INSTAGRAM,
-    dailyLimitGroup: DailyLimitGroup.IG_REELS_60S,
-    rewardPkr: 5,
-    sponsorName: 'StylePK',
-    targetUrl: 'https://www.instagram.com/reel/C_sampleReel01/',
-    serviceId: 'ig-reels-30s',
-    durationSeconds: 60,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: true,
-    isFollowOrSubscribeTask: false,
-    payoutBreakdownNote: 'Max 20/day (Rs. 100 max)',
-  },
-  {
-    id: 'v2_fb_follow_1',
-    title: 'Facebook Page Follow: Digital Freelancers PK',
-    description: 'Follow Facebook page and submit screenshot. Unfollow = Rs. 50 penalty.',
-    category: TaskCategory.FACEBOOK,
-    dailyLimitGroup: DailyLimitGroup.FB_FOLLOW,
-    rewardPkr: 10,
-    sponsorName: 'FreelancePK',
-    targetUrl: 'https://www.facebook.com/freelancepk',
-    serviceId: 'fb-followers',
-    durationSeconds: 20,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: false,
-    isFollowOrSubscribeTask: true,
-    payoutBreakdownNote: 'Max 10/day (Rs. 100 max)',
-  },
-  {
-    id: 'v2_fb_video_120s_1',
-    title: 'Facebook Watch 120s: E-Commerce Training',
-    description: 'Watch 120 seconds with volume ON. Skip/mute resets timer.',
-    category: TaskCategory.FACEBOOK,
-    dailyLimitGroup: DailyLimitGroup.FB_VIDEO_120S,
-    rewardPkr: 10,
-    sponsorName: 'Daraz Mastery',
-    targetUrl: 'https://www.facebook.com/watch/?v=123456789',
-    serviceId: 'fb-views-60s',
-    durationSeconds: 120,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: true,
-    isFollowOrSubscribeTask: false,
-    payoutBreakdownNote: 'Max 10/day (Rs. 100 max)',
-  },
-  {
-    id: 'v2_wa_follow_1',
-    title: 'WhatsApp Channel Follow + Bell ON',
-    description: 'Follow official WhatsApp channel and enable notification bell (50% share).',
-    category: TaskCategory.WHATSAPP,
-    dailyLimitGroup: DailyLimitGroup.WHATSAPP_FOLLOW,
-    rewardPkr: 20,
-    sponsorName: 'Boss Deals Alerts',
-    targetUrl: 'https://whatsapp.com/channel/0029VaBossSocial',
-    serviceId: 'whatsapp-channel-follow',
-    platform: 'whatsapp_channel',
-    metric: 'Follows',
-    durationSeconds: 20,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: false,
-    isFollowOrSubscribeTask: true,
-    payoutBreakdownNote: '50% Share (Rs. 20/follow) • Max 6/day (Rs. 120 max)',
-  },
-  {
-    id: 'v2_google_ctr_1',
-    title: 'Google Search CTR Click (60s Stay)',
-    description: 'Search keyword on Google, click target website, and browse for 60s.',
-    category: TaskCategory.GOOGLE_CTR,
-    dailyLimitGroup: DailyLimitGroup.GOOGLE_SEARCH_CTR,
-    rewardPkr: 10,
-    sponsorName: 'PakHosting Cloud',
-    targetUrl: 'https://www.google.com/search?q=pakhosting+cloud',
-    serviceId: 'google-search-ctr',
-    durationSeconds: 60,
-    isCompleted: false,
-    isPendingVerification: false,
-    isBoostedCampaign: false,
-    isGiftCampaign: false,
-    isVideoTask: false,
-    isFollowOrSubscribeTask: false,
-    payoutBreakdownNote: 'Max 20/day (Rs. 200 max) • Rs. 10/click',
-  },
-];
+export function isTaskEligibleForUser(
+  task: EarningTask | null | undefined,
+  currentUid?: string | null,
+  currentEmail?: string | null,
+  submittedSet?: Set<string>
+): boolean {
+  if (!task || !task.id || !task.targetUrl) return false;
+  if (task.isCompleted || task.isPendingVerification) return false;
+  if (submittedSet && submittedSet.has(task.id)) return false;
+  if (task.campaignId && submittedSet && submittedSet.has(`campaign_${task.campaignId}`)) {
+    return false;
+  }
+  if (task.status && task.status.toLowerCase() !== 'active') return false;
+  if (currentUid && task.creatorUid && task.creatorUid === currentUid) return false;
+  if (
+    currentEmail &&
+    task.creatorEmail &&
+    task.creatorEmail.toLowerCase() === currentEmail.trim().toLowerCase()
+  ) {
+    return false;
+  }
+  if (
+    typeof task.targetQuantity === 'number' &&
+    task.targetQuantity > 0 &&
+    (task.completedCount || 0) >= task.targetQuantity
+  ) {
+    return false;
+  }
+  return true;
+}
 
 function buildDefaultMaxMap(): Record<DailyLimitGroup, number> {
   const map = {} as Record<DailyLimitGroup, number>;
@@ -643,9 +412,10 @@ export function useEarnDashboard(params: {
     activeSection = 'EARN',
   } = params;
 
-  const [tasks, setTasks] = useState<EarningTask[]>(INITIAL_TASKS);
+  const [tasks, setTasks] = useState<EarningTask[]>([]);
   const [activeBannerAds, setActiveBannerAds] = useState<SponsoredBannerAd[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<TaskCategory>(TaskCategory.ALL);
+  const [autoPlayNext, setAutoPlayNext] = useState<boolean>(true);
   const [walletState, setWalletState] = useState<UserWalletState>(() =>
     buildDefaultWalletState(Boolean(userId), userId)
   );
@@ -665,15 +435,62 @@ export function useEarnDashboard(params: {
   const fetchedPayoutsUidRef = useRef<string | null>(null);
   const pricingPlansRef = useRef<adminApi.PricingPlanDto[]>([]);
   const hasLiveFirestoreRatesRef = useRef(false);
+  const autoPlayNextRef = useRef(autoPlayNext);
+  autoPlayNextRef.current = autoPlayNext;
+  const autoPlayTimerRef = useRef<number | null>(null);
   const walletRef = useRef(walletState);
   walletRef.current = walletState;
+  const userIdRef = useRef(userId);
+  userIdRef.current = userId;
   const userNameRef = useRef(userName);
   userNameRef.current = userName;
   const userEmailRef = useRef(userEmail);
   userEmailRef.current = userEmail;
+  const selectedCategoryRef = useRef(selectedCategory);
+  selectedCategoryRef.current = selectedCategory;
+  const activeTaskRef = useRef(activeTask);
+  activeTaskRef.current = activeTask;
+
+  const availableTasks = useMemo(
+    () =>
+      tasks.filter((t) =>
+        isTaskEligibleForUser(t, userId, userEmail, submittedTaskIdsRef.current)
+      ),
+    [tasks, userId, userEmail]
+  );
+  const availableTasksRef = useRef<EarningTask[]>(availableTasks);
+  availableTasksRef.current = availableTasks;
+
+  // Clean up Auto-Play timer on unmount
+  useEffect(() => {
+    return () => {
+      if (autoPlayTimerRef.current !== null) {
+        window.clearTimeout(autoPlayTimerRef.current);
+        autoPlayTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Anti-fraud watchdog: immediately close Task Player if availableTasks becomes empty or activeTask becomes invalid
+  useEffect(() => {
+    if (!activeTask) return;
+    const stillValid =
+      availableTasks.length > 0 &&
+      isTaskEligibleForUser(activeTask, userId, userEmail, submittedTaskIdsRef.current) &&
+      availableTasks.some((t) => t.id === activeTask.id);
+    if (!stillValid) {
+      setActiveTask(null);
+      setHasLaunchedExternalLink(false);
+      setVerificationError(null);
+    }
+  }, [activeTask, availableTasks, userId, userEmail]);
 
   // Reset per-account wallet & on-demand fetch caches when userId changes
   useEffect(() => {
+    if (autoPlayTimerRef.current !== null) {
+      window.clearTimeout(autoPlayTimerRef.current);
+      autoPlayTimerRef.current = null;
+    }
     submittedTaskIdsRef.current.clear();
     submittedImageHashesRef.current.clear();
     hasFirestoreFeedRef.current = false;
@@ -682,7 +499,8 @@ export function useEarnDashboard(params: {
     fetchedReferralsUidRef.current = null;
     fetchedPayoutsUidRef.current = null;
     setWalletState(buildDefaultWalletState(Boolean(userId), userId));
-    setTasks(INITIAL_TASKS);
+    setTasks([]);
+    setActiveTask(null);
     setActiveBannerAds([]);
   }, [userId]);
 
@@ -722,23 +540,17 @@ export function useEarnDashboard(params: {
       prevTasks.map((t) => {
         const matchedPlan = plans.find((p) => p.id.toLowerCase() === t.serviceId.toLowerCase());
         const matchedType = findCampaignTypeByServiceId(t.serviceId);
-        const maxPerDay = updatedMax[t.dailyLimitGroup];
         const share = updatedReward[t.dailyLimitGroup];
-        const nextReward = t.id.startsWith('campaign_')
-          ? calculateEarnerTaskRewardPKR({
-              ratePerActionPKR: matchedPlan?.ratePerActionPKR ?? matchedType?.basePricePkr,
-              userSharePKR: matchedPlan?.userSharePKR,
-              userRewardPKR: matchedPlan ? undefined : t.rewardPkr,
-              fallbackGroupRewardPKR: share,
-            })
-          : share > 0
-            ? share
-            : t.rewardPkr;
-        const maxEarn = roundPkr(maxPerDay * nextReward);
+        const nextReward = calculateEarnerTaskRewardPKR({
+          ratePerActionPKR: matchedPlan?.ratePerActionPKR ?? matchedType?.basePricePkr,
+          userSharePKR: matchedPlan?.userSharePKR,
+          userRewardPKR: matchedPlan ? undefined : t.rewardPkr,
+          fallbackGroupRewardPKR: share,
+        });
         return {
           ...t,
           rewardPkr: nextReward,
-          payoutBreakdownNote: `50% Share • Max ${maxPerDay}/day (Rs. ${Math.round(maxEarn)} max)`,
+          payoutBreakdownNote: null,
         };
       })
     );
@@ -748,7 +560,13 @@ export function useEarnDashboard(params: {
     hasFirestoreFeedRef.current = true;
     const w = walletRef.current;
     const activeItems = feedItems
-      .filter((i) => i.status.toLowerCase() === 'active' && !i.autoHidden)
+      .filter(
+        (i) =>
+          i.status.toLowerCase() === 'active' &&
+          !i.autoHidden &&
+          i.targetUrl.trim().length > 0 &&
+          (i.targetQuantity <= 0 || i.currentProgress < i.targetQuantity)
+      )
       .sort((a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign));
 
     const bannerAds: SponsoredBannerAd[] = activeItems
@@ -794,8 +612,15 @@ export function useEarnDashboard(params: {
         const isVideoSvc =
           category === TaskCategory.YOUTUBE_VIDEO ||
           supportsMultipleVideoLinks(item.serviceId);
+        const taskId = `campaign_${item.id}`;
         return {
-          id: `campaign_${item.id}`,
+          id: taskId,
+          campaignId: item.id,
+          creatorUid: item.ownerUid,
+          creatorEmail: item.clientEmail,
+          status: item.status,
+          completedCount: item.currentProgress,
+          targetQuantity: item.targetQuantity,
           title: item.title || `Live Campaign: ${selectedUrl.slice(0, 28)}...`,
           description: `Live Client Campaign (${item.currentProgress}/${item.targetQuantity}): Complete action honestly & attach original proof.`,
           category,
@@ -809,7 +634,7 @@ export function useEarnDashboard(params: {
             category === TaskCategory.APP_DOWNLOAD || category === TaskCategory.PLAY_STORE_TESTER
               ? 'com.google.android.youtube'
               : null,
-          isCompleted: submittedTaskIdsRef.current.has(`campaign_${item.id}`),
+          isCompleted: submittedTaskIdsRef.current.has(taskId),
           isPendingVerification: false,
           isBoostedCampaign: item.isBoostedCampaign,
           isGiftCampaign: isGift,
@@ -831,12 +656,9 @@ export function useEarnDashboard(params: {
         };
       });
 
-    setTasks((current) => {
-      const nonCampaigns = current.filter((t) => !t.id.startsWith('campaign_'));
-      return [...mappedTasks, ...nonCampaigns].sort(
-        (a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign)
-      );
-    });
+    setTasks(
+      mappedTasks.sort((a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign))
+    );
   }, []);
 
   const applyTaskSubmissions = useCallback((subs: Record<string, unknown>[]) => {
@@ -1100,104 +922,127 @@ export function useEarnDashboard(params: {
           }))
         );
       }
-      if (liveCampaigns.length && !hasFirestoreFeedRef.current) {
-        const w = walletRef.current;
-        const bannerAds: SponsoredBannerAd[] = liveCampaigns
-          .filter(
-            (c) =>
-              safeStr(c.serviceId).toLowerCase() === 'static-banner-ad-7d' ||
-              safeStr(c.platform).toLowerCase() === 'banner_ads'
-          )
-          .map((c) => {
-            const cid = safeStr(c.id, `ban_${Math.random().toString(36).slice(2, 8)}`);
-            return {
-              id: cid,
-              title: safeStr(c.title, 'Featured Brand Promotion'),
-              sponsorName: safeStr(c.channelOrAppName, `Boss Sponsor #${cid}`),
-              targetUrl: safeStr(c.targetUrl),
-              isBoostedCampaign: Boolean(c.isBoostedCampaign),
-            };
+      if (!hasFirestoreFeedRef.current) {
+        if (liveCampaigns.length) {
+          const w = walletRef.current;
+          const activeLive = liveCampaigns.filter((c) => {
+            const st = safeStr(c.status, 'active').toLowerCase();
+            const target = safeNum(c.targetQuantity, 0);
+            const prog = safeNum(c.currentProgress, 0);
+            return (
+              st === 'active' &&
+              !c.autoHidden &&
+              safeStr(c.targetUrl).length > 0 &&
+              (target <= 0 || prog < target)
+            );
           });
-        setActiveBannerAds(bannerAds);
 
-        const mappedTasks: EarningTask[] = liveCampaigns
-          .filter(
-            (c) =>
-              safeStr(c.serviceId).toLowerCase() !== 'static-banner-ad-7d' &&
-              safeStr(c.platform).toLowerCase() !== 'banner_ads'
-          )
-          .map((c) => {
-            const cid = safeStr(c.id, `cmp_${Math.random().toString(36).slice(2, 8)}`);
-            const svcId = safeStr(c.serviceId, 'yt-views-60s');
-            const plat = safeStr(c.platform);
-            const targetUrl = safeStr(c.targetUrl);
-            const category = resolveTaskCategory(svcId, plat);
-            const limitGroup = mapServiceToLimitGroup(svcId, category);
-            const planDto = pricingPlansRef.current.find(
-              (p) => p.id.toLowerCase() === svcId.toLowerCase()
-            );
-            const matchedType = findCampaignTypeByServiceId(svcId);
-            const apiReward = safeNum(c.userRewardPKR, 0);
-            const reward = calculateEarnerTaskRewardPKR({
-              ratePerActionPKR: planDto?.ratePerActionPKR ?? matchedType?.basePricePkr,
-              userSharePKR: planDto?.userSharePKR,
-              userRewardPKR: apiReward,
-              fallbackGroupRewardPKR: w.dailyRewardMap[limitGroup],
+          const bannerAds: SponsoredBannerAd[] = activeLive
+            .filter(
+              (c) =>
+                safeStr(c.serviceId).toLowerCase() === 'static-banner-ad-7d' ||
+                safeStr(c.platform).toLowerCase() === 'banner_ads'
+            )
+            .map((c) => {
+              const cid = safeStr(c.id, `ban_${Math.random().toString(36).slice(2, 8)}`);
+              return {
+                id: cid,
+                title: safeStr(c.title, 'Featured Brand Promotion'),
+                sponsorName: safeStr(c.channelOrAppName, `Boss Sponsor #${cid}`),
+                targetUrl: safeStr(c.targetUrl),
+                isBoostedCampaign: Boolean(c.isBoostedCampaign),
+              };
             });
-            const payMethod = safeStr(c.paymentMethod);
-            const isGift =
-              Boolean(c.isGiftCampaign) ||
-              payMethod.toLowerCase() === 'admin free gift' ||
-              c.chargedAmountPKR === 0;
-            const titleStr = safeStr(c.title);
-            const serviceNameStr = safeStr(c.serviceName, 'Live Campaign');
-            const channelStr = safeStr(c.channelOrAppName);
-            const urls = normalizeTargetUrlsList(
-              Array.isArray(c.targetUrls) ? c.targetUrls : undefined,
-              targetUrl
-            );
-            const selectedUrl = pickRandomTargetUrl(urls, targetUrl);
-            const isVideoSvc =
-              category === TaskCategory.YOUTUBE_VIDEO || supportsMultipleVideoLinks(svcId);
-            return {
-              id: `campaign_${cid}`,
-              title: titleStr || `${serviceNameStr}: ${selectedUrl.slice(0, 28)}...`,
-              description: 'Live Client Campaign: Complete action honestly & attach original proof.',
-              category,
-              dailyLimitGroup: limitGroup,
-              rewardPkr: reward,
-              sponsorName: channelStr || `Boss Client #${cid}`,
-              targetUrl: selectedUrl,
-              targetUrls: urls.length > 0 ? urls : undefined,
-              serviceId: svcId,
-              packageName:
-                category === TaskCategory.APP_DOWNLOAD || category === TaskCategory.PLAY_STORE_TESTER
-                  ? 'com.google.android.youtube'
-                  : null,
-              isCompleted: submittedTaskIdsRef.current.has(`campaign_${cid}`),
-              isPendingVerification: false,
-              isBoostedCampaign: Boolean(c.isBoostedCampaign),
-              isGiftCampaign: isGift,
-              durationSeconds:
-                svcId.toLowerCase() === 'yt-views-120s'
-                  ? 120
-                  : svcId.toLowerCase() === 'yt-views-60s' || category === TaskCategory.FACEBOOK
-                    ? 60
-                    : 30,
-              isVideoTask: isVideoSvc,
-              isFollowOrSubscribeTask:
-                category === TaskCategory.YOUTUBE_SUBSCRIBE || category === TaskCategory.WHATSAPP,
-              platform: plat || undefined,
-              metric: matchedType?.unitLabel,
-              payoutBreakdownNote: undefined,
-            };
-          });
-        setTasks((current) => {
-          const nonCampaigns = current.filter((t) => !t.id.startsWith('campaign_'));
-          return [...mappedTasks, ...nonCampaigns].sort(
-            (a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign)
+          setActiveBannerAds(bannerAds);
+
+          const mappedTasks: EarningTask[] = activeLive
+            .filter(
+              (c) =>
+                safeStr(c.serviceId).toLowerCase() !== 'static-banner-ad-7d' &&
+                safeStr(c.platform).toLowerCase() !== 'banner_ads'
+            )
+            .map((c) => {
+              const cid = safeStr(c.id, `cmp_${Math.random().toString(36).slice(2, 8)}`);
+              const svcId = safeStr(c.serviceId, 'yt-views-60s');
+              const plat = safeStr(c.platform);
+              const targetUrl = safeStr(c.targetUrl);
+              const category = resolveTaskCategory(svcId, plat);
+              const limitGroup = mapServiceToLimitGroup(svcId, category);
+              const planDto = pricingPlansRef.current.find(
+                (p) => p.id.toLowerCase() === svcId.toLowerCase()
+              );
+              const matchedType = findCampaignTypeByServiceId(svcId);
+              const apiReward = safeNum(c.userRewardPKR, 0);
+              const reward = calculateEarnerTaskRewardPKR({
+                ratePerActionPKR: planDto?.ratePerActionPKR ?? matchedType?.basePricePkr,
+                userSharePKR: planDto?.userSharePKR,
+                userRewardPKR: apiReward,
+                fallbackGroupRewardPKR: w.dailyRewardMap[limitGroup],
+              });
+              const payMethod = safeStr(c.paymentMethod);
+              const isGift =
+                Boolean(c.isGiftCampaign) ||
+                payMethod.toLowerCase() === 'admin free gift' ||
+                c.chargedAmountPKR === 0;
+              const titleStr = safeStr(c.title);
+              const serviceNameStr = safeStr(c.serviceName, 'Live Campaign');
+              const channelStr = safeStr(c.channelOrAppName);
+              const urls = normalizeTargetUrlsList(
+                Array.isArray(c.targetUrls) ? c.targetUrls : undefined,
+                targetUrl
+              );
+              const selectedUrl = pickRandomTargetUrl(urls, targetUrl);
+              const isVideoSvc =
+                category === TaskCategory.YOUTUBE_VIDEO || supportsMultipleVideoLinks(svcId);
+              const taskId = `campaign_${cid}`;
+              return {
+                id: taskId,
+                campaignId: cid,
+                creatorUid: safeStr(c.ownerUid) || undefined,
+                creatorEmail: safeStr(c.clientEmail).toLowerCase() || undefined,
+                status: safeStr(c.status, 'active'),
+                completedCount: safeNum(c.currentProgress, 0),
+                targetQuantity: safeNum(c.targetQuantity, 0),
+                title: titleStr || `${serviceNameStr}: ${selectedUrl.slice(0, 28)}...`,
+                description: 'Live Client Campaign: Complete action honestly & attach original proof.',
+                category,
+                dailyLimitGroup: limitGroup,
+                rewardPkr: reward,
+                sponsorName: channelStr || `Boss Client #${cid}`,
+                targetUrl: selectedUrl,
+                targetUrls: urls.length > 0 ? urls : undefined,
+                serviceId: svcId,
+                packageName:
+                  category === TaskCategory.APP_DOWNLOAD || category === TaskCategory.PLAY_STORE_TESTER
+                    ? 'com.google.android.youtube'
+                    : null,
+                isCompleted: submittedTaskIdsRef.current.has(taskId),
+                isPendingVerification: false,
+                isBoostedCampaign: Boolean(c.isBoostedCampaign),
+                isGiftCampaign: isGift,
+                durationSeconds:
+                  svcId.toLowerCase() === 'yt-views-120s'
+                    ? 120
+                    : svcId.toLowerCase() === 'yt-views-60s' || category === TaskCategory.FACEBOOK
+                      ? 60
+                      : 30,
+                isVideoTask: isVideoSvc,
+                isFollowOrSubscribeTask:
+                  category === TaskCategory.YOUTUBE_SUBSCRIBE ||
+                  category === TaskCategory.WHATSAPP ||
+                  svcId.toLowerCase().includes('follow') ||
+                  svcId.toLowerCase().includes('sub'),
+                platform: plat || undefined,
+                metric: matchedType?.unitLabel,
+                payoutBreakdownNote: undefined,
+              };
+            });
+          setTasks(
+            mappedTasks.sort((a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign))
           );
-        });
+        } else {
+          setTasks([]);
+        }
       }
 
       const targetUid = userId || storage.getUser()?.userId;
@@ -1404,87 +1249,15 @@ export function useEarnDashboard(params: {
             }
       );
     }
-
-    const w = walletRef.current;
-    const runningCampaigns = clientCampaigns.filter((c) => c.status === CampaignStatus.RUNNING);
-
-    const bannerAds: SponsoredBannerAd[] = runningCampaigns
-      .filter((c) => c.type.serviceId.toLowerCase() === 'static-banner-ad-7d')
-      .map((c) => ({
-        id: c.id,
-        title: c.type.title,
-        sponsorName: c.senderAccountTitle || `Boss Sponsor #${c.id}`,
-        targetUrl: c.targetUrl,
-        isBoostedCampaign: c.isBoosted,
-      }));
-    if (bannerAds.length > 0) {
-      setActiveBannerAds((prev) => {
-        const seen = new Set(prev.map((b) => b.id));
-        const merged = bannerAds.filter((b) => !seen.has(b.id));
-        return merged.length > 0 ? [...merged, ...prev] : prev;
-      });
-    }
-
-    const approvedTasks: EarningTask[] = runningCampaigns
-      .filter((c) => c.type.serviceId.toLowerCase() !== 'static-banner-ad-7d')
-      .map((c) => {
-        const category = resolveTaskCategory(c.type.serviceId, c.type.platformGroup);
-        const limitGroup = mapServiceToLimitGroup(c.type.serviceId, category);
-        const planDto = pricingPlansRef.current.find(
-          (p) => p.id.toLowerCase() === c.type.serviceId.toLowerCase()
-        );
-        const reward = calculateEarnerTaskRewardPKR({
-          ratePerActionPKR: planDto?.ratePerActionPKR ?? c.type.basePricePkr,
-          userSharePKR: planDto?.userSharePKR,
-          fallbackGroupRewardPKR: w.dailyRewardMap[limitGroup],
-        });
-        const urls = normalizeTargetUrlsList(c.targetUrls, c.targetUrl);
-        const selectedUrl = pickRandomTargetUrl(urls, c.targetUrl);
-        return {
-          id: `campaign_${c.id}`,
-          title: `${c.type.title}: ${selectedUrl.slice(0, 28)}...`,
-          description: 'Approved Advertiser Campaign: Open external link and complete action.',
-          category,
-          dailyLimitGroup: limitGroup,
-          rewardPkr: reward,
-          sponsorName: `Client Campaign #${c.id}`,
-          targetUrl: selectedUrl,
-          targetUrls: urls.length > 0 ? urls : undefined,
-          serviceId: c.type.serviceId,
-          packageName:
-            category === TaskCategory.APP_DOWNLOAD || category === TaskCategory.PLAY_STORE_TESTER
-              ? 'com.google.android.youtube'
-              : null,
-          isCompleted: submittedTaskIdsRef.current.has(`campaign_${c.id}`),
-          isPendingVerification: false,
-          isBoostedCampaign: c.isBoosted,
-          isGiftCampaign: isAdminGiftCampaignDisplay(c),
-          durationSeconds: c.type.serviceId === 'yt-views-120s' ? 120 : c.type.serviceId === 'yt-views-60s' || category === TaskCategory.FACEBOOK ? 60 : 30,
-          isVideoTask:
-            category === TaskCategory.YOUTUBE_VIDEO || supportsMultipleVideoLinks(c.type.serviceId),
-          isFollowOrSubscribeTask:
-            category === TaskCategory.YOUTUBE_SUBSCRIBE || category === TaskCategory.WHATSAPP,
-          platform: mapPlatformGroupToApiString(c.type.platformGroup),
-          metric: c.type.unitLabel,
-        };
-      });
-
-    setTasks((current) => {
-      const existingIds = new Set(current.map((t) => t.id));
-      const mergedApproved = approvedTasks.filter((t) => !existingIds.has(t.id));
-      const currentCampaignTasks = current.filter((t) => t.id.startsWith('campaign_'));
-      const nonCampaigns = current.filter((t) => !t.id.startsWith('campaign_'));
-      const combined = hasFirestoreFeedRef.current
-        ? [...currentCampaignTasks, ...mergedApproved]
-        : approvedTasks;
-      return [...combined, ...nonCampaigns].sort(
-        (a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign)
-      );
-    });
+    // Own campaigns are NEVER added to Earner Tasks (Self-Task Exclusion).
   }, []);
 
   const startTask = useCallback(
     (task: EarningTask) => {
+      if (autoPlayTimerRef.current !== null) {
+        window.clearTimeout(autoPlayTimerRef.current);
+        autoPlayTimerRef.current = null;
+      }
       if (walletRef.current.isSuspended) {
         setToastMessage(
           `Account suspended: Support se rabta karein (${supportInfo.whatsapp} / ${supportInfo.email})`
@@ -1492,8 +1265,12 @@ export function useEarnDashboard(params: {
         return;
       }
       rolloverDailyLimitsIfNeeded();
-      if (task.isCompleted || submittedTaskIdsRef.current.has(task.id)) {
-        setToastMessage('1 User = 1 Task: Aap yeh task pehle complete kar chuke hain!');
+      if (
+        availableTasksRef.current.length === 0 ||
+        !isTaskEligibleForUser(task, userIdRef.current, userEmailRef.current, submittedTaskIdsRef.current)
+      ) {
+        setActiveTask(null);
+        setToastMessage('No active task available — reward blocked');
         return;
       }
       const used = walletRef.current.dailyTaskCounts[task.dailyLimitGroup] ?? 0;
@@ -1512,6 +1289,45 @@ export function useEarnDashboard(params: {
     [supportInfo, rolloverDailyLimitsIfNeeded]
   );
 
+  const skipToNextTask = useCallback(
+    (currentTaskId?: string) => {
+      if (autoPlayTimerRef.current !== null) {
+        window.clearTimeout(autoPlayTimerRef.current);
+        autoPlayTimerRef.current = null;
+      }
+      const targetId = currentTaskId || activeTaskRef.current?.id;
+      const cat = selectedCategoryRef.current;
+      const queue = availableTasksRef.current.filter(
+        (t) => cat === TaskCategory.ALL || t.category === cat
+      );
+      if (queue.length <= 1) {
+        setToastMessage(
+          queue.length === 0 ? 'Wait for new task' : 'Queue mein abhi sirf yahi 1 task maujood hai.'
+        );
+        return;
+      }
+      const rotatedNext =
+        queue.find((t) => t.id !== targetId) || null;
+      if (targetId) {
+        setTasks((prev) => {
+          const idx = prev.findIndex((t) => t.id === targetId);
+          if (idx === -1) return prev;
+          const copy = [...prev];
+          const [skipped] = copy.splice(idx, 1);
+          copy.push(skipped);
+          return copy;
+        });
+      }
+      if (activeTaskRef.current && rotatedNext) {
+        const chosenUrl = pickRandomTargetUrl(rotatedNext.targetUrls, rotatedNext.targetUrl);
+        setActiveTask(chosenUrl ? { ...rotatedNext, targetUrl: chosenUrl } : rotatedNext);
+        setHasLaunchedExternalLink(false);
+        setVerificationError(null);
+      }
+    },
+    []
+  );
+
   const verifyAndCompleteTask = useCallback(
     async (
       task: EarningTask,
@@ -1526,10 +1342,16 @@ export function useEarnDashboard(params: {
       }
       rolloverDailyLimitsIfNeeded();
 
-      if (submittedTaskIdsRef.current.has(task.id) || task.isCompleted) {
-        const err = '1 User = 1 Task: Aap is campaign ka reward pehle claim kar chuke hain';
+      if (
+        availableTasksRef.current.length === 0 ||
+        !isTaskEligibleForUser(task, userId, userEmail, submittedTaskIdsRef.current)
+      ) {
+        const err = 'No active task available — reward blocked';
         setVerificationError(err);
         setToastMessage(err);
+        setActiveTask(null);
+        setHasLaunchedExternalLink(false);
+        setTasks((prev) => prev.filter((t) => t.id !== task.id));
         return false;
       }
 
@@ -1553,9 +1375,28 @@ export function useEarnDashboard(params: {
         return false;
       }
 
-      const resolvedUid = userId || storage.getUser()?.userId || 'user_12345';
-      const resolvedName = userName || storage.getUser()?.name || 'Ali Khan';
-      const resolvedEmail = userEmail || storage.getUser()?.identifier || 'ali@gmail.com';
+      const campaignId = (task.campaignId || task.id.replace(/^campaign_/, '')).trim();
+      if (!campaignId) {
+        const err = 'No active task available — reward blocked';
+        setVerificationError(err);
+        setToastMessage(err);
+        setActiveTask(null);
+        setHasLaunchedExternalLink(false);
+        setTasks((prev) => prev.filter((t) => t.id !== task.id));
+        return false;
+      }
+
+      const resolvedUid = userId || storage.getUser()?.userId || '';
+      const resolvedName = userName || storage.getUser()?.name || 'Boss Earner';
+      const resolvedEmail = (userEmail || storage.getUser()?.identifier || '').trim().toLowerCase();
+      if (!resolvedUid) {
+        const err = 'No active task available — reward blocked';
+        setVerificationError(err);
+        setToastMessage(err);
+        setActiveTask(null);
+        return false;
+      }
+
       const resolvedHash =
         options?.screenshotHash || (await sha256String(`${task.id}_${resolvedUid}_${Date.now()}_${Math.random()}`));
 
@@ -1566,8 +1407,17 @@ export function useEarnDashboard(params: {
         return false;
       }
 
+      // Live Firestore pre-submission anti-fraud check BEFORE creating submission or crediting reward
       if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
-        const alreadyInCloud = await fsService.checkProofHashExists(resolvedHash);
+        const [alreadyInCloud, liveCheck] = await Promise.all([
+          fsService.checkProofHashExists(resolvedHash),
+          fsService.verifyCampaignTaskBeforeSubmission({
+            campaignId,
+            taskId: task.id,
+            currentUserUid: resolvedUid,
+            currentUserEmail: resolvedEmail,
+          }),
+        ]);
         if (alreadyInCloud) {
           submittedImageHashesRef.current.add(resolvedHash);
           const err = 'Duplicate screenshot detected. Naya original proof attach karein';
@@ -1575,52 +1425,61 @@ export function useEarnDashboard(params: {
           setToastMessage(err);
           return false;
         }
+        if (!liveCheck.valid) {
+          const err = liveCheck.reason || 'No active task available — reward blocked';
+          setVerificationError(err);
+          setToastMessage(err);
+          setActiveTask(null);
+          setHasLaunchedExternalLink(false);
+          setTasks((prev) =>
+            prev.filter((t) => t.id !== task.id && t.campaignId !== campaignId)
+          );
+          return false;
+        }
       }
 
-      const isCampaignTask = task.id.startsWith('campaign_');
       submittedTaskIdsRef.current.add(task.id);
+      submittedTaskIdsRef.current.add(`campaign_${campaignId}`);
       submittedImageHashesRef.current.add(resolvedHash);
       const proofData = options?.screenshotBase64 || 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
       const todayDate = currentPktDateString();
+      const campaignPlatform = resolveTaskPlatform(task);
+      const campaignMetric = resolveTaskMetric(task);
+      const reward = task.rewardPkr;
 
-      if (isCampaignTask) {
-        const campaignId = task.id.replace(/^campaign_/, '');
-        let firestoreSucceeded = false;
+      let submittedOk = false;
 
-        const campaignPlatform = resolveTaskPlatform(task);
-        const campaignMetric = resolveTaskMetric(task);
-
-        if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
-          try {
-            await fsService.submitTaskProofAtomic({
-              campaignId,
-              campaignTitle: task.title,
-              platform: campaignPlatform,
-              metric: campaignMetric,
-              taskId: task.id,
-              serviceId: task.serviceId,
-              proofUrl: task.targetUrl,
-              screenshotUrl: proofData,
-              proofNotes: `Verified on client web: ${task.title}`,
-              imageHash: resolvedHash,
-              rewardAmountPKR: task.rewardPkr,
-              userName: resolvedName,
-              userEmail: resolvedEmail,
-            });
-            firestoreSucceeded = true;
-          } catch (err) {
-            submittedTaskIdsRef.current.delete(task.id);
-            const msg = err instanceof Error ? err.message : String(err);
-            const mappedMsg =
-              msg.includes('PERMISSION_DENIED') || msg.includes('ALREADY_EXISTS')
-                ? 'Duplicate screenshot detected. Naya original proof attach karein'
-                : (submittedImageHashesRef.current.delete(resolvedHash), `Submission failed: ${msg}`);
-            setVerificationError(mappedMsg);
-            setToastMessage(mappedMsg);
-            return false;
-          }
+      if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
+        try {
+          await fsService.submitTaskProofAtomic({
+            campaignId,
+            campaignTitle: task.title,
+            platform: campaignPlatform,
+            metric: campaignMetric,
+            taskId: task.id,
+            serviceId: task.serviceId,
+            proofUrl: task.targetUrl,
+            screenshotUrl: proofData,
+            proofNotes: `Verified on client web: ${task.title}`,
+            imageHash: resolvedHash,
+            rewardAmountPKR: reward,
+            userName: resolvedName,
+            userEmail: resolvedEmail || 'earner@gmail.com',
+          });
+          submittedOk = true;
+        } catch (err) {
+          submittedTaskIdsRef.current.delete(task.id);
+          submittedTaskIdsRef.current.delete(`campaign_${campaignId}`);
+          const msg = err instanceof Error ? err.message : String(err);
+          const mappedMsg =
+            msg.includes('PERMISSION_DENIED') || msg.includes('ALREADY_EXISTS')
+              ? 'Duplicate screenshot detected. Naya original proof attach karein'
+              : (submittedImageHashesRef.current.delete(resolvedHash), `Submission failed: ${msg}`);
+          setVerificationError(mappedMsg);
+          setToastMessage(mappedMsg);
+          return false;
         }
-
+      } else {
         const apiResult = await adminApi.submitTaskProofApi({
           campaignId,
           campaignTitle: task.title,
@@ -1628,97 +1487,45 @@ export function useEarnDashboard(params: {
           metric: campaignMetric,
           userId: resolvedUid,
           userName: resolvedName,
-          userEmail: resolvedEmail,
+          userEmail: resolvedEmail || 'earner@gmail.com',
           screenshotUrl: proofData,
           imageHash: resolvedHash,
+          rewardAmountPKR: reward,
           taskId: task.id,
           serviceId: task.serviceId,
           proofUrl: task.targetUrl,
           proofNotes: `Verified on client web: ${task.title}`,
         });
-
-        if (firestoreSucceeded || apiResult.kind === 'success') {
-          setWalletState((current) => {
-            const nextCounts = { ...current.dailyTaskCounts };
-            nextCounts[task.dailyLimitGroup] = (nextCounts[task.dailyLimitGroup] ?? 0) + 1;
-            const nextToday = current.todayCompletedTasks + 1;
-            if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
-              const stringCounts: Record<string, number> = {};
-              Object.entries(nextCounts).forEach(([k, v]) => {
-                if (typeof v === 'number') stringCounts[k] = v;
-              });
-              void fsService.updateUserWalletDailyActivity({
-                todayCompletedTasks: nextToday,
-                todayLastActiveDate: todayDate,
-                dailyTaskCounts: stringCounts,
-                deviceId,
-              });
-            }
-            return {
-              ...current,
-              todayCompletedTasks: nextToday,
-              todayLastActiveDate: todayDate,
-              dailyTaskCounts: nextCounts,
-            };
-          });
-          setTasks((prev) =>
-            prev.map((t) => (t.id === task.id ? { ...t, isPendingVerification: true } : t))
-          );
-          if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
-            void refreshEarnFeedAndSubmissions(true);
-          }
-          setActiveTask(null);
-          setHasLaunchedExternalLink(false);
-          setVerificationError(null);
-          setToastMessage(
-            'Proof submit ho gaya! Status: PENDING_VERIFICATION. Admin approval ke baad reward wallet mein credit hoga.'
-          );
-          return true;
+        if (apiResult.kind === 'success') {
+          submittedOk = true;
+        } else {
+          submittedTaskIdsRef.current.delete(task.id);
+          submittedTaskIdsRef.current.delete(`campaign_${campaignId}`);
+          submittedImageHashesRef.current.delete(resolvedHash);
+          const errMsg =
+            apiResult.kind === 'already_claimed'
+              ? 'Aap is campaign ka reward pehle claim kar chuke hain'
+              : apiResult.kind === 'duplicate_screenshot'
+                ? 'Duplicate screenshot detected. Naya original proof attach karein'
+                : apiResult.message;
+          setVerificationError(errMsg);
+          setToastMessage(errMsg);
+          return false;
         }
-
-        const errMsg =
-          apiResult.kind === 'already_claimed'
-            ? 'Aap is campaign ka reward pehle claim kar chuke hain'
-            : apiResult.kind === 'duplicate_screenshot'
-              ? 'Duplicate screenshot detected. Naya original proof attach karein'
-              : apiResult.message;
-        setVerificationError(errMsg);
-        setToastMessage(errMsg);
-        return false;
       }
 
-      // Standard Master Plan V2 Task completion
-      const reward = task.rewardPkr;
-      const taskPlatform = resolveTaskPlatform(task);
-      const taskMetric = resolveTaskMetric(task);
-      setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, isCompleted: true } : t)));
+      if (!submittedOk) return false;
+
+      // Live wallet & daily limit update (zero reload)
       setWalletState((current) => {
         const nextCounts = { ...current.dailyTaskCounts };
         nextCounts[task.dailyLimitGroup] = (nextCounts[task.dailyLimitGroup] ?? 0) + 1;
         const nextToday = current.todayCompletedTasks + 1;
-
         if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
           const stringCounts: Record<string, number> = {};
           Object.entries(nextCounts).forEach(([k, v]) => {
             if (typeof v === 'number') stringCounts[k] = v;
           });
-          void fsService
-            .submitTaskProofAtomic({
-              campaignId: task.id,
-              campaignTitle: task.title,
-              platform: taskPlatform,
-              metric: taskMetric,
-              taskId: task.id,
-              serviceId: task.serviceId,
-              proofUrl: task.targetUrl,
-              screenshotUrl: proofData,
-              proofNotes: `Master Plan V2 Client Verified: ${task.title}`,
-              imageHash: resolvedHash,
-              rewardAmountPKR: reward,
-              userName: resolvedName,
-              userEmail: resolvedEmail,
-            })
-            .catch(() => {});
           void fsService.updateUserWalletDailyActivity({
             todayCompletedTasks: nextToday,
             todayLastActiveDate: todayDate,
@@ -1726,38 +1533,81 @@ export function useEarnDashboard(params: {
             deviceId,
           });
         }
-
         return {
           ...current,
-          balancePkr: roundPkr(current.balancePkr + reward),
-          totalLifetimeEarnedPkr: roundPkr(current.totalLifetimeEarnedPkr + reward),
-          completedTasksCount: current.completedTasksCount + 1,
+          pendingEarningsPkr: roundPkr(current.pendingEarningsPkr + reward),
           todayCompletedTasks: nextToday,
           todayLastActiveDate: todayDate,
           dailyTaskCounts: nextCounts,
         };
       });
 
+      // Optimistically remove completed task from queue without reload
+      setTasks((prev) =>
+        prev.filter((t) => t.id !== task.id && t.campaignId !== campaignId)
+      );
+
+      // Compute remaining eligible queue respecting active filter
+      const cat = selectedCategoryRef.current;
+      const remainingAll = availableTasksRef.current.filter(
+        (t) =>
+          t.id !== task.id &&
+          t.campaignId !== campaignId &&
+          isTaskEligibleForUser(t, userId, userEmail, submittedTaskIdsRef.current)
+      );
+      const remainingInCat = remainingAll.filter(
+        (t) => cat === TaskCategory.ALL || t.category === cat
+      );
+      const nextQueue = remainingInCat.length > 0 ? remainingInCat : remainingAll;
+      const nextTask = nextQueue[0] || null;
+
       setActiveTask(null);
       setHasLaunchedExternalLink(false);
       setVerificationError(null);
-      setToastMessage(`Action verified! Rs. ${reward.toFixed(2)} wallet mein credit ho gaye.`);
 
-      void adminApi.submitTaskProofApi({
-        campaignId: task.id,
-        campaignTitle: task.title,
-        platform: taskPlatform,
-        metric: taskMetric,
-        userId: resolvedUid,
-        userName: resolvedName,
-        userEmail: resolvedEmail,
-        screenshotUrl: proofData,
-        imageHash: resolvedHash,
-        taskId: task.id,
-        serviceId: task.serviceId,
-        proofUrl: task.targetUrl,
-        proofNotes: `Master Plan V2 Client Verified: ${task.title}`,
-      });
+      if (autoPlayTimerRef.current !== null) {
+        window.clearTimeout(autoPlayTimerRef.current);
+        autoPlayTimerRef.current = null;
+      }
+
+      if (nextTask && autoPlayNextRef.current) {
+        setToastMessage(`+Rs. ${reward.toFixed(0)} Submitted! Loading next task...`);
+        autoPlayTimerRef.current = window.setTimeout(() => {
+          autoPlayTimerRef.current = null;
+          if (!autoPlayNextRef.current) return;
+          if (
+            availableTasksRef.current.length === 0 ||
+            !isTaskEligibleForUser(
+              nextTask,
+              userIdRef.current,
+              userEmailRef.current,
+              submittedTaskIdsRef.current
+            )
+          ) {
+            setActiveTask(null);
+            return;
+          }
+          const nextUsed = walletRef.current.dailyTaskCounts[nextTask.dailyLimitGroup] ?? 0;
+          const nextMax = walletRef.current.dailyLimitMaxMap[nextTask.dailyLimitGroup];
+          if (nextUsed >= nextMax) {
+            setToastMessage(
+              `Daily Limit Reached: ${DAILY_LIMIT_GROUP_META[nextTask.dailyLimitGroup].label} (${nextMax}/day)`
+            );
+            return;
+          }
+          const chosenUrl = pickRandomTargetUrl(nextTask.targetUrls, nextTask.targetUrl);
+          setActiveTask(chosenUrl ? { ...nextTask, targetUrl: chosenUrl } : nextTask);
+          setHasLaunchedExternalLink(false);
+          setVerificationError(null);
+        }, 1500);
+      } else if (!nextTask) {
+        setToastMessage(`+Rs. ${reward.toFixed(0)} Submitted! Wait for new task.`);
+      } else {
+        setToastMessage(
+          `+Rs. ${reward.toFixed(0)} Submitted! Status: PENDING_VERIFICATION.`
+        );
+      }
+
       if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
         void refreshEarnFeedAndSubmissions(true);
       }
@@ -1934,10 +1784,13 @@ export function useEarnDashboard(params: {
   );
 
   return {
-    tasks,
+    tasks: availableTasks,
+    allTasks: tasks,
     activeBannerAds,
     selectedCategory,
     setSelectedCategory,
+    autoPlayNext,
+    setAutoPlayNext,
     walletState,
     supportInfo,
     activeTask,
@@ -1950,7 +1803,12 @@ export function useEarnDashboard(params: {
     toastMessage,
     clearToast: useCallback(() => setToastMessage(null), []),
     startTask,
+    skipToNextTask,
     cancelActiveTask: useCallback(() => {
+      if (autoPlayTimerRef.current !== null) {
+        window.clearTimeout(autoPlayTimerRef.current);
+        autoPlayTimerRef.current = null;
+      }
       setActiveTask(null);
       setHasLaunchedExternalLink(false);
       setVerificationError(null);

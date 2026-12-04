@@ -96,20 +96,7 @@ export async function checkForOtaUpdate(
     console.warn('[OTA Update] Firestore release links check:', err);
   }
 
-  // 2. Verify Vercel connectivity via manifest.webmanifest
-  try {
-    const manifestRes = await fetch(
-      `${VERCEL_LIVE_URL}/manifest.webmanifest?t=${Date.now()}`,
-      { cache: 'no-store' }
-    );
-    if (manifestRes.ok) {
-      vercelReachable = true;
-    }
-  } catch (err) {
-    console.warn('[OTA Update] Vercel manifest connectivity check:', err);
-  }
-
-  // 3. Check version.json for newer deployment
+  // 2. Verify connectivity & check version.json for newer deployment
   try {
     const isNative = Capacitor.isNativePlatform();
     const isLocalWebView =

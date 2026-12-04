@@ -69,14 +69,19 @@ export const WithdrawalModal: React.FC<WithdrawalModalProps> = ({
       return;
     }
     setSubmitting(true);
-    await onConfirmWithdrawal(
-      amount,
-      selectedMethod,
-      accountNumber,
-      accountTitle,
-      isBankSelected ? selectedBank : undefined
-    );
-    setSubmitting(false);
+    try {
+      await onConfirmWithdrawal(
+        amount,
+        selectedMethod,
+        accountNumber,
+        accountTitle,
+        isBankSelected ? selectedBank : undefined
+      );
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'Withdrawal request failed');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
