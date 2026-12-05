@@ -35,6 +35,10 @@ service cloud.firestore {
       );
     }
 
+    function isValidTimestampOrString(val) {
+      return (val is timestamp && val <= request.time) || (val is string && val.size() <= 64);
+    }
+
     // --- SCHEMA VALIDATION HELPERS ---
 
     function isValidPricingPlan(data) {
@@ -62,6 +66,10 @@ service cloud.firestore {
              data.status in ['active', 'completed', 'paused'] &&
              data.autoHidden is bool &&
              data.isBoostedCampaign is bool &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128)) &&
+             (!('creatorUid' in data) || (data.creatorUid is string && data.creatorUid.size() <= 128)) &&
+             (!('clientEmail' in data) || (data.clientEmail is string && data.clientEmail.size() <= 160)) &&
+             (!('creatorEmail' in data) || (data.creatorEmail is string && data.creatorEmail.size() <= 160)) &&
              (!('isGiftCampaign' in data) || data.isGiftCampaign is bool) &&
              (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 80)) &&
              (!('chargedAmountPKR' in data) || (data.chargedAmountPKR is number && data.chargedAmountPKR >= 0)) &&
@@ -69,6 +77,7 @@ service cloud.firestore {
              (!('platform' in data) || (data.platform is string && data.platform.size() <= 60)) &&
              (!('targetQuantity' in data) || (data.targetQuantity is int && data.targetQuantity >= 1)) &&
              (!('currentProgress' in data) || (data.currentProgress is int && data.currentProgress >= 0)) &&
+             (!('completedCount' in data) || (data.completedCount is int && data.completedCount >= 0)) &&
              (!('userRewardPKR' in data) || (data.userRewardPKR is number && data.userRewardPKR >= 0)) &&
              (!('targetUrls' in data) || (
                data.targetUrls is list &&
@@ -95,6 +104,7 @@ service cloud.firestore {
              data.isBoostedCampaign is bool &&
              data.status in ['pending_approval', 'active', 'completed', 'rejected'] &&
              data.autoHidden is bool &&
+             (!('completedCount' in data) || (data.completedCount is int && data.completedCount >= 0)) &&
              (!('isGiftCampaign' in data) || data.isGiftCampaign is bool) &&
              (!('chargedAmountPKR' in data) || (data.chargedAmountPKR is number && data.chargedAmountPKR >= 0)) &&
              (!('taxPercent' in data) || (data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 100)) &&
@@ -121,7 +131,8 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.imageHash is string && data.imageHash.size() >= 16 && data.imageHash.size() <= 128 &&
              data.submissionId is string && isValidId(data.submissionId) &&
-             data.campaignId is string && data.campaignId.size() >= 1 && data.campaignId.size() <= 128;
+             data.campaignId is string && data.campaignId.size() >= 1 && data.campaignId.size() <= 128 &&
+             (!('sha256Hash' in data) || (data.sha256Hash is string && data.sha256Hash.size() >= 16 && data.sha256Hash.size() <= 128));
     }
 
     function isValidTaskSubmission(data) {
@@ -131,7 +142,9 @@ service cloud.firestore {
              data.imageHash is string && data.imageHash.size() >= 16 && data.imageHash.size() <= 128 &&
              data.rewardAmountPKR is number && data.rewardAmountPKR >= 0 && data.rewardAmountPKR <= 10000 &&
              data.status in ['PENDING_VERIFICATION', 'APPROVED', 'REJECTED'] &&
+             (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
              (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128)) &&
+             (!('sha256Hash' in data) || (data.sha256Hash is string && data.sha256Hash.size() >= 16 && data.sha256Hash.size() <= 128)) &&
              (!('submissionKey' in data) || (data.submissionKey is string && data.submissionKey.size() >= 1 && data.submissionKey.size() <= 200)) &&
              (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
              (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
@@ -147,14 +160,30 @@ service cloud.firestore {
     function isValidUserAccount(data) {
       return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
              data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
              (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128)) &&
              (!('name' in data) || (data.name is string && data.name.size() <= 120)) &&
+             (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000)) &&
              (!('role' in data) || data.role in ['user', 'member', 'admin']) &&
+             (!('status' in data) || data.status in ['active', 'suspended', 'blocked']) &&
+             (!('platform' in data) || data.platform in ['android_apk', 'windows_exe', 'web']) &&
+             (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&
+             (!('isOnline' in data) || data.isOnline is bool) &&
              (!('accountType' in data) || data.accountType in ['earner', 'channel_owner', 'both']) &&
-             (!('authProvider' in data) || data.authProvider in ['google', 'gmail_otp']) &&
+             (!('authProvider' in data) || (data.authProvider is string && data.authProvider.size() <= 40)) &&
+             (!('authMethod' in data) || (data.authMethod is string && data.authMethod.size() <= 40)) &&
              (!('emailVerified' in data) || data.emailVerified is bool) &&
              (!('isSuspended' in data) || data.isSuspended is bool) &&
-             (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64));
+             (!('pendingEarningsPKR' in data) || (data.pendingEarningsPKR is number && data.pendingEarningsPKR >= 0)) &&
+             (!('pendingTasksCount' in data) || (data.pendingTasksCount is int && data.pendingTasksCount >= 0)) &&
+             (!('todayCompletedTasks' in data) || (data.todayCompletedTasks is int && data.todayCompletedTasks >= 0)) &&
+             (!('completedCampaignIds' in data) || (
+               data.completedCampaignIds is list &&
+               data.completedCampaignIds.size() <= 5000 &&
+               (data.completedCampaignIds.size() == 0 || (data.completedCampaignIds[0] is string && data.completedCampaignIds[0].size() <= 160))
+             )) &&
+             (!('lastLoginAt' in data) || isValidTimestampOrString(data.lastLoginAt)) &&
+             (!('lastActiveAt' in data) || isValidTimestampOrString(data.lastActiveAt));
     }
 
     function isValidUserWallet(data) {
@@ -225,10 +254,26 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
              data.role in ['user', 'member', 'admin'] &&
              data.status in ['active', 'suspended', 'blocked'] &&
+             (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128)) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128)) &&
              (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000)) &&
              (!('platform' in data) || data.platform in ['android_apk', 'windows_exe', 'web']) &&
              (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&
-             (!('isOnline' in data) || data.isOnline is bool);
+             (!('isOnline' in data) || data.isOnline is bool) &&
+             (!('accountType' in data) || data.accountType in ['earner', 'channel_owner', 'both']) &&
+             (!('authProvider' in data) || (data.authProvider is string && data.authProvider.size() <= 40)) &&
+             (!('authMethod' in data) || (data.authMethod is string && data.authMethod.size() <= 40)) &&
+             (!('emailVerified' in data) || data.emailVerified is bool) &&
+             (!('pendingEarningsPKR' in data) || (data.pendingEarningsPKR is number && data.pendingEarningsPKR >= 0)) &&
+             (!('pendingTasksCount' in data) || (data.pendingTasksCount is int && data.pendingTasksCount >= 0)) &&
+             (!('todayCompletedTasks' in data) || (data.todayCompletedTasks is int && data.todayCompletedTasks >= 0)) &&
+             (!('completedCampaignIds' in data) || (
+               data.completedCampaignIds is list &&
+               data.completedCampaignIds.size() <= 5000 &&
+               (data.completedCampaignIds.size() == 0 || (data.completedCampaignIds[0] is string && data.completedCampaignIds[0].size() <= 160))
+             )) &&
+             (!('lastLoginAt' in data) || isValidTimestampOrString(data.lastLoginAt)) &&
+             (!('lastActiveAt' in data) || isValidTimestampOrString(data.lastActiveAt));
     }
 
     // --- COLLECTION RULES ---
@@ -239,26 +284,31 @@ service cloud.firestore {
     }
 
     match /userAccounts/{uid} {
-      allow get: if isVerifiedUser() && isValidId(uid) &&
+      allow get: if isSignedIn() && isValidId(uid) &&
                     (request.auth.uid == uid || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isVerifiedUser() &&
+      allow list: if isSignedIn() &&
+                     (existing().ownerUid == request.auth.uid || existing().email == request.auth.token.email || isAdmin());
+      allow create: if isSignedIn() &&
                        isValidId(uid) &&
                        request.auth.uid == uid &&
                        incoming().ownerUid == request.auth.uid &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().role == 'user' &&
-                       incoming().isSuspended == false &&
-                       incoming().emailVerified == true &&
-                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       (!('userId' in incoming()) || incoming().userId == request.auth.uid) &&
+                       (!('uid' in incoming()) || incoming().uid == request.auth.uid) &&
+                       (!('role' in incoming()) || incoming().role == 'user') &&
+                       (!('status' in incoming()) || incoming().status == 'active') &&
+                       (!('isSuspended' in incoming()) || incoming().isSuspended == false) &&
+                       (!('pendingEarningsPKR' in incoming()) || incoming().pendingEarningsPKR == 0) &&
+                       (!('pendingTasksCount' in incoming()) || incoming().pendingTasksCount == 0) &&
+                       (!('createdAt' in incoming()) || (incoming().createdAt is timestamp && incoming().createdAt <= request.time)) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       incoming().keys().hasAll([
-                         'userId', 'ownerUid', 'email', 'role', 'emailVerified', 'isSuspended', 'createdAt', 'updatedAt'
-                       ]) &&
+                       incoming().keys().hasAll(['ownerUid', 'email', 'updatedAt']) &&
                        incoming().keys().hasOnly([
-                         'userId', 'ownerUid', 'email', 'name', 'role', 'accountType',
-                         'authProvider', 'emailVerified', 'isSuspended', 'lastLoginAt',
-                         'createdAt', 'updatedAt'
+                         'uid', 'userId', 'ownerUid', 'email', 'name', 'photoURL',
+                         'role', 'status', 'platform', 'deviceId', 'isOnline',
+                         'accountType', 'authProvider', 'authMethod',
+                         'emailVerified', 'isSuspended',
+                         'pendingEarningsPKR', 'pendingTasksCount', 'todayCompletedTasks',
+                         'completedCampaignIds', 'lastLoginAt', 'lastActiveAt', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserAccount(incoming());
       allow update: if isValidId(uid) &&
@@ -266,16 +316,31 @@ service cloud.firestore {
                        (
                          isAdmin() ||
                          (
-                           isVerifiedUser() &&
+                           isSignedIn() &&
                            request.auth.uid == uid &&
                            incoming().ownerUid == existing().ownerUid &&
-                           incoming().userId == existing().userId &&
-                           incoming().role == existing().role &&
-                           incoming().isSuspended == existing().isSuspended &&
-                           incoming().createdAt == existing().createdAt &&
+                           (!('userId' in existing()) || incoming().userId == existing().userId) &&
+                           (!('role' in existing()) || incoming().role == existing().role) &&
+                           (!('status' in existing()) || incoming().status == existing().status) &&
+                           (!('isSuspended' in existing()) || incoming().isSuspended == existing().isSuspended) &&
+                           (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                           (!('pendingEarningsPKR' in incoming()) || (
+                             incoming().pendingEarningsPKR >= existing().get('pendingEarningsPKR', 0) &&
+                             incoming().pendingEarningsPKR <= existing().get('pendingEarningsPKR', 0) + 500
+                           )) &&
+                           (!('pendingTasksCount' in incoming()) || (
+                             incoming().pendingTasksCount >= existing().get('pendingTasksCount', 0) &&
+                             incoming().pendingTasksCount <= existing().get('pendingTasksCount', 0) + 1
+                           )) &&
+                           (!('completedCampaignIds' in incoming()) || (
+                             incoming().completedCampaignIds.size() >= existing().get('completedCampaignIds', []).size()
+                           )) &&
                            incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'name', 'email', 'accountType', 'authProvider', 'lastLoginAt', 'updatedAt'
+                             'uid', 'name', 'email', 'photoURL', 'platform', 'deviceId', 'isOnline',
+                             'accountType', 'authProvider', 'authMethod',
+                             'pendingEarningsPKR', 'pendingTasksCount', 'todayCompletedTasks',
+                             'completedCampaignIds', 'lastLoginAt', 'lastActiveAt', 'updatedAt'
                            ])
                          )
                        );
@@ -283,28 +348,29 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
-      allow get: if isVerifiedUser() && isValidId(uid) &&
+      allow get: if isSignedIn() && isValidId(uid) &&
                     (request.auth.uid == uid || isAdmin());
-      allow list: if isVerifiedUser() &&
+      allow list: if isSignedIn() &&
                      (existing().email == request.auth.token.email || existing().uid == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() &&
+      allow create: if isSignedIn() &&
                        isValidId(uid) &&
                        request.auth.uid == uid &&
                        incoming().uid == request.auth.uid &&
+                       (!('userId' in incoming()) || incoming().userId == request.auth.uid) &&
+                       (!('ownerUid' in incoming()) || incoming().ownerUid == request.auth.uid) &&
                        incoming().role == 'user' &&
                        incoming().status == 'active' &&
-                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
-                       incoming().lastLoginAt is timestamp && incoming().lastLoginAt <= request.time &&
-                       incoming().lastActiveAt is timestamp && incoming().lastActiveAt <= request.time &&
+                       (!('pendingEarningsPKR' in incoming()) || incoming().pendingEarningsPKR == 0) &&
+                       (!('pendingTasksCount' in incoming()) || incoming().pendingTasksCount == 0) &&
+                       (!('createdAt' in incoming()) || (incoming().createdAt is timestamp && incoming().createdAt <= request.time)) &&
                        (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
-                       incoming().keys().hasAll([
-                         'uid', 'email', 'name', 'role', 'status',
-                         'platform', 'deviceId', 'lastLoginAt', 'lastActiveAt', 'isOnline', 'createdAt'
-                       ]) &&
+                       incoming().keys().hasAll(['uid', 'email', 'name', 'role', 'status']) &&
                        incoming().keys().hasOnly([
-                         'uid', 'email', 'name', 'photoURL', 'role', 'status',
-                         'platform', 'deviceId', 'lastLoginAt', 'lastActiveAt', 'isOnline',
-                         'createdAt', 'updatedAt'
+                         'uid', 'userId', 'ownerUid', 'email', 'name', 'photoURL', 'role', 'status',
+                         'platform', 'deviceId', 'isOnline',
+                         'accountType', 'authProvider', 'authMethod', 'emailVerified',
+                         'pendingEarningsPKR', 'pendingTasksCount', 'todayCompletedTasks',
+                         'completedCampaignIds', 'lastLoginAt', 'lastActiveAt', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserDoc(incoming());
       allow update: if isValidId(uid) &&
@@ -312,7 +378,7 @@ service cloud.firestore {
                        (
                          isAdmin() ||
                          (
-                           isVerifiedUser() &&
+                           isSignedIn() &&
                            request.auth.uid == uid &&
                            incoming().uid == request.auth.uid &&
                            incoming().uid == existing().uid &&
@@ -320,12 +386,23 @@ service cloud.firestore {
                            incoming().role == existing().role &&
                            incoming().status == existing().status &&
                            (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-                           incoming().lastLoginAt is timestamp && incoming().lastLoginAt <= request.time &&
-                           incoming().lastActiveAt is timestamp && incoming().lastActiveAt <= request.time &&
+                           (!('pendingEarningsPKR' in incoming()) || (
+                             incoming().pendingEarningsPKR >= existing().get('pendingEarningsPKR', 0) &&
+                             incoming().pendingEarningsPKR <= existing().get('pendingEarningsPKR', 0) + 500
+                           )) &&
+                           (!('pendingTasksCount' in incoming()) || (
+                             incoming().pendingTasksCount >= existing().get('pendingTasksCount', 0) &&
+                             incoming().pendingTasksCount <= existing().get('pendingTasksCount', 0) + 1
+                           )) &&
+                           (!('completedCampaignIds' in incoming()) || (
+                             incoming().completedCampaignIds.size() >= existing().get('completedCampaignIds', []).size()
+                           )) &&
                            (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'name', 'photoURL', 'platform', 'deviceId',
-                             'lastLoginAt', 'lastActiveAt', 'isOnline', 'updatedAt'
+                             'userId', 'ownerUid', 'name', 'photoURL', 'platform', 'deviceId', 'isOnline',
+                             'accountType', 'authProvider', 'authMethod', 'emailVerified',
+                             'pendingEarningsPKR', 'pendingTasksCount', 'todayCompletedTasks',
+                             'completedCampaignIds', 'lastLoginAt', 'lastActiveAt', 'updatedAt'
                            ])
                          )
                        );
@@ -356,6 +433,14 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /settings/{docId} {
+      // Public live Admin settings (e.g., settings/rates)
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(docId);
+      allow delete: if false;
+    }
+
     match /rates/{docId} {
       // Public live Admin rate overrides
       allow get: if isValidId(docId);
@@ -377,14 +462,42 @@ service cloud.firestore {
       allow get: if isValidId(campaignId) &&
                     ((existing().status == 'active' && existing().autoHidden == false) || isAdmin());
       allow list: if (existing().status == 'active' && existing().autoHidden == false) || isAdmin();
-      allow create, update: if isAdmin() && isValidId(campaignId) && isValidActiveFeedCampaign(incoming());
+      allow create: if isAdmin() && isValidId(campaignId) && isValidActiveFeedCampaign(incoming());
+      allow update: if isValidId(campaignId) &&
+                       isValidActiveFeedCampaign(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isSignedIn() &&
+                           existing().status == 'active' &&
+                           existing().autoHidden == false &&
+                           existing().get('ownerUid', '') != request.auth.uid &&
+                           incoming().status == existing().status &&
+                           incoming().autoHidden == existing().autoHidden &&
+                           incoming().targetUrl == existing().targetUrl &&
+                           incoming().serviceId == existing().serviceId &&
+                           incoming().currentProgress is int &&
+                           incoming().currentProgress >= existing().get('currentProgress', 0) &&
+                           incoming().currentProgress <= existing().get('currentProgress', 0) + 1 &&
+                           (!('targetQuantity' in existing()) || incoming().currentProgress <= existing().targetQuantity) &&
+                           (!('completedCount' in incoming()) || (
+                             incoming().completedCount is int &&
+                             incoming().completedCount >= existing().get('completedCount', 0) &&
+                             incoming().completedCount <= existing().get('completedCount', 0) + 1
+                           )) &&
+                           (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'currentProgress', 'completedCount', 'updatedAt'
+                           ])
+                         )
+                       );
       allow delete: if isAdmin() && isValidId(campaignId);
     }
 
     match /campaigns/{campaignId} {
-      allow get: if isVerifiedUser() && isValidId(campaignId) &&
+      allow get: if isSignedIn() && isValidId(campaignId) &&
                     (existing().ownerUid == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() &&
+      allow list: if isSignedIn() &&
                      (existing().ownerUid == request.auth.uid || isAdmin());
       allow create: if isValidId(campaignId) &&
                        isValidCampaign(incoming()) &&
@@ -393,7 +506,7 @@ service cloud.firestore {
                        (
                          isAdmin() ||
                          (
-                           isVerifiedUser() &&
+                           isSignedIn() &&
                            incoming().ownerUid == request.auth.uid &&
                            incoming().status == 'pending_approval' &&
                            incoming().currentProgress == 0 &&
@@ -409,7 +522,7 @@ service cloud.firestore {
                            ]) &&
                            incoming().keys().hasOnly([
                              'ownerUid', 'title', 'channelOrAppName', 'targetUrl', 'targetUrls', 'serviceId',
-                             'platform', 'targetQuantity', 'currentProgress', 'basePricePKR', 'taxPercent',
+                             'platform', 'targetQuantity', 'currentProgress', 'completedCount', 'basePricePKR', 'taxPercent',
                              'taxAmountPKR', 'boostingFeePKR', 'totalPayablePKR', 'chargedAmountPKR',
                              'clientName', 'clientEmail', 'paymentMethod', 'transactionId',
                              'senderAccountTitle', 'senderAccountNumber', 'paymentProofImage',
@@ -418,38 +531,78 @@ service cloud.firestore {
                            ])
                          )
                        );
-      allow update: if isAdmin() &&
-                       isValidId(campaignId) &&
+      allow update: if isValidId(campaignId) &&
                        incoming().ownerUid == existing().ownerUid &&
-                       incoming().createdAt == existing().createdAt &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       isValidCampaign(incoming());
+                       isValidCampaign(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isSignedIn() &&
+                           existing().status == 'active' &&
+                           existing().autoHidden == false &&
+                           existing().ownerUid != request.auth.uid &&
+                           incoming().status == existing().status &&
+                           incoming().autoHidden == existing().autoHidden &&
+                           incoming().targetQuantity == existing().targetQuantity &&
+                           incoming().totalPayablePKR == existing().totalPayablePKR &&
+                           incoming().currentProgress >= existing().currentProgress &&
+                           incoming().currentProgress <= existing().currentProgress + 1 &&
+                           incoming().currentProgress <= existing().targetQuantity &&
+                           (!('completedCount' in incoming()) || (
+                             incoming().completedCount is int &&
+                             incoming().completedCount >= existing().get('completedCount', 0) &&
+                             incoming().completedCount <= existing().get('completedCount', 0) + 1 &&
+                             incoming().completedCount <= existing().targetQuantity
+                           )) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'currentProgress', 'completedCount', 'updatedAt'
+                           ])
+                         )
+                       );
       allow delete: if false;
     }
 
     match /proofHashes/{imageHash} {
-      allow get: if isVerifiedUser() && isValidId(imageHash);
+      allow get: if isSignedIn() && isValidId(imageHash);
       allow list: if false;
-      allow create: if isVerifiedUser() &&
+      allow create: if isSignedIn() &&
                        isValidId(imageHash) &&
                        incoming().userId == request.auth.uid &&
                        incoming().imageHash == imageHash &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().keys().hasAll(['userId', 'imageHash', 'submissionId', 'campaignId', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'imageHash', 'submissionId', 'campaignId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'imageHash', 'sha256Hash', 'submissionId', 'campaignId', 'createdAt']) &&
+                       isValidProofHash(incoming()) &&
+                       existsAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().submissionId));
+      allow update, delete: if false;
+    }
+
+    match /submittedProofHashes/{imageHash} {
+      allow get: if isSignedIn() && isValidId(imageHash);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(imageHash) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().imageHash == imageHash &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().keys().hasAll(['userId', 'imageHash', 'submissionId', 'campaignId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'imageHash', 'sha256Hash', 'submissionId', 'campaignId', 'createdAt']) &&
                        isValidProofHash(incoming()) &&
                        existsAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().submissionId));
       allow update, delete: if false;
     }
 
     match /taskSubmissions/{submissionId} {
-      allow get: if isVerifiedUser() && isValidId(submissionId) &&
-                    (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() &&
-                     (existing().userId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() &&
+      allow get: if isSignedIn() && isValidId(submissionId) &&
+                    (existing().userId == request.auth.uid || existing().get('ownerUid', '') == request.auth.uid || existing().get('userEmail', '') == request.auth.token.email || isAdmin());
+      allow list: if isSignedIn() &&
+                     (existing().userId == request.auth.uid || existing().get('ownerUid', '') == request.auth.uid || existing().get('userEmail', '') == request.auth.token.email || isAdmin());
+      allow create: if isSignedIn() &&
                        isValidId(submissionId) &&
                        incoming().userId == request.auth.uid &&
+                       (!('uid' in incoming()) || incoming().uid == request.auth.uid) &&
                        (!('ownerUid' in incoming()) || incoming().ownerUid == request.auth.uid) &&
                        incoming().status == 'PENDING_VERIFICATION' &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
@@ -459,28 +612,27 @@ service cloud.firestore {
                          'status', 'rewardAmountPKR', 'createdAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'ownerUid', 'submissionKey', 'userName', 'userEmail',
+                         'userId', 'uid', 'ownerUid', 'submissionKey', 'userName', 'userEmail',
                          'campaignId', 'campaignTitle', 'platform', 'metric',
                          'taskId', 'serviceId', 'proofUrl', 'screenshotUrl',
-                         'proofNotes', 'imageHash', 'rewardAmountPKR', 'status',
+                         'proofNotes', 'imageHash', 'sha256Hash', 'rewardAmountPKR', 'status',
                          'createdAt', 'updatedAt'
                        ]) &&
-                       isValidTaskSubmission(incoming()) &&
-                       existsAfter(/databases/$(database)/documents/proofHashes/$(incoming().imageHash));
+                       isValidTaskSubmission(incoming());
       allow update: if isAdmin() &&
                        isValidId(submissionId) &&
                        incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
                        isValidTaskSubmission(incoming());
       allow delete: if false;
     }
 
     match /userWallets/{uid} {
-      allow get: if isVerifiedUser() && isValidId(uid) &&
+      allow get: if isSignedIn() && isValidId(uid) &&
                     (request.auth.uid == uid || isAdmin());
-      allow list: if isVerifiedUser() &&
+      allow list: if isSignedIn() &&
                      (existing().ownerUid == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() &&
+      allow create: if isSignedIn() &&
                        isValidId(uid) &&
                        request.auth.uid == uid &&
                        incoming().ownerUid == request.auth.uid &&
@@ -509,24 +661,30 @@ service cloud.firestore {
       allow update: if isValidId(uid) &&
                        isValidUserWallet(incoming()) &&
                        incoming().ownerUid == existing().ownerUid &&
-                       incoming().createdAt == existing().createdAt &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          isAdmin() ||
                          (
-                           isVerifiedUser() &&
+                           isSignedIn() &&
                            request.auth.uid == uid &&
                            incoming().balancePKR == existing().balancePKR &&
-                           incoming().pendingEarningsPKR == existing().pendingEarningsPKR &&
                            incoming().totalEarnedPKR == existing().totalEarnedPKR &&
+                           incoming().pendingEarningsPKR >= existing().pendingEarningsPKR &&
+                           incoming().pendingEarningsPKR <= existing().pendingEarningsPKR + 500 &&
+                           (!('pendingTasksCount' in incoming()) || (
+                             incoming().pendingTasksCount >= existing().get('pendingTasksCount', 0) &&
+                             incoming().pendingTasksCount <= existing().get('pendingTasksCount', 0) + 1
+                           )) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'userName', 'userEmail', 'address', 'phoneNumber', 'cnic',
                              'deviceId', 'referredByCode', 'todayCompletedTasks',
-                             'todayLastActiveDate', 'dailyTaskCounts', 'updatedAt'
+                             'todayLastActiveDate', 'dailyTaskCounts',
+                             'pendingEarningsPKR', 'pendingTasksCount', 'updatedAt'
                            ])
                          ) ||
                          (
-                           isVerifiedUser() &&
+                           isSignedIn() &&
                            request.auth.uid != uid &&
                            incoming().balancePKR == existing().balancePKR &&
                            incoming().pendingEarningsPKR == existing().pendingEarningsPKR &&
@@ -543,12 +701,70 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    match /payouts/{payoutId} {
-      allow get: if isVerifiedUser() && isValidId(payoutId) &&
-                    (existing().ownerUid == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() &&
+    match /wallets/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) &&
+                    (request.auth.uid == uid || isAdmin());
+      allow list: if isSignedIn() &&
                      (existing().ownerUid == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() &&
+      allow create: if isSignedIn() &&
+                       isValidId(uid) &&
+                       request.auth.uid == uid &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().balancePKR == 0 &&
+                       incoming().pendingEarningsPKR == 0 &&
+                       incoming().totalEarnedPKR == 0 &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().keys().hasAll([
+                         'ownerUid', 'referralCode', 'balancePKR',
+                         'pendingEarningsPKR', 'totalEarnedPKR', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'ownerUid', 'userName', 'userEmail', 'address', 'phoneNumber', 'cnic',
+                         'deviceId', 'referralCode', 'referredByCode', 'referredByUid', 'balancePKR',
+                         'pendingEarningsPKR', 'totalEarnedPKR', 'approvedTasksCount',
+                         'pendingTasksCount', 'rejectedTasksCount', 'todayCompletedTasks',
+                         'todayLastActiveDate', 'totalReferralsCount',
+                         'activeReferees', 'referralBonusEarnedPKR', 'referralCommissionPKR',
+                         'dailyTaskCounts', 'unfollowPenaltyCount', 'penaltyFinesPKR',
+                         'totalFinesDeductedPKR', 'hasPurchasedMin200Package', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserWallet(incoming());
+      allow update: if isValidId(uid) &&
+                       isValidUserWallet(incoming()) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         isAdmin() ||
+                         (
+                           isSignedIn() &&
+                           request.auth.uid == uid &&
+                           incoming().balancePKR == existing().balancePKR &&
+                           incoming().totalEarnedPKR == existing().totalEarnedPKR &&
+                           incoming().pendingEarningsPKR >= existing().pendingEarningsPKR &&
+                           incoming().pendingEarningsPKR <= existing().pendingEarningsPKR + 500 &&
+                           (!('pendingTasksCount' in incoming()) || (
+                             incoming().pendingTasksCount >= existing().get('pendingTasksCount', 0) &&
+                             incoming().pendingTasksCount <= existing().get('pendingTasksCount', 0) + 1
+                           )) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'userName', 'userEmail', 'address', 'phoneNumber', 'cnic',
+                             'deviceId', 'referredByCode', 'todayCompletedTasks',
+                             'todayLastActiveDate', 'dailyTaskCounts',
+                             'pendingEarningsPKR', 'pendingTasksCount', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if false;
+    }
+
+    match /payouts/{payoutId} {
+      allow get: if isSignedIn() && isValidId(payoutId) &&
+                    (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+                     (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() &&
                        isValidId(payoutId) &&
                        incoming().ownerUid == request.auth.uid &&
                        incoming().amountPKR is number && incoming().amountPKR >= 100 &&
@@ -569,16 +785,16 @@ service cloud.firestore {
       allow update: if isAdmin() &&
                        isValidId(payoutId) &&
                        incoming().ownerUid == existing().ownerUid &&
-                       incoming().createdAt == existing().createdAt &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        isValidPayout(incoming());
       allow delete: if false;
     }
 
     match /referralCodes/{code} {
-      allow get: if isVerifiedUser() && isValidId(code);
+      allow get: if isSignedIn() && isValidId(code);
       allow list: if false;
-      allow create: if isVerifiedUser() &&
+      allow create: if isSignedIn() &&
                        isValidId(code) &&
                        incoming().ownerUid == request.auth.uid &&
                        incoming().code == code &&
@@ -590,11 +806,11 @@ service cloud.firestore {
     }
 
     match /referrals/{refereeUid} {
-      allow get: if isVerifiedUser() && isValidId(refereeUid) &&
+      allow get: if isSignedIn() && isValidId(refereeUid) &&
                     (existing().referrerUid == request.auth.uid || existing().refereeUid == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() &&
+      allow list: if isSignedIn() &&
                      (existing().referrerUid == request.auth.uid || existing().refereeUid == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() &&
+      allow create: if isSignedIn() &&
                        isValidId(refereeUid) &&
                        refereeUid == request.auth.uid &&
                        incoming().refereeUid == request.auth.uid &&
@@ -622,7 +838,7 @@ service cloud.firestore {
                        isValidId(refereeUid) &&
                        incoming().refereeUid == existing().refereeUid &&
                        incoming().referrerUid == existing().referrerUid &&
-                       incoming().createdAt == existing().createdAt &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        isValidReferral(incoming());
       allow delete: if false;

@@ -1,4 +1,5 @@
 import {
+  arrayUnion,
   collection,
   doc,
   getDoc,
@@ -171,15 +172,14 @@ export interface FsPayout {
 
 export function isCloudUserVerified(expectedUid?: string | null): boolean {
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) return false;
+  if (!fbUser) return false;
   if (expectedUid && fbUser.uid !== expectedUid) return false;
   return true;
 }
 
 function requireVerifiedUid(): string {
   const user = auth.currentUser;
-  if (!user) throw new Error('User must be signed in with Google before accessing Firestore.');
-  if (!user.emailVerified) throw new Error('Google email must be verified before accessing Firestore.');
+  if (!user) throw new Error('User must be signed in before accessing Firestore.');
   return user.uid;
 }
 
@@ -724,7 +724,7 @@ export async function verifyCampaignTaskBeforeSubmission(params: {
   taskId: string;
   currentUserUid: string;
   currentUserEmail?: string | null;
-}): Promise<{ valid: boolean; reason?: string }> {
+}): Promise<{ valid: boolean; reason?: string; alreadyCompleted?: boolean }> {
   const cleanUid = params.currentUserUid.trim();
   const cleanEmail = (params.currentUserEmail || '').trim().toLowerCase();
   const cleanCampaignId = params.campaignId.trim();
@@ -797,30 +797,310 @@ export async function verifyCampaignTaskBeforeSubmission(params: {
     return { valid: false, reason: 'No active task available — reward blocked' };
   }
 
-  // 3. Enforce 1 User = 1 Task constraint via live Firestore taskSubmissions query
-  try {
-    const subQuery = query(
-      collection(db, 'taskSubmissions'),
-      where('userId', '==', cleanUid),
-      limit(100)
-    );
-    const subSnap = await getDocs(subQuery);
-    const alreadySubmitted = subSnap.docs.some((d) => {
-      const raw = d.data();
-      const st = safeStr(raw.status).toUpperCase();
-      if (st !== 'PENDING_VERIFICATION' && st !== 'APPROVED') return false;
-      const cId = safeStr(raw.campaignId);
-      const tId = safeStr(raw.taskId);
-      return cId === cleanCampaignId || (params.taskId && tId === params.taskId);
-    });
-    if (alreadySubmitted) {
-      return { valid: false, reason: 'No active task available — reward blocked' };
-    }
-  } catch {
-    // Allow atomic batch commit to enforce if list query temporarily fails
+  // 3. Enforce permanent 1 User = 1 Task constraint via live Firestore taskSubmissions & user docs
+  const alreadyDone = await hasUserSubmittedCampaignOnce({
+    uid: cleanUid,
+    email: cleanEmail,
+    campaignId: cleanCampaignId,
+    taskId: params.taskId,
+  });
+  if (alreadyDone) {
+    return {
+      valid: false,
+      alreadyCompleted: true,
+      reason: 'You have already completed this task!',
+    };
   }
 
   return { valid: true };
+}
+
+function isBlockingSubmissionStatus(rawStatus: unknown): boolean {
+  const st = safeStr(rawStatus).trim().toUpperCase();
+  if (!st) return true;
+  if (st === 'REJECTED') return false;
+  return (
+    st === 'PENDING' ||
+    st === 'PENDING_VERIFICATION' ||
+    st === 'APPROVED' ||
+    st === 'UNDER_REVIEW' ||
+    st === 'COMPLETED' ||
+    st === 'IN_REVIEW'
+  );
+}
+
+function expandTaskKeyVariants(rawId: string, out: Set<string>): void {
+  const clean = rawId.trim();
+  if (!clean) return;
+  out.add(clean);
+  if (clean.startsWith('campaign_')) {
+    const bare = clean.replace(/^campaign_/, '').trim();
+    if (bare) out.add(bare);
+  } else {
+    out.add(`campaign_${clean}`);
+  }
+}
+
+export async function hasUserSubmittedCampaignOnce(params: {
+  uid: string;
+  email?: string | null;
+  campaignId: string;
+  taskId?: string;
+}): Promise<boolean> {
+  const cleanUid = params.uid.trim();
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+  const cleanCampaignId = params.campaignId.trim();
+  const cleanTaskId = (params.taskId || '').trim();
+  if (!cleanUid || !cleanCampaignId) return false;
+
+  const targetKeys = new Set<string>();
+  expandTaskKeyVariants(cleanCampaignId, targetKeys);
+  if (cleanTaskId) expandTaskKeyVariants(cleanTaskId, targetKeys);
+
+  // 1. Direct compound query: taskSubmissions where userId == uid AND campaignId == campaignId
+  try {
+    const exactQ = query(
+      collection(db, 'taskSubmissions'),
+      where('userId', '==', cleanUid),
+      where('campaignId', '==', cleanCampaignId),
+      limit(5)
+    );
+    const exactSnap = await getDocs(exactQ);
+    if (exactSnap.docs.some((d) => isBlockingSubmissionStatus(d.data().status))) {
+      return true;
+    }
+  } catch {
+    // Fallback to single-field query if composite index is not built yet
+    try {
+      const uidQ = query(
+        collection(db, 'taskSubmissions'),
+        where('userId', '==', cleanUid),
+        limit(200)
+      );
+      const uidSnap = await getDocs(uidQ);
+      const found = uidSnap.docs.some((d) => {
+        const raw = d.data();
+        if (!isBlockingSubmissionStatus(raw.status)) return false;
+        const cId = safeStr(raw.campaignId).trim();
+        const tId = safeStr(raw.taskId).trim();
+        return (cId && targetKeys.has(cId)) || (tId && targetKeys.has(tId));
+      });
+      if (found) return true;
+    } catch {
+      // ignore non-fatal read error
+    }
+  }
+
+  // 2. Check by lowercase userEmail across linked accounts/devices
+  if (cleanEmail) {
+    try {
+      const emailQ = query(
+        collection(db, 'taskSubmissions'),
+        where('userEmail', '==', cleanEmail),
+        limit(200)
+      );
+      const emailSnap = await getDocs(emailQ);
+      const foundByEmail = emailSnap.docs.some((d) => {
+        const raw = d.data();
+        if (!isBlockingSubmissionStatus(raw.status)) return false;
+        const cId = safeStr(raw.campaignId).trim();
+        const tId = safeStr(raw.taskId).trim();
+        return (cId && targetKeys.has(cId)) || (tId && targetKeys.has(tId));
+      });
+      if (foundByEmail) return true;
+    } catch {
+      // ignore if token email differs or permission denied
+    }
+  }
+
+  // 3. Check persistent completedCampaignIds array on users/{uid} & userAccounts/{uid}
+  const checkDocArray = async (colName: 'users' | 'userAccounts'): Promise<boolean> => {
+    try {
+      const snap = await getDoc(doc(db, colName, cleanUid));
+      if (!snap.exists()) return false;
+      const arr = snap.data()?.completedCampaignIds;
+      if (!Array.isArray(arr)) return false;
+      return arr.some((item) => typeof item === 'string' && targetKeys.has(item.trim()));
+    } catch {
+      return false;
+    }
+  };
+
+  const [inUsers, inAccounts] = await Promise.all([
+    checkDocArray('users'),
+    checkDocArray('userAccounts'),
+  ]);
+  return inUsers || inAccounts;
+}
+
+export async function recordCompletedCampaignIdsForUser(params: {
+  uid: string;
+  taskId: string;
+  campaignId: string;
+}): Promise<void> {
+  const cleanUid = params.uid.trim();
+  const cleanCampaignId = params.campaignId.trim().slice(0, 128);
+  const cleanTaskId = params.taskId.trim().slice(0, 128);
+  if (!cleanUid || (!cleanCampaignId && !cleanTaskId) || !isCloudUserVerified(cleanUid)) return;
+
+  const entries = Array.from(
+    new Set(
+      [
+        cleanTaskId,
+        cleanCampaignId,
+        cleanCampaignId ? `campaign_${cleanCampaignId}` : '',
+      ].filter((v) => v.length > 0 && v.length <= 160)
+    )
+  );
+  if (entries.length === 0) return;
+
+  const persistToCollection = async (colName: 'users' | 'userAccounts') => {
+    try {
+      const ref = doc(db, colName, cleanUid);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          completedCampaignIds: arrayUnion(...entries),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Non-fatal: taskSubmissions doc already exists as primary ledger
+    }
+  };
+
+  await Promise.allSettled([
+    persistToCollection('users'),
+    persistToCollection('userAccounts'),
+  ]);
+}
+
+export function observeUserCompletedTaskIds(
+  ownerUid: string,
+  userEmail: string | null | undefined,
+  onIds: (ids: string[]) => void
+): Unsubscribe {
+  return createVisibilityAwareObserver(() => {
+    if (!isCloudUserVerified(ownerUid)) {
+      return () => {};
+    }
+    const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
+    const uidSubIds = new Set<string>();
+    const emailSubIds = new Set<string>();
+    const userDocIds = new Set<string>();
+    const accountDocIds = new Set<string>();
+
+    const emitMerged = () => {
+      const merged = new Set<string>();
+      uidSubIds.forEach((v) => merged.add(v));
+      emailSubIds.forEach((v) => merged.add(v));
+      userDocIds.forEach((v) => merged.add(v));
+      accountDocIds.forEach((v) => merged.add(v));
+      onIds(Array.from(merged));
+    };
+
+    const unsubs: Unsubscribe[] = [];
+
+    // 1. Live taskSubmissions by userId
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'taskSubmissions'), where('userId', '==', ownerUid), limit(250)),
+        (snap) => {
+          uidSubIds.clear();
+          snap.docs.forEach((d) => {
+            const raw = d.data();
+            if (!isBlockingSubmissionStatus(raw.status)) return;
+            const cId = safeStr(raw.campaignId);
+            const tId = safeStr(raw.taskId);
+            if (cId) expandTaskKeyVariants(cId, uidSubIds);
+            if (tId) expandTaskKeyVariants(tId, uidSubIds);
+          });
+          emitMerged();
+        },
+        () => {
+          // non-fatal
+        }
+      )
+    );
+
+    // 2. Live taskSubmissions by lowercase userEmail (catches legacy UIDs / cross-device)
+    if (cleanEmail) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'taskSubmissions'), where('userEmail', '==', cleanEmail), limit(250)),
+          (snap) => {
+            emailSubIds.clear();
+            snap.docs.forEach((d) => {
+              const raw = d.data();
+              if (!isBlockingSubmissionStatus(raw.status)) return;
+              const cId = safeStr(raw.campaignId);
+              const tId = safeStr(raw.taskId);
+              if (cId) expandTaskKeyVariants(cId, emailSubIds);
+              if (tId) expandTaskKeyVariants(tId, emailSubIds);
+            });
+            emitMerged();
+          },
+          () => {
+            // non-fatal if email differs from token email
+          }
+        )
+      );
+    }
+
+    // 3. Live users/{uid}.completedCampaignIds
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'users', ownerUid),
+        (snap) => {
+          userDocIds.clear();
+          if (snap.exists()) {
+            const arr = snap.data()?.completedCampaignIds;
+            if (Array.isArray(arr)) {
+              arr.forEach((item) => {
+                if (typeof item === 'string') expandTaskKeyVariants(item, userDocIds);
+              });
+            }
+          }
+          emitMerged();
+        },
+        () => {
+          // non-fatal
+        }
+      )
+    );
+
+    // 4. Live userAccounts/{uid}.completedCampaignIds
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'userAccounts', ownerUid),
+        (snap) => {
+          accountDocIds.clear();
+          if (snap.exists()) {
+            const arr = snap.data()?.completedCampaignIds;
+            if (Array.isArray(arr)) {
+              arr.forEach((item) => {
+                if (typeof item === 'string') expandTaskKeyVariants(item, accountDocIds);
+              });
+            }
+          }
+          emitMerged();
+        },
+        () => {
+          // non-fatal
+        }
+      )
+    );
+
+    return () => {
+      unsubs.forEach((u) => {
+        try {
+          u();
+        } catch {
+          // ignore
+        }
+      });
+    };
+  });
 }
 
 export async function submitTaskProofAtomic(params: {
@@ -839,8 +1119,17 @@ export async function submitTaskProofAtomic(params: {
   userEmail: string;
 }): Promise<string> {
   const uid = requireVerifiedUid();
-  const safeHash = params.imageHash.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  const safeHash = params.imageHash.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 128);
   if (safeHash.length < 16) throw new Error('Invalid SHA-256 screenshot hash');
+
+  const safeCampaignId = (params.campaignId || '').trim().slice(0, 128);
+  if (!safeCampaignId) throw new Error('Invalid campaign ID');
+
+  const safeServiceId = (params.serviceId || '').trim().slice(0, 80) || 'yt-views-60s';
+  const safeReward = Math.max(
+    0,
+    Math.min(10000, Number.isFinite(params.rewardAmountPKR) ? params.rewardAmountPKR : 0)
+  );
 
   const submissionId = `sub_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const proofRef = doc(db, 'proofHashes', safeHash);
@@ -851,26 +1140,26 @@ export async function submitTaskProofAtomic(params: {
     userId: uid,
     imageHash: safeHash,
     submissionId,
-    campaignId: params.campaignId.slice(0, 128),
+    campaignId: safeCampaignId,
     createdAt: serverTimestamp(),
   });
   batch.set(subRef, {
     userId: uid,
     ownerUid: uid,
-    submissionKey: `${uid}_${params.campaignId}`.slice(0, 200),
-    userName: (params.userName || 'Earner').slice(0, 120),
-    userEmail: (params.userEmail || 'earner@gmail.com').slice(0, 160),
-    campaignId: params.campaignId.slice(0, 128),
-    campaignTitle: (params.campaignTitle || 'Boss Social Campaign').slice(0, 180),
-    platform: (params.platform || 'youtube').slice(0, 60),
-    metric: (params.metric || 'views').slice(0, 80),
-    taskId: params.taskId.slice(0, 128),
-    serviceId: params.serviceId.slice(0, 80),
-    proofUrl: params.proofUrl.slice(0, 1000),
-    screenshotUrl: params.screenshotUrl.slice(0, 650000),
-    proofNotes: params.proofNotes.slice(0, 500),
+    submissionKey: `${uid}_${safeCampaignId}`.slice(0, 200),
+    userName: (params.userName || 'Earner').trim().slice(0, 120) || 'Earner',
+    userEmail: (params.userEmail || 'earner@gmail.com').trim().slice(0, 160) || 'earner@gmail.com',
+    campaignId: safeCampaignId,
+    campaignTitle: (params.campaignTitle || 'Boss Social Campaign').trim().slice(0, 180) || 'Boss Social Campaign',
+    platform: (params.platform || 'youtube').trim().slice(0, 60) || 'youtube',
+    metric: (params.metric || 'views').trim().slice(0, 80) || 'views',
+    taskId: (params.taskId || `campaign_${safeCampaignId}`).trim().slice(0, 128),
+    serviceId: safeServiceId,
+    proofUrl: (params.proofUrl || '').trim().slice(0, 1000),
+    screenshotUrl: (params.screenshotUrl || '').slice(0, 650000),
+    proofNotes: (params.proofNotes || '').slice(0, 500),
     imageHash: safeHash,
-    rewardAmountPKR: params.rewardAmountPKR,
+    rewardAmountPKR: safeReward,
     status: 'PENDING_VERIFICATION',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1247,6 +1536,8 @@ export async function updateUserWalletDailyActivity(params: {
   todayCompletedTasks: number;
   todayLastActiveDate: string;
   dailyTaskCounts: Record<string, number>;
+  pendingEarningsDeltaPKR?: number;
+  pendingTasksDelta?: number;
   deviceId?: string;
 }): Promise<void> {
   const uid = requireVerifiedUid();
@@ -1260,6 +1551,20 @@ export async function updateUserWalletDailyActivity(params: {
       dailyTaskCounts: params.dailyTaskCounts,
       updatedAt: serverTimestamp(),
     };
+    if (
+      typeof params.pendingEarningsDeltaPKR === 'number' &&
+      Number.isFinite(params.pendingEarningsDeltaPKR) &&
+      params.pendingEarningsDeltaPKR > 0 &&
+      params.pendingEarningsDeltaPKR <= 500
+    ) {
+      updates.pendingEarningsPKR = increment(params.pendingEarningsDeltaPKR);
+    }
+    if (
+      typeof params.pendingTasksDelta === 'number' &&
+      params.pendingTasksDelta === 1
+    ) {
+      updates.pendingTasksCount = increment(1);
+    }
     if (!snap.get('deviceId') && params.deviceId) {
       updates.deviceId = params.deviceId.slice(0, 128);
     }

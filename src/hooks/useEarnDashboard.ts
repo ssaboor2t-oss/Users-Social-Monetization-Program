@@ -44,9 +44,14 @@ export function isTaskEligibleForUser(
 ): boolean {
   if (!task || !task.id || !task.targetUrl) return false;
   if (task.isCompleted || task.isPendingVerification) return false;
-  if (submittedSet && submittedSet.has(task.id)) return false;
-  if (task.campaignId && submittedSet && submittedSet.has(`campaign_${task.campaignId}`)) {
-    return false;
+  if (submittedSet) {
+    if (submittedSet.has(task.id)) return false;
+    const bareTaskId = task.id.replace(/^campaign_/, '');
+    if (bareTaskId && submittedSet.has(bareTaskId)) return false;
+    if (task.campaignId) {
+      if (submittedSet.has(task.campaignId)) return false;
+      if (submittedSet.has(`campaign_${task.campaignId}`)) return false;
+    }
   }
   if (task.status && task.status.toLowerCase() !== 'active') return false;
   if (currentUid && task.creatorUid && task.creatorUid === currentUid) return false;
@@ -426,8 +431,30 @@ export function useEarnDashboard(params: {
   const [showWithdrawalDialog, setShowWithdrawalDialog] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  const [completedTaskIds, setCompletedTaskIds] = useState<Set<string>>(() => new Set());
+
   const submittedTaskIdsRef = useRef<Set<string>>(new Set());
   const submittedImageHashesRef = useRef<Set<string>>(new Set());
+
+  const mergeCompletedIds = useCallback((ids: string[]) => {
+    if (!ids.length) return;
+    let addedAny = false;
+    ids.forEach((raw) => {
+      const clean = raw.trim();
+      if (!clean) return;
+      const bare = clean.replace(/^campaign_/, '');
+      const candidates = bare ? [clean, bare, `campaign_${bare}`] : [clean];
+      candidates.forEach((key) => {
+        if (!submittedTaskIdsRef.current.has(key)) {
+          submittedTaskIdsRef.current.add(key);
+          addedAny = true;
+        }
+      });
+    });
+    if (addedAny) {
+      setCompletedTaskIds(new Set(submittedTaskIdsRef.current));
+    }
+  }, []);
   const hasFirestoreFeedRef = useRef(false);
   const fetchedFeedUidRef = useRef<string | null>(null);
   const fetchedSubmissionsUidRef = useRef<string | null>(null);
@@ -454,9 +481,9 @@ export function useEarnDashboard(params: {
   const availableTasks = useMemo(
     () =>
       tasks.filter((t) =>
-        isTaskEligibleForUser(t, userId, userEmail, submittedTaskIdsRef.current)
+        isTaskEligibleForUser(t, userId, userEmail, completedTaskIds)
       ),
-    [tasks, userId, userEmail]
+    [tasks, userId, userEmail, completedTaskIds]
   );
   const availableTasksRef = useRef<EarningTask[]>(availableTasks);
   availableTasksRef.current = availableTasks;
@@ -476,14 +503,14 @@ export function useEarnDashboard(params: {
     if (!activeTask) return;
     const stillValid =
       availableTasks.length > 0 &&
-      isTaskEligibleForUser(activeTask, userId, userEmail, submittedTaskIdsRef.current) &&
+      isTaskEligibleForUser(activeTask, userId, userEmail, completedTaskIds) &&
       availableTasks.some((t) => t.id === activeTask.id);
     if (!stillValid) {
       setActiveTask(null);
       setHasLaunchedExternalLink(false);
       setVerificationError(null);
     }
-  }, [activeTask, availableTasks, userId, userEmail]);
+  }, [activeTask, availableTasks, userId, userEmail, completedTaskIds]);
 
   // Reset per-account wallet & on-demand fetch caches when userId changes
   useEffect(() => {
@@ -492,6 +519,7 @@ export function useEarnDashboard(params: {
       autoPlayTimerRef.current = null;
     }
     submittedTaskIdsRef.current.clear();
+    setCompletedTaskIds(new Set());
     submittedImageHashesRef.current.clear();
     hasFirestoreFeedRef.current = false;
     fetchedFeedUidRef.current = null;
@@ -634,7 +662,9 @@ export function useEarnDashboard(params: {
             category === TaskCategory.APP_DOWNLOAD || category === TaskCategory.PLAY_STORE_TESTER
               ? 'com.google.android.youtube'
               : null,
-          isCompleted: submittedTaskIdsRef.current.has(taskId),
+          isCompleted:
+            submittedTaskIdsRef.current.has(taskId) ||
+            submittedTaskIdsRef.current.has(item.id),
           isPendingVerification: false,
           isBoostedCampaign: item.isBoostedCampaign,
           isGiftCampaign: isGift,
@@ -661,35 +691,53 @@ export function useEarnDashboard(params: {
     );
   }, []);
 
-  const applyTaskSubmissions = useCallback((subs: Record<string, unknown>[]) => {
-    const statusByTaskId = new Map<string, 'completed' | 'pending'>();
-    subs.forEach((raw) => {
-      const cId = safeStr(raw.campaignId);
-      const tId = safeStr(raw.taskId) || (cId ? `campaign_${cId}` : '');
-      const hash = safeStr(raw.imageHash).toLowerCase();
-      if (hash) submittedImageHashesRef.current.add(hash);
-      const st = safeStr(raw.status).toUpperCase();
-      if (tId && (st === 'PENDING_VERIFICATION' || st === 'APPROVED')) {
-        submittedTaskIdsRef.current.add(tId);
-        if (cId) submittedTaskIdsRef.current.add(`campaign_${cId}`);
-        statusByTaskId.set(tId, st === 'APPROVED' ? 'completed' : 'pending');
-        if (cId) {
-          statusByTaskId.set(`campaign_${cId}`, st === 'APPROVED' ? 'completed' : 'pending');
+  const applyTaskSubmissions = useCallback(
+    (subs: Record<string, unknown>[]) => {
+      const statusByTaskId = new Map<string, 'completed' | 'pending'>();
+      const lockedIds: string[] = [];
+      subs.forEach((raw) => {
+        const cId = safeStr(raw.campaignId).trim();
+        const tId = (safeStr(raw.taskId).trim() || (cId ? `campaign_${cId}` : '')).trim();
+        const hash = safeStr(raw.imageHash).toLowerCase();
+        if (hash) submittedImageHashesRef.current.add(hash);
+        const st = safeStr(raw.status).trim().toUpperCase();
+        // Permanently lock all non-rejected submissions (pending, pending_verification, approved, under_review, completed, in_review, etc.)
+        if ((tId || cId) && st !== 'REJECTED') {
+          if (tId) {
+            lockedIds.push(tId);
+            statusByTaskId.set(
+              tId,
+              st === 'APPROVED' || st === 'COMPLETED' ? 'completed' : 'pending'
+            );
+          }
+          if (cId) {
+            lockedIds.push(cId, `campaign_${cId}`);
+            statusByTaskId.set(
+              `campaign_${cId}`,
+              st === 'APPROVED' || st === 'COMPLETED' ? 'completed' : 'pending'
+            );
+          }
         }
+      });
+      if (lockedIds.length > 0) {
+        mergeCompletedIds(lockedIds);
       }
-    });
-    if (statusByTaskId.size > 0) {
-      setTasks((prev) =>
-        prev.map((t) => {
-          const match = statusByTaskId.get(t.id);
-          if (!match) return t;
-          return match === 'completed'
-            ? { ...t, isCompleted: true, isPendingVerification: false }
-            : { ...t, isPendingVerification: true };
-        })
-      );
-    }
-  }, []);
+      if (statusByTaskId.size > 0) {
+        setTasks((prev) =>
+          prev.map((t) => {
+            const match =
+              statusByTaskId.get(t.id) ||
+              (t.campaignId ? statusByTaskId.get(`campaign_${t.campaignId}`) : undefined);
+            if (!match) return t;
+            return match === 'completed'
+              ? { ...t, isCompleted: true, isPendingVerification: false }
+              : { ...t, isPendingVerification: true };
+          })
+        );
+      }
+    },
+    [mergeCompletedIds]
+  );
 
   const refreshEarnFeedAndSubmissions = useCallback(
     async (force = false) => {
@@ -862,10 +910,16 @@ export function useEarnDashboard(params: {
       })
     );
 
+    unsubs.push(
+      fsService.observeUserCompletedTaskIds(userId, userEmail, (ids) => {
+        mergeCompletedIds(ids);
+      })
+    );
+
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [userId, deviceId, isFirebaseUser, syncLimitsFromPricingPlans]);
+  }, [userId, userEmail, deviceId, isFirebaseUser, syncLimitsFromPricingPlans, mergeCompletedIds]);
 
   // On-demand section hydration: fetch heavy lists only when user opens that tab/section
   useEffect(() => {
@@ -1342,6 +1396,89 @@ export function useEarnDashboard(params: {
       }
       rolloverDailyLimitsIfNeeded();
 
+      const campaignIdCandidate = (task.campaignId || task.id.replace(/^campaign_/, '')).trim();
+      const handleAlreadyCompletedDuplicate = (lockedCampaignId: string, uidForBackfill?: string) => {
+        const idsToLock = [
+          task.id,
+          lockedCampaignId,
+          lockedCampaignId ? `campaign_${lockedCampaignId}` : '',
+        ].filter(Boolean);
+        mergeCompletedIds(idsToLock);
+        if (
+          uidForBackfill &&
+          lockedCampaignId &&
+          isFirebaseUser &&
+          fsService.isCloudUserVerified(userId)
+        ) {
+          void fsService.recordCompletedCampaignIdsForUser({
+            uid: uidForBackfill,
+            taskId: task.id,
+            campaignId: lockedCampaignId,
+          });
+        }
+        setTasks((prev) =>
+          prev.filter(
+            (t) =>
+              t.id !== task.id &&
+              (!lockedCampaignId || t.campaignId !== lockedCampaignId)
+          )
+        );
+        setActiveTask(null);
+        setHasLaunchedExternalLink(false);
+        const dupMsg = 'You have already completed this task!';
+        setVerificationError(dupMsg);
+        setToastMessage(dupMsg);
+
+        const cat = selectedCategoryRef.current;
+        const remainingAll = availableTasksRef.current.filter(
+          (t) =>
+            t.id !== task.id &&
+            (!lockedCampaignId || t.campaignId !== lockedCampaignId) &&
+            isTaskEligibleForUser(t, userId, userEmail, submittedTaskIdsRef.current)
+        );
+        const remainingInCat = remainingAll.filter(
+          (t) => cat === TaskCategory.ALL || t.category === cat
+        );
+        const nextTask = (remainingInCat.length > 0 ? remainingInCat : remainingAll)[0] || null;
+        if (autoPlayTimerRef.current !== null) {
+          window.clearTimeout(autoPlayTimerRef.current);
+          autoPlayTimerRef.current = null;
+        }
+        if (nextTask && autoPlayNextRef.current) {
+          autoPlayTimerRef.current = window.setTimeout(() => {
+            autoPlayTimerRef.current = null;
+            if (!autoPlayNextRef.current) return;
+            if (
+              availableTasksRef.current.length === 0 ||
+              !isTaskEligibleForUser(
+                nextTask,
+                userIdRef.current,
+                userEmailRef.current,
+                submittedTaskIdsRef.current
+              )
+            ) {
+              setActiveTask(null);
+              return;
+            }
+            const chosenUrl = pickRandomTargetUrl(nextTask.targetUrls, nextTask.targetUrl);
+            setActiveTask(chosenUrl ? { ...nextTask, targetUrl: chosenUrl } : nextTask);
+            setHasLaunchedExternalLink(false);
+            setVerificationError(null);
+          }, 1200);
+        }
+      };
+
+      const isLocallyCompleted =
+        submittedTaskIdsRef.current.has(task.id) ||
+        (campaignIdCandidate.length > 0 &&
+          (submittedTaskIdsRef.current.has(campaignIdCandidate) ||
+            submittedTaskIdsRef.current.has(`campaign_${campaignIdCandidate}`)));
+
+      if (isLocallyCompleted) {
+        handleAlreadyCompletedDuplicate(campaignIdCandidate, userId || undefined);
+        return false;
+      }
+
       if (
         availableTasksRef.current.length === 0 ||
         !isTaskEligibleForUser(task, userId, userEmail, submittedTaskIdsRef.current)
@@ -1426,6 +1563,10 @@ export function useEarnDashboard(params: {
           return false;
         }
         if (!liveCheck.valid) {
+          if (liveCheck.alreadyCompleted) {
+            handleAlreadyCompletedDuplicate(campaignId, resolvedUid);
+            return false;
+          }
           const err = liveCheck.reason || 'No active task available — reward blocked';
           setVerificationError(err);
           setToastMessage(err);
@@ -1471,10 +1612,28 @@ export function useEarnDashboard(params: {
           submittedTaskIdsRef.current.delete(task.id);
           submittedTaskIdsRef.current.delete(`campaign_${campaignId}`);
           const msg = err instanceof Error ? err.message : String(err);
-          const mappedMsg =
-            msg.includes('PERMISSION_DENIED') || msg.includes('ALREADY_EXISTS')
-              ? 'Duplicate screenshot detected. Naya original proof attach karein'
-              : (submittedImageHashesRef.current.delete(resolvedHash), `Submission failed: ${msg}`);
+          const lowerMsg = msg.toLowerCase();
+          const isPermOrExists =
+            lowerMsg.includes('already_exists') ||
+            lowerMsg.includes('permission_denied') ||
+            lowerMsg.includes('missing or insufficient permissions');
+          const hashAlreadyExists = isPermOrExists
+            ? await fsService.checkProofHashExists(resolvedHash)
+            : false;
+          let mappedMsg: string;
+          if (hashAlreadyExists || lowerMsg.includes('already_exists')) {
+            mappedMsg = 'Duplicate screenshot detected. Naya original proof attach karein';
+          } else {
+            submittedImageHashesRef.current.delete(resolvedHash);
+            let cleanErr = msg;
+            try {
+              const parsed = JSON.parse(msg) as { error?: string };
+              if (parsed?.error) cleanErr = parsed.error;
+            } catch {
+              // keep original message
+            }
+            mappedMsg = `Submission failed: ${cleanErr}`;
+          }
           setVerificationError(mappedMsg);
           setToastMessage(mappedMsg);
           return false;
@@ -1516,6 +1675,16 @@ export function useEarnDashboard(params: {
 
       if (!submittedOk) return false;
 
+      // Permanently lock completed task/campaign in reactive state & Firestore user docs
+      mergeCompletedIds([task.id, campaignId, `campaign_${campaignId}`]);
+      if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
+        void fsService.recordCompletedCampaignIdsForUser({
+          uid: resolvedUid,
+          taskId: task.id,
+          campaignId,
+        });
+      }
+
       // Live wallet & daily limit update (zero reload)
       setWalletState((current) => {
         const nextCounts = { ...current.dailyTaskCounts };
@@ -1530,6 +1699,8 @@ export function useEarnDashboard(params: {
             todayCompletedTasks: nextToday,
             todayLastActiveDate: todayDate,
             dailyTaskCounts: stringCounts,
+            pendingEarningsDeltaPKR: reward,
+            pendingTasksDelta: 1,
             deviceId,
           });
         }
@@ -1623,6 +1794,7 @@ export function useEarnDashboard(params: {
       supportInfo,
       rolloverDailyLimitsIfNeeded,
       refreshEarnFeedAndSubmissions,
+      mergeCompletedIds,
     ]
   );
 
@@ -1786,6 +1958,7 @@ export function useEarnDashboard(params: {
   return {
     tasks: availableTasks,
     allTasks: tasks,
+    completedTaskIds,
     activeBannerAds,
     selectedCategory,
     setSelectedCategory,
