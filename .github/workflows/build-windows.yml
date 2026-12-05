@@ -42,16 +42,56 @@ jobs:
       - name: Ensure Electron Main Entry Exists
         shell: bash
         run: |
+          mkdir -p electron
+          if [ ! -f "electron/preload.cjs" ]; then
+            cat << 'EOF' > electron/preload.cjs
+          const { contextBridge } = require('electron');
+          contextBridge.exposeInMainWorld('electronAPI', {
+            isElectron: true,
+            platform: process.platform,
+          });
+          EOF
+          fi
           if [ ! -f "electron/main.cjs" ] && [ ! -f "electron/main.js" ]; then
-            mkdir -p electron
             cat << 'EOF' > electron/main.cjs
-          const { app, BrowserWindow, shell } = require('electron');
+          const { app, BrowserWindow, session, shell } = require('electron');
           const path = require('path');
           const fs = require('fs');
 
           const LIVE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
+          const SESSION_PARTITION = 'persist:bosssocial';
+          const CHROME_WIN_UA =
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+          app.userAgentFallback = CHROME_WIN_UA;
+
+          function isOAuthOrInternalUrl(rawUrl) {
+            if (!rawUrl || rawUrl === 'about:blank') return true;
+            if (rawUrl.startsWith(LIVE_URL) || rawUrl.startsWith('file://')) return true;
+            try {
+              const host = new URL(rawUrl).hostname.toLowerCase();
+              return (
+                host === 'accounts.google.com' ||
+                host.endsWith('.accounts.google.com') ||
+                host === 'apis.google.com' ||
+                host === 'oauth2.googleapis.com' ||
+                host.endsWith('.firebaseapp.com') ||
+                host.endsWith('.web.app') ||
+                host.endsWith('.googleusercontent.com')
+              );
+            } catch {
+              return false;
+            }
+          }
 
           function createWindow() {
+            const ses = session.fromPartition(SESSION_PARTITION);
+            ses.setUserAgent(CHROME_WIN_UA);
+            ses.webRequest.onBeforeSendHeaders((details, cb) => {
+              cb({ requestHeaders: { ...details.requestHeaders, 'User-Agent': CHROME_WIN_UA } });
+            });
+            ses.clearCache().catch(() => {});
+
+            const preloadPath = path.join(__dirname, 'preload.cjs');
             const win = new BrowserWindow({
               width: 1280,
               height: 820,
@@ -63,23 +103,44 @@ jobs:
               webPreferences: {
                 nodeIntegration: false,
                 contextIsolation: true,
-                partition: 'persist:bosssocial'
+                partition: SESSION_PARTITION,
+                ...(fs.existsSync(preloadPath) ? { preload: preloadPath } : {})
               }
             });
+            win.webContents.setUserAgent(CHROME_WIN_UA);
 
             const localIndex = path.join(__dirname, '..', 'dist', 'index.html');
-            win.loadURL(LIVE_URL).catch(() => {
+            win.loadURL(`${LIVE_URL}/?t=${Date.now()}`, { userAgent: CHROME_WIN_UA }).catch(() => {
               if (fs.existsSync(localIndex)) win.loadFile(localIndex);
             });
-            win.webContents.on('did-fail-load', () => {
-              if (fs.existsSync(localIndex)) win.loadFile(localIndex);
+            win.webContents.on('did-fail-load', (_e, code, _d, url, isMain) => {
+              if (isMain && code !== -3 && url && url.startsWith('http') && fs.existsSync(localIndex)) {
+                win.loadFile(localIndex);
+              }
             });
             win.webContents.setWindowOpenHandler(({ url }) => {
-              if (url.startsWith(LIVE_URL) || url.startsWith('file://') || url.includes('google.com')) {
-                return { action: 'allow' };
+              if (isOAuthOrInternalUrl(url)) {
+                return {
+                  action: 'allow',
+                  overrideBrowserWindowOptions: {
+                    width: 520,
+                    height: 680,
+                    parent: win,
+                    autoHideMenuBar: true,
+                    backgroundColor: '#071917',
+                    webPreferences: {
+                      nodeIntegration: false,
+                      contextIsolation: true,
+                      partition: SESSION_PARTITION
+                    }
+                  }
+                };
               }
-              shell.openExternal(url);
+              shell.openExternal(url).catch(() => {});
               return { action: 'deny' };
+            });
+            win.webContents.on('did-create-window', (childWin) => {
+              childWin.webContents.setUserAgent(CHROME_WIN_UA);
             });
           }
 

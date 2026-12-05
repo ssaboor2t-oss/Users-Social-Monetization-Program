@@ -67,17 +67,46 @@ function isCapacitorNativeAndroid(): boolean {
   }
 }
 
+interface ElectronRuntimeWindow extends Window {
+  electronAPI?: { isElectron?: boolean; platform?: string };
+  process?: { versions?: { electron?: string } };
+  google?: {
+    accounts?: {
+      id?: {
+        initialize: (config: {
+          client_id: string;
+          callback: (response: { credential?: string }) => void;
+          auto_select?: boolean;
+          cancel_on_tap_outside?: boolean;
+          use_fedcm_for_prompt?: boolean;
+        }) => void;
+        prompt: () => void;
+        cancel: () => void;
+      };
+    };
+  };
+}
+
+function isElectronDesktop(): boolean {
+  if (typeof window !== 'undefined') {
+    const win = window as ElectronRuntimeWindow;
+    if (win.electronAPI?.isElectron) return true;
+    if (win.process?.versions?.electron) return true;
+  }
+  if (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron')) {
+    return true;
+  }
+  return false;
+}
+
 function getRuntimePlatform(): 'android_apk' | 'windows_exe' | 'web' {
   if (isCapacitorNativeAndroid()) return 'android_apk';
-  if (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron')) {
-    return 'windows_exe';
-  }
+  if (isElectronDesktop()) return 'windows_exe';
   return 'web';
 }
 
-function isDesktopOrFileWrapper(): boolean {
+function isFileOrCustomSchemeWrapper(): boolean {
   if (typeof window === 'undefined') return false;
-  if (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron')) return true;
   const proto = window.location.protocol;
   const host = window.location.hostname;
   return (
@@ -317,6 +346,92 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
+  // Secondary 1-click Google One-Tap (gsi/client) on Web & Electron over HTTPS when signed out
+  useEffect(() => {
+    if (
+      isAuthLoading ||
+      firebaseUser ||
+      isCapacitorNativeAndroid() ||
+      typeof window === 'undefined' ||
+      window.location.protocol !== 'https:'
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const win = window as ElectronRuntimeWindow;
+
+    const initOneTap = () => {
+      if (cancelled) return;
+      const gsi = win.google?.accounts?.id;
+      if (!gsi) return;
+      try {
+        gsi.initialize({
+          client_id: GOOGLE_WEB_CLIENT_ID,
+          auto_select: false,
+          cancel_on_tap_outside: true,
+          use_fedcm_for_prompt: false,
+          callback: (response: { credential?: string }) => {
+            const idToken = response?.credential;
+            if (!idToken || cancelled) return;
+            void (async () => {
+              try {
+                await authPersistenceReady;
+                await setPersistence(auth, browserLocalPersistence).catch(() => {});
+                const credential = GoogleAuthProvider.credential(idToken);
+                const cred = await signInWithCredential(auth, credential);
+                if (cred.user?.emailVerified && !cancelled) {
+                  setFirebaseUser(cred.user);
+                  if (cred.user.email) {
+                    storage.mapEmailToUid(cred.user.email, cred.user.uid);
+                  }
+                  await syncFirebaseUserToFirestore(cred.user);
+                }
+              } catch (err) {
+                if (!cancelled) {
+                  console.warn(
+                    'Google One-Tap sign-in notice:',
+                    err instanceof Error ? err.message : String(err)
+                  );
+                }
+              }
+            })();
+          },
+        });
+      } catch {
+        // Non-fatal if One-Tap is unavailable in this environment
+      }
+    };
+
+    if (win.google?.accounts?.id) {
+      initOneTap();
+    } else {
+      const existingScript = document.querySelector<HTMLScriptElement>(
+        'script[src^="https://accounts.google.com/gsi/client"]'
+      );
+      if (existingScript) {
+        existingScript.addEventListener('load', initOneTap, { once: true });
+      } else {
+        const script = document.createElement('script');
+        script.src = 'https://accounts.google.com/gsi/client';
+        script.async = true;
+        script.defer = true;
+        script.onload = initOneTap;
+        script.onerror = () => {};
+        document.head.appendChild(script);
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      try {
+        win.google?.accounts?.id?.cancel();
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+  }, [firebaseUser, isAuthLoading]);
+
   const signInWithGooglePopup = useCallback(async (): Promise<UserCredential> => {
     setAuthRedirectError(null);
     await authPersistenceReady;
@@ -342,8 +457,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return cred;
     }
 
-    // 2. Windows Electron .exe / file:// wrapper: Redirect flow
-    if (isDesktopOrFileWrapper()) {
+    // 2. Windows Electron .exe: Try OAuth popup inside shared persist:bosssocial window,
+    // with automatic fallback to redirect flow if popup is blocked or unsupported.
+    if (isElectronDesktop()) {
+      try {
+        const cred = await signInWithPopup(auth, googleProvider);
+        if (cred.user?.emailVerified) {
+          setFirebaseUser(cred.user);
+          if (cred.user.email) {
+            storage.mapEmailToUid(cred.user.email, cred.user.uid);
+          }
+          await syncFirebaseUserToFirestore(cred.user);
+        }
+        return cred;
+      } catch (popupErr) {
+        const code =
+          typeof popupErr === 'object' && popupErr !== null && 'code' in popupErr
+            ? String((popupErr as { code?: unknown }).code || '')
+            : '';
+        // If user explicitly closed the popup, do not hijack with redirect
+        if (code === 'auth/popup-closed-by-user') {
+          throw popupErr;
+        }
+        const shouldFallbackToRedirect =
+          code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/cancelled-popup-request' ||
+          code === 'auth/web-storage-unsupported' ||
+          isFileOrCustomSchemeWrapper();
+
+        if (!shouldFallbackToRedirect) {
+          throw popupErr;
+        }
+
+        await signInWithRedirect(auth, googleProvider);
+        return new Promise(() => {});
+      }
+    }
+
+    // 3. Local file:// or custom scheme wrapper: Redirect flow
+    if (isFileOrCustomSchemeWrapper()) {
       try {
         const redirectRes = await getRedirectResult(auth);
         if (redirectRes?.user) {
@@ -363,7 +516,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return new Promise(() => {});
     }
 
-    // 3. Standard Web: Popup flow
+    // 4. Standard Web: Popup flow
     const cred = await signInWithPopup(auth, googleProvider);
     if (cred.user?.emailVerified) {
       setFirebaseUser(cred.user);
