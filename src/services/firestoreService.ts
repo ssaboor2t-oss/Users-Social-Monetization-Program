@@ -50,6 +50,9 @@ export interface FsPricingPlan {
   dailyLimit: number;
   dailyLimitPerUser?: number;
   userSharePKR: number;
+  earnerRewardPKR?: number;
+  userRewardPKR?: number;
+  rewardPKR?: number;
   isActive: boolean;
 }
 
@@ -320,6 +323,17 @@ const PRICING_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour localStorage cache
 let pricingInFlightPromise: Promise<FsPricingPlan[]> | null = null;
 
 function mapRawToPricingPlan(id: string, raw: Record<string, unknown>): FsPricingPlan {
+  const earnerRewardPKR = safeNum(raw.earnerRewardPKR, 0);
+  const userRewardPKR = safeNum(raw.userRewardPKR, 0);
+  const rewardPKR = safeNum(raw.rewardPKR, 0);
+  const explicitEarnerShare = safeNum(
+    raw.earnerRewardPKR ??
+      raw.userRewardPKR ??
+      raw.rewardPKR ??
+      raw.userSharePKR ??
+      raw.earnerSharePKR,
+    0
+  );
   return {
     id,
     platform: safeStr(raw.platform, 'youtube'),
@@ -336,7 +350,10 @@ function mapRawToPricingPlan(id: string, raw: Record<string, unknown>): FsPricin
     dailyLimit: safeNum(raw.dailyLimit, 0),
     dailyLimitPerUser:
       typeof raw.dailyLimitPerUser === 'number' ? raw.dailyLimitPerUser : undefined,
-    userSharePKR: safeNum(raw.userSharePKR ?? raw.earnerSharePKR, 0),
+    userSharePKR: explicitEarnerShare,
+    earnerRewardPKR: earnerRewardPKR > 0 ? earnerRewardPKR : undefined,
+    userRewardPKR: userRewardPKR > 0 ? userRewardPKR : undefined,
+    rewardPKR: rewardPKR > 0 ? rewardPKR : undefined,
     isActive: raw.isActive !== false,
   };
 }
@@ -345,7 +362,13 @@ function extractPlansFromCollectionSnapshot(
   docs: { id: string; data: () => Record<string, unknown> }[]
 ): FsPricingPlan[] {
   const byId = new Map<string, FsPricingPlan>();
-  for (const d of docs) {
+  // Process `live_rates` last so platformSettings/live_rates always wins over platformSettings/main
+  const orderedDocs = [...docs].sort((a, b) => {
+    const rank = (docId: string) =>
+      docId === 'live_rates' ? 2 : docId === 'main' ? 1 : 0;
+    return rank(a.id) - rank(b.id);
+  });
+  for (const d of orderedDocs) {
     const raw = d.data();
     const nestedLists = [raw.plans, raw.catalog, raw.services, raw.rates, raw.pricing];
     let parsedNested = false;
@@ -376,6 +399,9 @@ function extractPlansFromCollectionSnapshot(
       (typeof raw.ratePerActionPKR === 'number' ||
         typeof raw.basePricePKR === 'number' ||
         typeof raw.userSharePKR === 'number' ||
+        typeof raw.earnerRewardPKR === 'number' ||
+        typeof raw.userRewardPKR === 'number' ||
+        typeof raw.rewardPKR === 'number' ||
         typeof raw.rate === 'number')
     ) {
       byId.set(d.id, mapRawToPricingPlan(d.id, raw));
@@ -470,6 +496,16 @@ function mergeLiveRateCollections(): FsPricingPlan[] {
           ratePerActionPKR: plan.ratePerActionPKR > 0 ? plan.ratePerActionPKR : prev.ratePerActionPKR,
           basePricePKR: plan.basePricePKR > 0 ? plan.basePricePKR : prev.basePricePKR,
           userSharePKR: plan.userSharePKR > 0 ? plan.userSharePKR : prev.userSharePKR,
+          earnerRewardPKR:
+            plan.earnerRewardPKR && plan.earnerRewardPKR > 0
+              ? plan.earnerRewardPKR
+              : prev.earnerRewardPKR,
+          userRewardPKR:
+            plan.userRewardPKR && plan.userRewardPKR > 0
+              ? plan.userRewardPKR
+              : prev.userRewardPKR,
+          rewardPKR:
+            plan.rewardPKR && plan.rewardPKR > 0 ? plan.rewardPKR : prev.rewardPKR,
           taxPercent: plan.taxPercent !== undefined ? plan.taxPercent : prev.taxPercent,
           dailyLimit: plan.dailyLimit > 0 ? plan.dailyLimit : prev.dailyLimit,
           dailyLimitPerUser:
@@ -581,7 +617,7 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
           platform: safeStr(raw.platform, 'youtube'),
           targetQuantity: safeNum(raw.targetQuantity, 1000),
           currentProgress: safeNum(raw.currentProgress ?? raw.completedCount, 0),
-          userRewardPKR: safeNum(raw.userRewardPKR, 0),
+          userRewardPKR: safeNum(raw.userRewardPKR ?? raw.rewardPKR ?? raw.earnerRewardPKR, 0),
           status: safeStr(raw.status, 'active'),
           autoHidden: Boolean(raw.autoHidden),
           isBoostedCampaign: Boolean(raw.isBoostedCampaign),

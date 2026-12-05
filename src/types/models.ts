@@ -922,23 +922,41 @@ export function pickRandomTargetUrl(
 }
 
 export function calculateEarnerTaskRewardPKR(params: {
+  earnerRewardPKR?: number | null;
+  liveUserRewardPKR?: number | null;
+  rewardPKR?: number | null;
   ratePerActionPKR?: number | null;
   userSharePKR?: number | null;
   userRewardPKR?: number | null;
   fallbackGroupRewardPKR?: number | null;
+  hasLiveCatalogMatch?: boolean;
 }): number {
-  const rate = typeof params.ratePerActionPKR === 'number' && params.ratePerActionPKR > 0 ? params.ratePerActionPKR : 0;
-  const fiftyPercentShare = rate > 0 ? Math.round(rate * 0.5 * 100) / 100 : 0;
-  const explicitShare =
-    typeof params.userSharePKR === 'number' && params.userSharePKR > 0 ? params.userSharePKR : 0;
-  const explicitFeedReward =
-    typeof params.userRewardPKR === 'number' && params.userRewardPKR > 0 ? params.userRewardPKR : 0;
-  const fallback =
-    typeof params.fallbackGroupRewardPKR === 'number' && params.fallbackGroupRewardPKR > 0
-      ? params.fallbackGroupRewardPKR
-      : 0;
+  const pos = (v?: number | null): number =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
 
-  const resolved = Math.max(fiftyPercentShare, explicitShare, explicitFeedReward) || fallback;
+  const liveExplicitReward =
+    pos(params.earnerRewardPKR) ||
+    pos(params.liveUserRewardPKR) ||
+    pos(params.rewardPKR) ||
+    pos(params.userSharePKR);
+
+  const rate = pos(params.ratePerActionPKR);
+  const fiftyPercentShare = rate > 0 ? Math.round(rate * 0.5 * 100) / 100 : 0;
+  const campaignFallbackReward = pos(params.userRewardPKR);
+  const groupFallback = pos(params.fallbackGroupRewardPKR);
+
+  // Live Admin pricing catalog ALWAYS overrides stale campaign reward values.
+  const resolved =
+    liveExplicitReward > 0
+      ? liveExplicitReward
+      : params.hasLiveCatalogMatch && fiftyPercentShare > 0
+        ? fiftyPercentShare
+        : campaignFallbackReward > 0
+          ? campaignFallbackReward
+          : fiftyPercentShare > 0
+            ? fiftyPercentShare
+            : groupFallback;
+
   return Math.max(MASTER_MIN_CLIP_REWARD_PKR, Math.round(resolved * 100) / 100);
 }
 

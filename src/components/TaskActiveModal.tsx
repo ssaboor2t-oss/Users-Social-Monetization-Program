@@ -19,6 +19,7 @@ import {
   EarningTask,
   TASK_CATEGORY_META,
   TaskCategory,
+  calculateEarnerTaskRewardPKR,
   supportsMultipleVideoLinks,
 } from '../types/models';
 import {
@@ -29,8 +30,25 @@ import {
   sha256File,
 } from '../utils/crypto';
 
+export interface LivePricingRateEntry {
+  id: string;
+  earnerRewardPKR?: number;
+  userRewardPKR?: number;
+  rewardPKR?: number;
+  userSharePKR?: number;
+  ratePerActionPKR?: number;
+}
+
+const COMBO_SPLIT_COUNTS: Record<string, number> = {
+  'yt-combo': 3,
+  'tt-combo': 3,
+  'ig-combo': 3,
+  'fb-combo': 3,
+};
+
 export interface TaskActiveModalProps {
   task: EarningTask;
+  pricingMap?: Record<string, LivePricingRateEntry>;
   hasLaunchedExternalLink: boolean;
   verificationError: string | null;
   onMarkExternalLinkOpened: () => void;
@@ -159,6 +177,7 @@ function resolveEmbeddedVideoPlayer(rawUrl: string, task: EarningTask): Embedded
 
 export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   task,
+  pricingMap,
   hasLaunchedExternalLink,
   verificationError,
   onMarkExternalLinkOpened,
@@ -169,6 +188,37 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   queueTotal,
   onSkip,
 }) => {
+  const displayRewardPkr = useMemo(() => {
+    if (!pricingMap || !task) return task.rewardPkr;
+    const svcKey = (task.serviceId || '').trim().toLowerCase();
+    const platKey = (task.platform || '').trim().toLowerCase();
+    const liveRate =
+      (svcKey ? pricingMap[svcKey] : undefined) ||
+      (svcKey
+        ? Object.values(pricingMap).find(
+            (p) =>
+              p.id.trim().toLowerCase().replace(/[\s_-]+/g, '') ===
+              svcKey.replace(/[\s_-]+/g, '')
+          )
+        : undefined) ||
+      (platKey ? pricingMap[platKey] : undefined);
+    if (!liveRate) return task.rewardPkr;
+    const base = calculateEarnerTaskRewardPKR({
+      earnerRewardPKR: liveRate.earnerRewardPKR,
+      liveUserRewardPKR: liveRate.userRewardPKR,
+      rewardPKR: liveRate.rewardPKR,
+      userSharePKR: liveRate.userSharePKR,
+      ratePerActionPKR: liveRate.ratePerActionPKR,
+      hasLiveCatalogMatch: true,
+    });
+    const comboCount =
+      task.id.includes('_part_') && COMBO_SPLIT_COUNTS[svcKey] ? COMBO_SPLIT_COUNTS[svcKey] : 0;
+    if (comboCount > 1) {
+      return Math.max(1, Math.round((base / comboCount) * 100) / 100);
+    }
+    return base;
+  }, [pricingMap, task]);
+
   const isVideoTask = useMemo(() => checkIsVideoViewTask(task), [task]);
   const playerInfo = useMemo(
     () => (isVideoTask ? resolveEmbeddedVideoPlayer(task.targetUrl, task) : null),
@@ -309,7 +359,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[11px] font-extrabold uppercase text-emerald-400">
-                {TASK_CATEGORY_META[task.category].titleEn} • +{formatPkr(task.rewardPkr)}
+                {TASK_CATEGORY_META[task.category].titleEn} • +{formatPkr(displayRewardPkr)}
               </p>
               {typeof queueTotal === 'number' && queueTotal > 0 && (
                 <span className="px-2 py-0.5 rounded-md bg-cyan-400/15 border border-cyan-400/35 text-[10px] font-extrabold text-cyan-300 tabular-nums">
@@ -557,15 +607,18 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
             disabled={!canVerify}
             onClick={() => {
               setSubmitting(true);
-              void onComplete(task, {
-                isInstalledOnDevice: appInstalledConfirmed,
-                screenshotHash: proofHash || undefined,
-                screenshotBase64: proofBase64 || undefined,
-              }).finally(() => setSubmitting(false));
+              void onComplete(
+                { ...task, rewardPkr: displayRewardPkr },
+                {
+                  isInstalledOnDevice: appInstalledConfirmed,
+                  screenshotHash: proofHash || undefined,
+                  screenshotBase64: proofBase64 || undefined,
+                }
+              ).finally(() => setSubmitting(false));
             }}
             className="flex-1 h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] text-xs font-extrabold transition cursor-pointer"
           >
-            {submitting ? 'Verifying SHA-256...' : `Verify & Claim ${formatPkr(task.rewardPkr)}`}
+            {submitting ? 'Verifying SHA-256...' : `Verify & Claim ${formatPkr(displayRewardPkr)}`}
           </button>
         </div>
       </div>

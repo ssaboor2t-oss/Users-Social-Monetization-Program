@@ -548,57 +548,145 @@ export function useEarnDashboard(params: {
     setActiveBannerAds([]);
   }, [userId]);
 
-  const syncLimitsFromPricingPlans = useCallback((plans: adminApi.PricingPlanDto[]) => {
-    if (!plans.length) return;
-    pricingPlansRef.current = plans;
-    const base = walletRef.current;
-    const updatedMax = { ...base.dailyLimitMaxMap };
-    const updatedReward = { ...base.dailyRewardMap };
-    const primaryAssigned = new Set<DailyLimitGroup>();
-    const ordered = [...plans].sort(
-      (a, b) => Number(isPrimaryGroupPlan(a.id)) - Number(isPrimaryGroupPlan(b.id))
-    );
+  const [pricingMap, setPricingMap] = useState<Record<string, adminApi.PricingPlanDto>>({});
 
-    ordered.forEach((plan) => {
-      const group = mapSingleTaskPlanToGroup(plan.id);
-      if (!group) return;
-      const primary = isPrimaryGroupPlan(plan.id);
-      if (primaryAssigned.has(group) && !primary) return;
-      const liveLimit = plan.dailyLimitPerUser ?? plan.dailyLimit ?? 0;
-      if (liveLimit > 0) updatedMax[group] = liveLimit;
-      updatedReward[group] = calculateEarnerTaskRewardPKR({
-        ratePerActionPKR: plan.ratePerActionPKR,
-        userSharePKR: plan.userSharePKR,
-        fallbackGroupRewardPKR: updatedReward[group],
+  const COMBO_PART_COUNTS: Record<string, number> = useMemo(
+    () => ({
+      'yt-combo': 3,
+      'tt-combo': 3,
+      'ig-combo': 3,
+      'fb-combo': 3,
+    }),
+    []
+  );
+
+  const findLivePricingPlan = useCallback(
+    (
+      plans: readonly adminApi.PricingPlanDto[],
+      serviceId?: string | null,
+      platform?: string | null
+    ): adminApi.PricingPlanDto | undefined => {
+      const svc = (serviceId || '').trim().toLowerCase();
+      if (svc) {
+        const exact = plans.find((p) => p.id.trim().toLowerCase() === svc);
+        if (exact) return exact;
+        const normSvc = svc.replace(/[\s_-]+/g, '');
+        const normalized = plans.find(
+          (p) => p.id.trim().toLowerCase().replace(/[\s_-]+/g, '') === normSvc
+        );
+        if (normalized) return normalized;
+      }
+      const plat = (platform || '').trim().toLowerCase();
+      if (plat) {
+        const byPlatId = plans.find((p) => p.id.trim().toLowerCase() === plat);
+        if (byPlatId) return byPlatId;
+      }
+      return undefined;
+    },
+    []
+  );
+
+  const resolveLiveEarnerRewardForTask = useCallback(
+    (params: {
+      plans: readonly adminApi.PricingPlanDto[];
+      serviceId?: string | null;
+      platform?: string | null;
+      limitGroup: DailyLimitGroup;
+      rewardMap: Record<DailyLimitGroup, number>;
+      campaignFallbackReward?: number | null;
+      isSplitComboPart?: boolean;
+    }): number => {
+      const svcLower = (params.serviceId || '').trim().toLowerCase();
+      const matchedPlan = findLivePricingPlan(params.plans, params.serviceId, params.platform);
+      const matchedType = findCampaignTypeByServiceId(params.serviceId || '');
+      const baseReward = calculateEarnerTaskRewardPKR({
+        earnerRewardPKR: matchedPlan?.earnerRewardPKR,
+        liveUserRewardPKR: matchedPlan?.userRewardPKR,
+        rewardPKR: matchedPlan?.rewardPKR,
+        userSharePKR: matchedPlan?.userSharePKR,
+        ratePerActionPKR: matchedPlan?.ratePerActionPKR ?? matchedType?.basePricePkr,
+        userRewardPKR: matchedPlan ? undefined : params.campaignFallbackReward,
+        fallbackGroupRewardPKR: params.rewardMap[params.limitGroup],
+        hasLiveCatalogMatch: Boolean(matchedPlan),
       });
-      if (primary) primaryAssigned.add(group);
-    });
+      const comboCount = params.isSplitComboPart ? COMBO_PART_COUNTS[svcLower] || 0 : 0;
+      if (comboCount > 1) {
+        return Math.max(1, roundPkr(baseReward / comboCount));
+      }
+      return baseReward;
+    },
+    [COMBO_PART_COUNTS, findLivePricingPlan]
+  );
 
-    setWalletState((current) => ({
-      ...current,
-      dailyLimitMaxMap: updatedMax,
-      dailyRewardMap: updatedReward,
-    }));
+  const syncLimitsFromPricingPlans = useCallback(
+    (plans: adminApi.PricingPlanDto[]) => {
+      if (!plans.length) return;
+      pricingPlansRef.current = plans;
+      const nextPricingMap: Record<string, adminApi.PricingPlanDto> = {};
+      plans.forEach((p) => {
+        const key = (p.id || '').trim().toLowerCase();
+        if (key) nextPricingMap[key] = p;
+      });
+      setPricingMap(nextPricingMap);
 
-    setTasks((prevTasks) =>
-      prevTasks.map((t) => {
-        const matchedPlan = plans.find((p) => p.id.toLowerCase() === t.serviceId.toLowerCase());
-        const matchedType = findCampaignTypeByServiceId(t.serviceId);
-        const share = updatedReward[t.dailyLimitGroup];
-        const nextReward = calculateEarnerTaskRewardPKR({
-          ratePerActionPKR: matchedPlan?.ratePerActionPKR ?? matchedType?.basePricePkr,
-          userSharePKR: matchedPlan?.userSharePKR,
-          userRewardPKR: matchedPlan ? undefined : t.rewardPkr,
-          fallbackGroupRewardPKR: share,
+      const base = walletRef.current;
+      const updatedMax = { ...base.dailyLimitMaxMap };
+      const updatedReward = { ...base.dailyRewardMap };
+      const primaryAssigned = new Set<DailyLimitGroup>();
+      const ordered = [...plans].sort(
+        (a, b) => Number(isPrimaryGroupPlan(a.id)) - Number(isPrimaryGroupPlan(b.id))
+      );
+
+      ordered.forEach((plan) => {
+        const group = mapSingleTaskPlanToGroup(plan.id);
+        if (!group) return;
+        const primary = isPrimaryGroupPlan(plan.id);
+        if (primaryAssigned.has(group) && !primary) return;
+        const liveLimit = plan.dailyLimitPerUser ?? plan.dailyLimit ?? 0;
+        if (liveLimit > 0) updatedMax[group] = liveLimit;
+        updatedReward[group] = calculateEarnerTaskRewardPKR({
+          earnerRewardPKR: plan.earnerRewardPKR,
+          liveUserRewardPKR: plan.userRewardPKR,
+          rewardPKR: plan.rewardPKR,
+          ratePerActionPKR: plan.ratePerActionPKR,
+          userSharePKR: plan.userSharePKR,
+          fallbackGroupRewardPKR: updatedReward[group],
+          hasLiveCatalogMatch: true,
+        });
+        if (primary) primaryAssigned.add(group);
+      });
+
+      setWalletState((current) => ({
+        ...current,
+        dailyLimitMaxMap: updatedMax,
+        dailyRewardMap: updatedReward,
+      }));
+
+      const remapTaskWithLiveRate = (t: EarningTask): EarningTask => {
+        const svcLower = (t.serviceId || '').trim().toLowerCase();
+        const isSplitComboPart =
+          t.id.includes('_part_') && Boolean(COMBO_PART_COUNTS[svcLower]);
+        const nextReward = resolveLiveEarnerRewardForTask({
+          plans,
+          serviceId: t.serviceId,
+          platform: t.platform,
+          limitGroup: t.dailyLimitGroup,
+          rewardMap: updatedReward,
+          campaignFallbackReward: t.rewardPkr,
+          isSplitComboPart,
         });
         return {
           ...t,
           rewardPkr: nextReward,
           payoutBreakdownNote: null,
         };
-      })
-    );
-  }, []);
+      };
+
+      setTasks((prevTasks) => prevTasks.map(remapTaskWithLiveRate));
+      setActiveTask((prevActive) => (prevActive ? remapTaskWithLiveRate(prevActive) : null));
+    },
+    [COMBO_PART_COUNTS, resolveLiveEarnerRewardForTask]
+  );
 
   const applyActiveFeedCampaigns = useCallback((feedItems: fsService.FsActiveFeedCampaign[]) => {
     hasFirestoreFeedRef.current = true;
@@ -671,15 +759,15 @@ export function useEarnDashboard(params: {
         const svcLower = (item.serviceId || '').toLowerCase().trim();
         const category = resolveTaskCategory(item.serviceId, item.platform);
         const limitGroup = mapServiceToLimitGroup(item.serviceId, category);
-        const planDto = pricingPlansRef.current.find(
-          (p) => p.id.toLowerCase() === svcLower
-        );
         const matchedType = findCampaignTypeByServiceId(item.serviceId);
-        const reward = calculateEarnerTaskRewardPKR({
-          ratePerActionPKR: planDto?.ratePerActionPKR ?? matchedType?.basePricePkr,
-          userSharePKR: planDto?.userSharePKR,
-          userRewardPKR: item.userRewardPKR,
-          fallbackGroupRewardPKR: w.dailyRewardMap[limitGroup],
+        const reward = resolveLiveEarnerRewardForTask({
+          plans: pricingPlansRef.current,
+          serviceId: item.serviceId,
+          platform: item.platform,
+          limitGroup,
+          rewardMap: w.dailyRewardMap,
+          campaignFallbackReward: item.userRewardPKR,
+          isSplitComboPart: false,
         });
         const isGift =
           item.isGiftCampaign ||
@@ -1163,16 +1251,16 @@ export function useEarnDashboard(params: {
               const targetUrl = safeStr(c.targetUrl);
               const category = resolveTaskCategory(svcId, plat);
               const limitGroup = mapServiceToLimitGroup(svcId, category);
-              const planDto = pricingPlansRef.current.find(
-                (p) => p.id.toLowerCase() === svcId.toLowerCase()
-              );
               const matchedType = findCampaignTypeByServiceId(svcId);
               const apiReward = safeNum(c.userRewardPKR, 0);
-              const reward = calculateEarnerTaskRewardPKR({
-                ratePerActionPKR: planDto?.ratePerActionPKR ?? matchedType?.basePricePkr,
-                userSharePKR: planDto?.userSharePKR,
-                userRewardPKR: apiReward,
-                fallbackGroupRewardPKR: w.dailyRewardMap[limitGroup],
+              const reward = resolveLiveEarnerRewardForTask({
+                plans: pricingPlansRef.current,
+                serviceId: svcId,
+                platform: plat,
+                limitGroup,
+                rewardMap: w.dailyRewardMap,
+                campaignFallbackReward: apiReward,
+                isSplitComboPart: false,
               });
               const payMethod = safeStr(c.paymentMethod);
               const isGift =
@@ -1729,7 +1817,18 @@ export function useEarnDashboard(params: {
       const todayDate = currentPktDateString();
       const campaignPlatform = resolveTaskPlatform(task);
       const campaignMetric = resolveTaskMetric(task);
-      const reward = task.rewardPkr;
+      const svcLowerForSubmit = (task.serviceId || '').trim().toLowerCase();
+      const isSplitComboSubmit =
+        task.id.includes('_part_') && Boolean(COMBO_PART_COUNTS[svcLowerForSubmit]);
+      const reward = resolveLiveEarnerRewardForTask({
+        plans: pricingPlansRef.current,
+        serviceId: task.serviceId,
+        platform: task.platform,
+        limitGroup: task.dailyLimitGroup,
+        rewardMap: walletRef.current.dailyRewardMap,
+        campaignFallbackReward: task.rewardPkr,
+        isSplitComboPart: isSplitComboSubmit,
+      });
 
       let submittedOk = false;
 
@@ -2114,6 +2213,7 @@ export function useEarnDashboard(params: {
     walletState,
     supportInfo,
     platformSettings,
+    pricingMap,
     freeMonetizationEnabled,
     freePackageLimit,
     activeTask,

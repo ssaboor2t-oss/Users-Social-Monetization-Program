@@ -851,6 +851,7 @@ export const App: React.FC = () => {
             onSelectCategory={earn.setSelectedCategory}
             walletState={earn.walletState}
             activeTask={earn.activeTask}
+            pricingMap={earn.pricingMap}
             hasLaunchedExternalLink={earn.hasLaunchedExternalLink}
             onMarkExternalLinkOpened={() => earn.setHasLaunchedExternalLink(true)}
             verificationError={earn.verificationError}

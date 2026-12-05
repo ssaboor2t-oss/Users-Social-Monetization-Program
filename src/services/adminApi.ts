@@ -162,6 +162,9 @@ export interface PricingPlanDto {
   dailyLimit?: number;
   dailyLimitPerUser?: number;
   userSharePKR?: number;
+  earnerRewardPKR?: number;
+  userRewardPKR?: number;
+  rewardPKR?: number;
   isActive?: boolean;
   description?: string;
 }

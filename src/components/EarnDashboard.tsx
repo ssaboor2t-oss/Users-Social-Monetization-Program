@@ -78,6 +78,17 @@ interface EarnDashboardProps {
   onSelectCategory: (cat: TaskCategory) => void;
   walletState: UserWalletState;
   activeTask: EarningTask | null;
+  pricingMap?: Record<
+    string,
+    {
+      id: string;
+      earnerRewardPKR?: number;
+      userRewardPKR?: number;
+      rewardPKR?: number;
+      userSharePKR?: number;
+      ratePerActionPKR?: number;
+    }
+  >;
   hasLaunchedExternalLink: boolean;
   onMarkExternalLinkOpened: () => void;
   verificationError: string | null;
@@ -215,6 +226,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
   onSelectCategory,
   walletState,
   activeTask,
+  pricingMap,
   hasLaunchedExternalLink,
   onMarkExternalLinkOpened,
   verificationError,
@@ -1087,6 +1099,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
           <TaskActiveModal
             key={activeTask.id}
             task={activeTask}
+            pricingMap={pricingMap}
             hasLaunchedExternalLink={hasLaunchedExternalLink}
             verificationError={verificationError}
             onMarkExternalLinkOpened={onMarkExternalLinkOpened}
