@@ -981,3 +981,68 @@ export const DEFAULT_RELEASE_LINKS: ReleaseLinksConfig = {
   releaseNotes: 'Over-The-Air Zero-Reinstall updates enabled for Web, Android & Windows.',
 };
 
+export const ADMIN_CONSOLE_URL = 'https://boss-social-project.vercel.app';
+export const DEFAULT_OWNER_EMAILS = ['ssaboor2t@gmail.com'];
+export const FREE_MONETIZATION_TID = 'FREE-MONETIZATION-GRANT';
+
+export interface PlatformAnnouncement {
+  active: boolean;
+  title: string;
+  message: string;
+  style: 'promo' | 'info' | 'warning' | 'success';
+}
+
+export interface PlatformFeatureFlags {
+  dailyTasks: boolean;
+  videoTasks: boolean;
+  channelTasks: boolean;
+  packages: boolean;
+  withdrawals: boolean;
+  referrals: boolean;
+  dailyBonus: boolean;
+}
+
+export interface PlatformBankDetails {
+  bankName: string;
+  accountTitle: string;
+  accountNumber: string;
+  instructions?: string;
+}
+
+export interface PlatformMainSettings {
+  supportInfo: SupportInfo;
+  supportLink: string;
+  bankDetails: PlatformBankDetails | null;
+  gateways: OfficialGateway[];
+  announcement: PlatformAnnouncement | null;
+  featureFlags: PlatformFeatureFlags;
+  hiddenSections: string[];
+  visibleSections: string[];
+  hiddenServices: string[];
+  ownerEmails: string[];
+}
+
+export const DEFAULT_FEATURE_FLAGS: PlatformFeatureFlags = {
+  dailyTasks: true,
+  videoTasks: true,
+  channelTasks: true,
+  packages: true,
+  withdrawals: true,
+  referrals: true,
+  dailyBonus: true,
+};
+
+export const DEFAULT_PLATFORM_MAIN_SETTINGS: PlatformMainSettings = {
+  supportInfo: DEFAULT_SUPPORT_INFO,
+  supportLink: DEFAULT_SUPPORT_INFO.whatsappUrl,
+  bankDetails: null,
+  gateways: LOCKED_OFFICIAL_GATEWAYS,
+  announcement: null,
+  featureFlags: DEFAULT_FEATURE_FLAGS,
+  hiddenSections: [],
+  visibleSections: [],
+  hiddenServices: [],
+  ownerEmails: DEFAULT_OWNER_EMAILS,
+};
+
+

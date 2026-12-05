@@ -3,6 +3,7 @@ import {
   BadgeCheck,
   Check,
   Copy,
+  ExternalLink,
   Fingerprint,
   Headphones,
   Landmark,
@@ -15,8 +16,10 @@ import {
   UserCheck,
 } from 'lucide-react';
 import {
+  ADMIN_CONSOLE_URL,
   KycProfile,
   LOCKED_OFFICIAL_GATEWAYS,
+  OfficialGateway,
   ReleaseLinksConfig,
   SupportInfo,
 } from '../types/models';
@@ -25,6 +28,8 @@ import { NativeAppDownloads } from './NativeAppDownloads';
 
 interface SupportHubScreenProps {
   supportInfo: SupportInfo;
+  gateways?: OfficialGateway[];
+  isOwner?: boolean;
   userId: string;
   userName: string;
   userEmail: string;
@@ -43,6 +48,8 @@ interface SupportHubScreenProps {
 
 export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   supportInfo,
+  gateways,
+  isOwner = false,
   userId,
   userName,
   userEmail,
@@ -58,6 +65,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   onSignOut,
   onNotify,
 }) => {
+  const activeGateways = gateways && gateways.length > 0 ? gateways : LOCKED_OFFICIAL_GATEWAYS;
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -96,6 +104,27 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
           </div>
         </div>
 
+        {isOwner && (
+          <div className="mt-4 rounded-xl bg-amber-400/15 border border-amber-400/45 p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <BadgeCheck className="w-5 h-5 text-amber-400 shrink-0" />
+              <div>
+                <p className="text-xs font-extrabold text-amber-300">Official Owner / Admin</p>
+                <p className="text-[11px] text-amber-100/80">Verified platform owner session active</p>
+              </div>
+            </div>
+            <a
+              href={ADMIN_CONSOLE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-xs px-3 py-2 transition-colors"
+            >
+              <span>Open Admin Console</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        )}
+
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
           <a
             href={supportInfo.whatsappUrl}
@@ -104,7 +133,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
             className="flex items-center justify-center gap-2 rounded-xl bg-[#25D366] hover:bg-[#1fc25c] text-[#020617] font-extrabold text-xs sm:text-sm py-3 px-4 transition-colors text-center"
           >
             <MessageCircle className="w-4 h-4 shrink-0" />
-            <span className="truncate">WhatsApp Support: {supportInfo.whatsapp}</span>
+            <span className="truncate">Join Official WhatsApp Support</span>
           </a>
 
           <a
@@ -257,14 +286,14 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
       <section className="rounded-3xl bg-[#0B1221]/95 border border-white/[0.08] p-5 space-y-3 shadow-xl">
         <div className="flex items-center gap-2">
           <Landmark className="w-5 h-5 text-amber-400" />
-          <h3 className="text-sm font-bold text-white">Official Locked Receiving Accounts</h3>
+          <h3 className="text-sm font-bold text-white">Official Receiving Accounts (Live Sync)</h3>
         </div>
         <p className="text-xs text-slate-400">
-          Always verify the account title <span className="text-white font-semibold">Syed Saboor Nawab</span> before sending campaign deposits.
+          Always verify the account title shown below before sending campaign deposits.
         </p>
 
         <div className="grid md:grid-cols-3 gap-3">
-          {LOCKED_OFFICIAL_GATEWAYS.map((gw) => (
+          {activeGateways.map((gw) => (
             <div
               key={gw.id}
               className="rounded-xl bg-[#1E293B] border border-[#334155] p-3.5 flex flex-col justify-between gap-2"

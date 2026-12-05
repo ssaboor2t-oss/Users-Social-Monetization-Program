@@ -1375,7 +1375,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </span>
           </div>
           <p className="text-[11px] text-slate-500">
-            Support: WhatsApp 03355918981 • ssaboor2t@gmail.com
+            Official WhatsApp Support &amp; Help Desk • {`ssaboor2t@gmail.com`}
           </p>
         </div>
       </div>

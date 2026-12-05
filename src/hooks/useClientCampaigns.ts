@@ -6,6 +6,7 @@ import {
   ClientCampaign,
   DEFAULT_TAX_PERCENT,
   findCampaignTypeByServiceId,
+  FREE_MONETIZATION_TID,
   mapPlatformGroupToApiString,
   MASTER_BOOST_FEE_PKR,
   MAX_MULTI_VIDEO_LINKS,
@@ -131,55 +132,6 @@ export function calculateBasePricePKR(quantity: number, plan: ResolvedPlanConfig
   return roundPkr(quantity * plan.ratePerActionPKR);
 }
 
-const DEMO_INITIAL_CAMPAIGNS: ClientCampaign[] = [
-  {
-    id: 'CMP-8941',
-    type: CAMPAIGN_TYPES[3], // YT_SUBSCRIBERS
-    targetUrl: 'https://youtube.com/@PakTechLive',
-    targetCount: 1000,
-    deliveredCount: 620,
-    subtotalPkr: 1500,
-    taxPercent: 15,
-    taxPkr: 225,
-    isBoosted: true,
-    boostFeePkr: 150,
-    totalPricePkr: 1875,
-    chargedAmountPKR: 1875,
-    isGiftCampaign: false,
-    paymentMethod: 'Easypaisa Wallet',
-    senderAccountTitle: 'Syed Ahmad',
-    senderAccountNumber: '03011223344',
-    transactionId: 'EP-7831920',
-    receiptUploaded: true,
-    receiptUri: null,
-    status: CampaignStatus.RUNNING,
-    createdAtMillis: Date.now() - 3600_000,
-  },
-  {
-    id: 'CMP-9204',
-    type: CAMPAIGN_TYPES[1], // YT_VIEWS_60S
-    targetUrl: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
-    targetCount: 1000,
-    deliveredCount: 0,
-    subtotalPkr: 500,
-    taxPercent: 15,
-    taxPkr: 75,
-    isBoosted: false,
-    boostFeePkr: 0,
-    totalPricePkr: 575,
-    chargedAmountPKR: 575,
-    isGiftCampaign: false,
-    paymentMethod: 'Bank Islami Pakistan Limited',
-    senderAccountTitle: 'Ali Raza',
-    senderAccountNumber: '03099887766',
-    transactionId: 'BI-99238471',
-    receiptUploaded: true,
-    receiptUri: null,
-    status: CampaignStatus.PENDING_VERIFICATION,
-    createdAtMillis: Date.now() - 1800_000,
-  },
-];
-
 export function useClientCampaigns(params: {
   userId: string | null;
   userName: string | null;
@@ -188,6 +140,8 @@ export function useClientCampaigns(params: {
   isFirebaseUser: boolean;
   isActiveTab?: boolean;
   externalIsSuspended?: boolean;
+  freeMonetizationEnabled?: boolean;
+  freePackageLimit?: number;
 }) {
   const {
     userId,
@@ -197,6 +151,8 @@ export function useClientCampaigns(params: {
     isFirebaseUser,
     isActiveTab = false,
     externalIsSuspended = false,
+    freeMonetizationEnabled = false,
+    freePackageLimit,
   } = params;
 
   const [serverPricingPlans, setServerPricingPlans] = useState<adminApi.PricingPlanDto[]>([]);
@@ -217,9 +173,7 @@ export function useClientCampaigns(params: {
   const [showPaymentDialog, setShowPaymentDialog] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [autoApprovalState, setAutoApprovalState] = useState<AutoApprovalState>({ kind: 'idle' });
-  const [campaigns, setCampaigns] = useState<ClientCampaign[]>(() =>
-    userId ? [] : DEMO_INITIAL_CAMPAIGNS
-  );
+  const [campaigns, setCampaigns] = useState<ClientCampaign[]>([]);
 
   const pollingCancelRef = useRef(false);
   const fetchedCampaignsUidRef = useRef<string | null>(null);
@@ -231,7 +185,7 @@ export function useClientCampaigns(params: {
 
   useEffect(() => {
     fetchedCampaignsUidRef.current = null;
-    setCampaigns(userId ? [] : DEMO_INITIAL_CAMPAIGNS);
+    setCampaigns([]);
   }, [userId]);
 
   const resolvePlan = useCallback(
@@ -555,7 +509,7 @@ export function useClientCampaigns(params: {
 
   const openPaymentModal = useCallback(() => {
     if (isSuspended) {
-      setToastMessage('Account suspended: Support se rabta karein (03355918981 / ssaboor2t@gmail.com)');
+      setToastMessage('Account suspended: Official WhatsApp Support se rabta karein.');
       return;
     }
     const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
@@ -603,26 +557,59 @@ export function useClientCampaigns(params: {
       senderAccountNumber: string;
       senderAccountTitle: string;
       receiptUri: string | null;
+      isFreeGrant?: boolean;
     }) => {
       if (isSuspended) {
-        setToastMessage('Account suspended: Support se rabta karein (03355918981 / ssaboor2t@gmail.com)');
+        setToastMessage('Account suspended: Official WhatsApp Support se rabta karein.');
         return;
       }
-      if (!paramsSubmit.transactionId.trim()) {
+
+      const isFreeLaunch = Boolean(paramsSubmit.isFreeGrant) && freeMonetizationEnabled;
+      if (
+        isFreeLaunch &&
+        typeof freePackageLimit === 'number' &&
+        freePackageLimit > 0
+      ) {
+        const usedFreeCount = campaigns.filter(
+          (c) => c.transactionId === FREE_MONETIZATION_TID || c.isGiftCampaign
+        ).length;
+        if (usedFreeCount >= freePackageLimit) {
+          setToastMessage(
+            `Free package limit poori ho chuki hai (${usedFreeCount}/${freePackageLimit}).`
+          );
+          return;
+        }
+      }
+
+      const resolvedTid = isFreeLaunch
+        ? FREE_MONETIZATION_TID
+        : paramsSubmit.transactionId.trim();
+      const resolvedPaymentMethod = isFreeLaunch
+        ? 'Admin Free Grant'
+        : paramsSubmit.paymentMethod;
+      const resolvedSenderTitle = isFreeLaunch
+        ? (userName || userEmail || 'Free Monetization Member').trim()
+        : paramsSubmit.senderAccountTitle.trim() || 'Client Title';
+      const resolvedSenderNumber = isFreeLaunch
+        ? 'FREE-GRANT'
+        : paramsSubmit.senderAccountNumber.trim();
+
+      if (!resolvedTid) {
         setToastMessage('Please enter Transaction ID (TID)');
         return;
       }
-      if (!paramsSubmit.senderAccountNumber.trim()) {
+      if (!resolvedSenderNumber) {
         setToastMessage('Please enter your Sender Mobile/Account Number');
         return;
       }
 
       const orderedQuantity = Math.max(targetCount, activePlanConfig.minQuantity);
-      const subtotal = calculateBasePricePKR(orderedQuantity, activePlanConfig);
-      const taxPct = activePlanConfig.taxPercent;
-      const tax = roundPkr(subtotal * (taxPct / 100));
-      const boost = isBoosted ? MASTER_BOOST_FEE_PKR : 0;
-      const total = roundPkr(subtotal + tax + boost);
+      const rawSubtotal = calculateBasePricePKR(orderedQuantity, activePlanConfig);
+      const taxPct = isFreeLaunch ? 0 : activePlanConfig.taxPercent;
+      const subtotal = isFreeLaunch ? 0 : rawSubtotal;
+      const tax = isFreeLaunch ? 0 : roundPkr(rawSubtotal * (taxPct / 100));
+      const boost = isFreeLaunch ? 0 : isBoosted ? MASTER_BOOST_FEE_PKR : 0;
+      const total = isFreeLaunch ? 0 : roundPkr(subtotal + tax + boost);
       const localDocId = `cmp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
       const cleanedTargetUrls = normalizeTargetUrlsList(
@@ -645,13 +632,13 @@ export function useClientCampaigns(params: {
         boostFeePkr: boost,
         totalPricePkr: total,
         chargedAmountPKR: total,
-        isGiftCampaign: false,
-        paymentMethod: paramsSubmit.paymentMethod,
-        senderAccountTitle: paramsSubmit.senderAccountTitle.trim() || 'Client Title',
-        senderAccountNumber: paramsSubmit.senderAccountNumber.trim(),
-        transactionId: paramsSubmit.transactionId.trim(),
-        receiptUploaded: paramsSubmit.receiptUploaded,
-        receiptUri: paramsSubmit.receiptUri,
+        isGiftCampaign: isFreeLaunch,
+        paymentMethod: resolvedPaymentMethod,
+        senderAccountTitle: resolvedSenderTitle,
+        senderAccountNumber: resolvedSenderNumber,
+        transactionId: resolvedTid,
+        receiptUploaded: isFreeLaunch ? false : paramsSubmit.receiptUploaded,
+        receiptUri: isFreeLaunch ? null : paramsSubmit.receiptUri,
         status: CampaignStatus.PENDING_VERIFICATION,
         createdAtMillis: Date.now(),
       };
@@ -665,32 +652,35 @@ export function useClientCampaigns(params: {
         kind: 'polling',
         campaignId: newCampaign.id,
         transactionId: newCampaign.transactionId,
-        paymentMethod: paramsSubmit.paymentMethod,
+        paymentMethod: resolvedPaymentMethod,
         amountPkr: total,
         serviceTitle: selectedType.title,
         elapsedSeconds: 0,
-        totalWaitSeconds: 60,
-        statusMessage:
-          'Payment check ho rahi hai... Barah-e-karam 30 se 60 seconds intezar karein. Aapka order bank email verify hote hi khud ba khud Live ho jayega.',
+        totalWaitSeconds: isFreeLaunch ? 15 : 60,
+        statusMessage: isFreeLaunch
+          ? 'Free Monetization Grant campaign submit ho rahi hai (Rs. 0 • No TID required)...'
+          : 'Payment check ho rahi hai... Barah-e-karam 30 se 60 seconds intezar karein. Aapka order bank email verify hote hi khud ba khud Live ho jayega.',
       });
 
       const proofImage =
-        paramsSubmit.receiptUri && paramsSubmit.receiptUri.startsWith('data:image')
+        !isFreeLaunch && paramsSubmit.receiptUri && paramsSubmit.receiptUri.startsWith('data:image')
           ? paramsSubmit.receiptUri
           : `data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/proof_${newCampaign.transactionId}`;
 
-      const quote = await adminApi.fetchPricingQuote(
-        activePlanConfig.serviceId,
-        orderedQuantity,
-        isBoosted
-      );
-      if (quote) {
-        setServerQuote(quote);
-        const quotedTotal = quote.totalPayablePKR || quote.totalCostPKR || 0;
-        if (quotedTotal > 0) {
-          setAutoApprovalState((prev) =>
-            prev.kind === 'polling' ? { ...prev, amountPkr: roundPkr(quotedTotal) } : prev
-          );
+      if (!isFreeLaunch) {
+        const quote = await adminApi.fetchPricingQuote(
+          activePlanConfig.serviceId,
+          orderedQuantity,
+          isBoosted
+        );
+        if (quote) {
+          setServerQuote(quote);
+          const quotedTotal = quote.totalPayablePKR || quote.totalCostPKR || 0;
+          if (quotedTotal > 0) {
+            setAutoApprovalState((prev) =>
+              prev.kind === 'polling' ? { ...prev, amountPkr: roundPkr(quotedTotal) } : prev
+            );
+          }
         }
       }
 
@@ -715,17 +705,17 @@ export function useClientCampaigns(params: {
               chargedAmountPKR: total,
               clientName: userName || newCampaign.senderAccountTitle,
               clientEmail: userEmail || '',
-              paymentMethod: paramsSubmit.paymentMethod,
+              paymentMethod: resolvedPaymentMethod,
               transactionId: newCampaign.transactionId,
               senderAccountTitle: newCampaign.senderAccountTitle,
               senderAccountNumber: newCampaign.senderAccountNumber,
               paymentProofImage: proofImage,
               paymentReceiptUrl:
-                paramsSubmit.receiptUri && paramsSubmit.receiptUri.startsWith('http')
+                !isFreeLaunch && paramsSubmit.receiptUri && paramsSubmit.receiptUri.startsWith('http')
                   ? paramsSubmit.receiptUri
                   : undefined,
               isBoostedCampaign: isBoosted,
-              isGiftCampaign: false,
+              isGiftCampaign: isFreeLaunch,
               status: 'pending_approval',
               autoHidden: false,
             },
@@ -818,8 +808,9 @@ export function useClientCampaigns(params: {
                 kind: 'pending_manual',
                 campaignId: serverId,
                 transactionId: newCampaign.transactionId,
-                reason:
-                  "Aapka order 'Pending' par save kar liya gaya hai. Chunkay TID bank email se foran match nahi hui, yeh order Admin panel par chala gaya hai jahan Syed Saboor Nawab manual review kar ke approve karein ge.",
+                reason: isFreeLaunch
+                  ? "Aapki Free Monetization campaign (Rs. 0 • Admin Free Grant) successfully submit ho gayi hai aur Admin approval ke liye queue mein hai."
+                  : "Aapka order 'Pending' par save kar liya gaya hai. Chunkay TID bank email se foran match nahi hui, yeh order Admin panel par chala gaya hai jahan manual review kar ke approve kiya jaye ga.",
               }
             : prev
         );
@@ -827,6 +818,9 @@ export function useClientCampaigns(params: {
     },
     [
       isSuspended,
+      freeMonetizationEnabled,
+      freePackageLimit,
+      campaigns,
       targetCount,
       activePlanConfig,
       isBoosted,

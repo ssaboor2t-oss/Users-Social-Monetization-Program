@@ -1,4 +1,5 @@
 import {
+  addDoc,
   arrayUnion,
   collection,
   doc,
@@ -19,7 +20,19 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { currentPktDateString, safeNum, safeStr } from '../utils/crypto';
 import * as storage from '../utils/storage';
-import { DEFAULT_RELEASE_LINKS, ReleaseLinksConfig } from '../types/models';
+import {
+  DEFAULT_OWNER_EMAILS,
+  DEFAULT_PLATFORM_MAIN_SETTINGS,
+  DEFAULT_RELEASE_LINKS,
+  DEFAULT_SUPPORT_INFO,
+  LOCKED_OFFICIAL_GATEWAYS,
+  OfficialGateway,
+  PlatformAnnouncement,
+  PlatformBankDetails,
+  PlatformFeatureFlags,
+  PlatformMainSettings,
+  ReleaseLinksConfig,
+} from '../types/models';
 
 export interface FsPricingPlan {
   id: string;
@@ -106,6 +119,8 @@ export interface FsUserAccount {
   authProvider: string;
   emailVerified: boolean;
   isSuspended: boolean;
+  freeMonetizationEnabled?: boolean;
+  freePackageLimit?: number;
   lastLoginAt: string;
 }
 
@@ -1261,43 +1276,88 @@ export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWalle
 
 export function observeUserAccount(ownerUid: string, onData: (account: FsUserAccount | null) => void): Unsubscribe {
   return createVisibilityAwareObserver(() => {
-    if (userAccountsPermissionDenied || !isCloudUserVerified(ownerUid)) {
+    if (!isCloudUserVerified(ownerUid)) {
       return () => {};
     }
-    const path = `userAccounts/${ownerUid}`;
-    return onSnapshot(
-      doc(db, 'userAccounts', ownerUid),
-      (snapshot) => {
-        if (!snapshot.exists()) {
-          onData(null);
-          return;
-        }
-        const raw = snapshot.data();
-        onData({
-          id: snapshot.id,
-          ownerUid: safeStr(raw.ownerUid, ownerUid),
-          userId: safeStr(raw.userId, ownerUid),
-          email: safeStr(raw.email),
-          name: safeStr(raw.name),
-          role: safeStr(raw.role, 'user'),
-          accountType: safeStr(raw.accountType, 'both'),
-          authProvider: safeStr(raw.authProvider, 'google'),
-          emailVerified: Boolean(raw.emailVerified),
-          isSuspended: Boolean(raw.isSuspended) || Boolean(raw.isBlocked),
-          lastLoginAt: safeStr(raw.lastLoginAt),
-        });
-      },
-      (error) => {
-        if (isPermissionDeniedError(error)) {
-          userAccountsPermissionDenied = true;
-          onData(null);
-          return;
-        }
-        if (auth.currentUser?.uid === ownerUid) {
-          handleFirestoreError(error, OperationType.GET, path, false);
-        }
+    let accRaw: Record<string, unknown> | null = null;
+    let userRaw: Record<string, unknown> | null = null;
+
+    const emitMerged = () => {
+      if (!accRaw && !userRaw) {
+        onData(null);
+        return;
       }
+      const primary = accRaw || userRaw || {};
+      const secondary = userRaw || accRaw || {};
+      const freeEnabled =
+        Boolean(userRaw?.freeMonetizationEnabled) || Boolean(accRaw?.freeMonetizationEnabled);
+      const rawLimit =
+        typeof userRaw?.freePackageLimit === 'number'
+          ? userRaw.freePackageLimit
+          : typeof accRaw?.freePackageLimit === 'number'
+            ? accRaw.freePackageLimit
+            : undefined;
+      onData({
+        id: ownerUid,
+        ownerUid: safeStr(primary.ownerUid || secondary.ownerUid, ownerUid),
+        userId: safeStr(primary.userId || secondary.userId, ownerUid),
+        email: safeStr(primary.email || secondary.email),
+        name: safeStr(primary.name || secondary.name),
+        role: safeStr(primary.role || secondary.role, 'user'),
+        accountType: safeStr(primary.accountType || secondary.accountType, 'both'),
+        authProvider: safeStr(primary.authProvider || secondary.authProvider, 'google'),
+        emailVerified: Boolean(primary.emailVerified || secondary.emailVerified),
+        isSuspended:
+          Boolean(accRaw?.isSuspended) ||
+          Boolean(accRaw?.isBlocked) ||
+          Boolean(userRaw?.isSuspended) ||
+          Boolean(userRaw?.isBlocked),
+        freeMonetizationEnabled: freeEnabled,
+        freePackageLimit: rawLimit,
+        lastLoginAt: safeStr(primary.lastLoginAt || secondary.lastLoginAt),
+      });
+    };
+
+    const unsubs: Unsubscribe[] = [];
+    if (!userAccountsPermissionDenied) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'userAccounts', ownerUid),
+          (snapshot) => {
+            accRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          (error) => {
+            if (isPermissionDeniedError(error)) {
+              userAccountsPermissionDenied = true;
+              accRaw = null;
+              emitMerged();
+              return;
+            }
+            if (auth.currentUser?.uid === ownerUid) {
+              handleFirestoreError(error, OperationType.GET, `userAccounts/${ownerUid}`, false);
+            }
+          }
+        )
+      );
+    }
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'users', ownerUid),
+        (snapshot) => {
+          userRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+          emitMerged();
+        },
+        () => {
+          // Non-fatal fallback to userAccounts
+        }
+      )
     );
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
   });
 }
 
@@ -1794,5 +1854,291 @@ export function observePlatformReleaseLinks(
     cancelled = true;
   };
 }
+
+/**
+ * Safely increments currentProgress & completedCount (+1) on activeFeedCampaigns and campaigns
+ * after a verified non-owner task proof submission. Best-effort & bounded by Firestore rules.
+ */
+export async function incrementCampaignProgressSafe(campaignId: string): Promise<void> {
+  const cleanId = campaignId.trim().slice(0, 128);
+  if (!cleanId || !isCloudUserVerified()) return;
+
+  const tryIncrement = async (colName: 'activeFeedCampaigns' | 'campaigns') => {
+    try {
+      await updateDoc(doc(db, colName, cleanId), {
+        currentProgress: increment(1),
+        completedCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal: e.g. doc only exists in one collection or already reached targetQuantity
+    }
+  };
+
+  await Promise.allSettled([
+    tryIncrement('activeFeedCampaigns'),
+    tryIncrement('campaigns'),
+  ]);
+}
+
+/**
+ * Logs a generated 6-digit OTP to Firestore `otp_codes` for Admin audit / verification tracking.
+ */
+export async function logOtpCodeToFirestore(params: {
+  email: string;
+  otp: string;
+  purpose?: 'auth' | 'login' | 'register';
+}): Promise<void> {
+  const cleanEmail = params.email.trim().toLowerCase().slice(0, 160);
+  const cleanOtp = params.otp.replace(/\D/g, '').slice(0, 6);
+  if (!cleanEmail || cleanOtp.length !== 6) return;
+  try {
+    await addDoc(collection(db, 'otp_codes'), {
+      email: cleanEmail,
+      otp: cleanOtp,
+      purpose: params.purpose || 'auth',
+      createdAt: serverTimestamp(),
+      used: false,
+    });
+  } catch (err) {
+    console.warn(
+      'otp_codes Firestore log notice:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+}
+
+function normalizeGatewayFromRaw(raw: Record<string, unknown>, idx: number): OfficialGateway | null {
+  const bankName = safeStr(raw.bankName || raw.name);
+  const accountTitle = safeStr(raw.accountTitle || raw.title);
+  const accountNumberOrIBAN = safeStr(
+    raw.accountNumberOrIBAN || raw.accountNumber || raw.iban || raw.number
+  );
+  if (!accountNumberOrIBAN) return null;
+  return {
+    id: safeStr(raw.id, `gw_${idx + 1}`),
+    name: safeStr(raw.name || bankName, 'Official Bank Account'),
+    accountType: safeStr(raw.accountType || (accountNumberOrIBAN.startsWith('PK') ? 'IBAN Transfer' : 'Bank / Wallet')),
+    accountTitle: accountTitle || 'Official Boss Social Account',
+    accountNumberOrIBAN,
+    bankName: bankName || safeStr(raw.name, 'Official Bank'),
+    instructions: safeStr(raw.instructions, 'Transfer exact PKR amount and upload receipt + TID'),
+  };
+}
+
+function normalizeStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((v) => (typeof v === 'string' ? v.trim().toLowerCase() : ''))
+    .filter((v) => v.length > 0);
+}
+
+/**
+ * Real-time merged onSnapshot observer for `platformSettings/main` and `platformSettings/live_rates`.
+ */
+export function observePlatformMainSettings(
+  onData: (settings: PlatformMainSettings) => void
+): Unsubscribe {
+  let mainData: Record<string, unknown> = {};
+  let liveRatesData: Record<string, unknown> = {};
+
+  const emitMerged = () => {
+    const s = (mainData.supportInfo || mainData.support || {}) as Record<string, unknown>;
+    const supportLink =
+      safeStr(mainData.supportLink) ||
+      safeStr(s.supportLink) ||
+      safeStr(s.whatsappUrl) ||
+      safeStr(mainData.whatsappDirectUrl) ||
+      safeStr(mainData.whatsappUrl) ||
+      DEFAULT_SUPPORT_INFO.whatsappUrl;
+
+    const supportInfo = {
+      whatsapp:
+        safeStr(s.whatsapp) ||
+        safeStr(mainData.supportWhatsApp) ||
+        safeStr(mainData.whatsapp) ||
+        DEFAULT_SUPPORT_INFO.whatsapp,
+      whatsappUrl: supportLink,
+      email:
+        safeStr(s.email) ||
+        safeStr(mainData.supportEmail) ||
+        safeStr(mainData.email) ||
+        DEFAULT_SUPPORT_INFO.email,
+      operationsHead:
+        safeStr(s.operationsHead) ||
+        safeStr(mainData.accountHolder) ||
+        safeStr(mainData.operationsHead) ||
+        DEFAULT_SUPPORT_INFO.operationsHead,
+      hours:
+        safeStr(s.hours) ||
+        safeStr(mainData.hours) ||
+        DEFAULT_SUPPORT_INFO.hours,
+    };
+
+    const rawBank = (mainData.bankDetails || liveRatesData.bankDetails || null) as
+      | Record<string, unknown>
+      | null;
+    let bankDetails: PlatformBankDetails | null = null;
+    if (rawBank && typeof rawBank === 'object') {
+      const bName = safeStr(rawBank.bankName || rawBank.name);
+      const bTitle = safeStr(rawBank.accountTitle || rawBank.title);
+      const bNum = safeStr(rawBank.accountNumber || rawBank.accountNumberOrIBAN || rawBank.iban);
+      if (bName || bNum) {
+        bankDetails = {
+          bankName: bName || 'Official Bank Account',
+          accountTitle: bTitle || supportInfo.operationsHead,
+          accountNumber: bNum,
+          instructions: safeStr(rawBank.instructions),
+        };
+      }
+    }
+
+    const parsedGateways: OfficialGateway[] = [];
+    const rawGateways = Array.isArray(mainData.gateways)
+      ? mainData.gateways
+      : Array.isArray(liveRatesData.gateways)
+        ? liveRatesData.gateways
+        : [];
+    rawGateways.forEach((item, idx) => {
+      if (item && typeof item === 'object') {
+        const g = normalizeGatewayFromRaw(item as Record<string, unknown>, idx);
+        if (g) parsedGateways.push(g);
+      }
+    });
+
+    if (bankDetails && bankDetails.accountNumber) {
+      const alreadyPresent = parsedGateways.some(
+        (g) => g.accountNumberOrIBAN.replace(/\s+/g, '') === bankDetails!.accountNumber.replace(/\s+/g, '')
+      );
+      if (!alreadyPresent) {
+        parsedGateways.unshift({
+          id: 'admin_primary_bank',
+          name: bankDetails.bankName,
+          accountType: bankDetails.accountNumber.toUpperCase().startsWith('PK')
+            ? 'IBAN Transfer'
+            : 'Official Bank Account',
+          accountTitle: bankDetails.accountTitle,
+          accountNumberOrIBAN: bankDetails.accountNumber,
+          bankName: bankDetails.bankName,
+          instructions:
+            bankDetails.instructions || 'Transfer exact PKR amount & submit TID with screenshot',
+        });
+      }
+    }
+
+    const gateways = parsedGateways.length > 0 ? parsedGateways : LOCKED_OFFICIAL_GATEWAYS;
+
+    let announcement: PlatformAnnouncement | null = null;
+    const rawAnn = (mainData.announcement || null) as Record<string, unknown> | null;
+    if (rawAnn && typeof rawAnn === 'object') {
+      const msg = safeStr(rawAnn.message);
+      const isActive = Boolean(rawAnn.active);
+      if (isActive && msg) {
+        const styleRaw = safeStr(rawAnn.style, 'info').toLowerCase();
+        const style: PlatformAnnouncement['style'] =
+          styleRaw === 'promo' || styleRaw === 'warning' || styleRaw === 'success'
+            ? styleRaw
+            : 'info';
+        announcement = {
+          active: true,
+          title: safeStr(rawAnn.title),
+          message: msg,
+          style,
+        };
+      }
+    }
+
+    const rawFlags = (mainData.featureFlags || liveRatesData.featureFlags || {}) as Record<
+      string,
+      unknown
+    >;
+    const featureFlags: PlatformFeatureFlags = {
+      dailyTasks: rawFlags.dailyTasks !== false,
+      videoTasks: rawFlags.videoTasks !== false,
+      channelTasks: rawFlags.channelTasks !== false,
+      packages: rawFlags.packages !== false,
+      withdrawals: rawFlags.withdrawals !== false,
+      referrals: rawFlags.referrals !== false,
+      dailyBonus: rawFlags.dailyBonus !== false,
+    };
+
+    const hiddenSections = Array.from(
+      new Set([
+        ...normalizeStringList(mainData.hiddenSections),
+        ...normalizeStringList(liveRatesData.hiddenSections),
+      ])
+    );
+    const visibleSections = normalizeStringList(
+      mainData.visibleSections ?? liveRatesData.visibleSections
+    );
+
+    const hiddenServiceSet = new Set<string>([
+      ...normalizeStringList(mainData.hiddenServices),
+      ...normalizeStringList(liveRatesData.hiddenServices),
+    ]);
+    const ratesObj = (liveRatesData.rates || mainData.rates || null) as Record<
+      string,
+      unknown
+    > | null;
+    if (ratesObj && typeof ratesObj === 'object') {
+      Object.entries(ratesObj).forEach(([rateId, val]) => {
+        if (val && typeof val === 'object') {
+          const rec = val as Record<string, unknown>;
+          if (rec.isHidden === true || rec.hidden === true || rec.isActive === false) {
+            hiddenServiceSet.add(rateId.trim().toLowerCase());
+          }
+        }
+      });
+    }
+
+    const ownerEmails = Array.from(
+      new Set([
+        ...DEFAULT_OWNER_EMAILS,
+        ...normalizeStringList(mainData.ownerEmails),
+      ])
+    );
+
+    onData({
+      supportInfo,
+      supportLink,
+      bankDetails,
+      gateways,
+      announcement,
+      featureFlags,
+      hiddenSections,
+      visibleSections,
+      hiddenServices: Array.from(hiddenServiceSet),
+      ownerEmails,
+    });
+  };
+
+  const unsubMain = onSnapshot(
+    doc(db, 'platformSettings', 'main'),
+    (snap) => {
+      mainData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+      emitMerged();
+    },
+    () => {
+      onData(DEFAULT_PLATFORM_MAIN_SETTINGS);
+    }
+  );
+
+  const unsubRates = onSnapshot(
+    doc(db, 'platformSettings', 'live_rates'),
+    (snap) => {
+      liveRatesData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+      emitMerged();
+    },
+    () => {
+      // Non-fatal
+    }
+  );
+
+  return () => {
+    unsubMain();
+    unsubRates();
+  };
+}
+
 
 

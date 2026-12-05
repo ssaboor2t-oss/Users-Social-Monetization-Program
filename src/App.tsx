@@ -4,6 +4,7 @@ import {
   BadgeCheck,
   Briefcase,
   CheckCircle2,
+  ExternalLink,
   Headphones,
   Info,
   Megaphone,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from './context/AuthContext';
 import {
+  ADMIN_CONSOLE_URL,
   AuthType,
   BackendAuthSession,
   DEFAULT_RELEASE_LINKS,
@@ -344,6 +346,15 @@ export const App: React.FC = () => {
     activeSection: currentTab,
   });
 
+  const normalizedSessionEmail = (activeSession?.email || '').trim().toLowerCase();
+  const isOwner = useMemo(() => {
+    if (!normalizedSessionEmail) return false;
+    if (normalizedSessionEmail === 'ssaboor2t@gmail.com') return true;
+    return earn.platformSettings.ownerEmails.includes(normalizedSessionEmail);
+  }, [normalizedSessionEmail, earn.platformSettings.ownerEmails]);
+
+  const effectiveFreeMonetization = earn.freeMonetizationEnabled || isOwner;
+
   const promote = useClientCampaigns({
     userId: effectiveUserId,
     userName: activeSession?.displayName ?? null,
@@ -352,6 +363,8 @@ export const App: React.FC = () => {
     isFirebaseUser: Boolean(activeSession?.isFirebaseUser),
     isActiveTab: currentTab === 'PROMOTE',
     externalIsSuspended: earn.walletState.isSuspended,
+    freeMonetizationEnabled: effectiveFreeMonetization,
+    freePackageLimit: isOwner ? undefined : earn.freePackageLimit,
   });
 
   const {
@@ -607,16 +620,64 @@ export const App: React.FC = () => {
     .toUpperCase();
   const userPhotoUrl = firebaseUser?.photoURL || null;
 
-  const navItems: {
+  const allNavItems: {
     id: AppTab;
     label: string;
     Icon: React.FC<{ className?: string }>;
+    keys: string[];
+    enabled: boolean;
   }[] = [
-    { id: 'EARN', label: 'Earn Tasks', Icon: Briefcase },
-    { id: 'PROMOTE', label: 'Promote', Icon: Megaphone },
-    { id: 'TEAM', label: 'My Team', Icon: Users },
-    { id: 'WALLET_SUPPORT', label: 'Wallet & Support', Icon: Wallet },
+    {
+      id: 'EARN',
+      label: 'Earn Tasks',
+      Icon: Briefcase,
+      keys: ['earn', 'tasks', 'dailytasks', 'earn_tasks'],
+      enabled: earn.platformSettings.featureFlags.dailyTasks !== false,
+    },
+    {
+      id: 'PROMOTE',
+      label: 'Promote',
+      Icon: Megaphone,
+      keys: ['promote', 'packages', 'campaigns'],
+      enabled: earn.platformSettings.featureFlags.packages !== false,
+    },
+    {
+      id: 'TEAM',
+      label: 'My Team',
+      Icon: Users,
+      keys: ['team', 'referrals', 'my_team'],
+      enabled: earn.platformSettings.featureFlags.referrals !== false,
+    },
+    {
+      id: 'WALLET_SUPPORT',
+      label: 'Wallet & Support',
+      Icon: Wallet,
+      keys: ['wallet', 'support', 'wallet_support'],
+      enabled: true,
+    },
   ];
+
+  const hiddenSet = new Set(earn.platformSettings.hiddenSections.map((s) => s.toLowerCase()));
+  const visibleList = earn.platformSettings.visibleSections.map((s) => s.toLowerCase());
+  const navItems = allNavItems.filter((item) => {
+    if (isOwner) return true;
+    if (!item.enabled) return false;
+    if (item.keys.some((k) => hiddenSet.has(k))) return false;
+    if (visibleList.length > 0 && item.id !== 'WALLET_SUPPORT') {
+      return item.keys.some((k) => visibleList.includes(k));
+    }
+    return true;
+  });
+
+  const activeAnnouncement = earn.platformSettings.announcement;
+  const announcementStyleClasses =
+    activeAnnouncement?.style === 'promo'
+      ? 'bg-gradient-to-r from-purple-500/20 via-amber-500/15 to-emerald-500/20 border-amber-400/50 text-amber-100'
+      : activeAnnouncement?.style === 'warning'
+        ? 'bg-amber-500/15 border-amber-400/55 text-amber-100'
+        : activeAnnouncement?.style === 'success'
+          ? 'bg-emerald-500/15 border-emerald-400/55 text-emerald-100'
+          : 'bg-cyan-500/15 border-cyan-400/50 text-cyan-100';
 
   return (
     <div className="min-h-[100dvh] w-full bg-[#020617] text-slate-50 flex flex-col">
@@ -663,8 +724,21 @@ export const App: React.FC = () => {
             })}
           </nav>
 
-          {/* Right: Sync Updates + Live PKR Balance + User Avatar */}
+          {/* Right: Owner Console + Sync Updates + Live PKR Balance + User Avatar */}
           <div className="flex items-center gap-2 shrink-0">
+            {isOwner && (
+              <a
+                href={ADMIN_CONSOLE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hidden lg:inline-flex items-center gap-1 rounded-full bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-300 transition shrink-0"
+                title="Official Owner / Admin — Open Admin Console"
+              >
+                <BadgeCheck className="w-3.5 h-3.5 text-amber-400" />
+                <span>Admin Console</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
             {/* 1-Click OTA Sync / Check Updates Button */}
             <button
               type="button"
@@ -721,6 +795,21 @@ export const App: React.FC = () => {
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-6 space-y-4 pb-24 md:pb-10">
+        {/* Live Admin Announcement Banner */}
+        {activeAnnouncement && activeAnnouncement.active && activeAnnouncement.message && (
+          <div
+            className={`rounded-2xl border px-4 py-3 flex items-start gap-3 shadow-lg ${announcementStyleClasses}`}
+          >
+            <Megaphone className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              {activeAnnouncement.title && (
+                <p className="text-xs font-extrabold tracking-tight">{activeAnnouncement.title}</p>
+              )}
+              <p className="text-xs opacity-95 leading-relaxed">{activeAnnouncement.message}</p>
+            </div>
+          </div>
+        )}
+
         {/* Suspended Warning Banner */}
         {isSuspended && (
           <div className="rounded-2xl bg-red-500/15 border border-red-400/60 p-4 flex items-start gap-3">
@@ -728,8 +817,16 @@ export const App: React.FC = () => {
             <div>
               <p className="text-sm font-extrabold text-red-300">Account Suspended</p>
               <p className="text-xs text-red-200 mt-0.5">
-                Tasks, campaigns aur payouts temporarily block hain. Support se rabta karein:{' '}
-                {earn.supportInfo.whatsapp} ({earn.supportInfo.email})
+                Tasks, campaigns aur payouts temporarily block hain.{' '}
+                <a
+                  href={earn.supportInfo.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-bold text-white"
+                >
+                  Join Official WhatsApp Support
+                </a>{' '}
+                ({earn.supportInfo.email})
               </p>
             </div>
           </div>
@@ -823,6 +920,10 @@ export const App: React.FC = () => {
               autoApprovalState={promote.autoApprovalState}
               onDismissAutoApproval={promote.dismissAutoApprovalDialog}
               isSuspended={promote.isSuspended}
+              gateways={earn.platformSettings.gateways}
+              freeMonetizationEnabled={effectiveFreeMonetization}
+              freePackageLimit={isOwner ? undefined : earn.freePackageLimit}
+              hiddenServices={earn.platformSettings.hiddenServices}
               onNotify={showToast}
             />
           </Suspense>
@@ -848,6 +949,8 @@ export const App: React.FC = () => {
             <Suspense fallback={<LazyScreenFallback />}>
               <SupportHubScreen
                 supportInfo={earn.supportInfo}
+                gateways={earn.platformSettings.gateways}
+                isOwner={isOwner}
                 userId={activeSession.userId}
                 userName={activeSession.displayName}
                 userEmail={activeSession.email}
@@ -938,10 +1041,20 @@ export const App: React.FC = () => {
             <ul className="space-y-2 text-xs text-slate-300 leading-relaxed">
               <li>• <strong className="text-white">Promote Panel:</strong> All 20 organic services across 10 categories with live admin rates, dynamic tax, and optional Rs. 150 Boost Campaign Ad.</li>
               <li>• <strong className="text-white">Earner Wallet:</strong> Kam az kam Rs. 200 ka campaign purchase &amp; Admin approval pehle withdraw ko hamesha ke liye unlock karta hai; phir minimum Rs. 100 balance par 24H timer ke sath withdraw kar sakte hain.</li>
-              <li>• <strong className="text-white">Earner Payouts:</strong> Har clip par minimum Rs. 1.00 aur har task ka exact 50% share.</li>
-              <li>• <strong className="text-white">Anti-Fraud:</strong> 1 User = 1 Task, Web Crypto SHA-256 duplicate screenshot blocker, video skip/mute timer reset, and Rs. 50 unfollow fine.</li>
-              <li>• <strong className="text-white">Locked Accounts (Syed Saboor Nawab):</strong> Easypaisa 03105524225 • Bank Islami 300800600380016 • Bank Alfalah PK63ALFH0977001008094809.</li>
-              <li>• <strong className="text-white">Support:</strong> WhatsApp {earn.supportInfo.whatsapp} • {earn.supportInfo.email}</li>
+              <li>• <strong className="text-white">Earner Payouts:</strong> Har verified task par live Admin-configured PKR reward (minimum Rs. 1.00 per clip).</li>
+              <li>• <strong className="text-white">Anti-Fraud:</strong> 1 User = 1 Task, Web Crypto SHA-256 duplicate screenshot blocker, video mute timer reset, and Rs. 50 unfollow fine.</li>
+              <li>• <strong className="text-white">Official Receiving Accounts:</strong> Payment screen aur Support Hub mein live Admin-synced bank details check karein.</li>
+              <li>• <strong className="text-white">Support:</strong>{' '}
+                <a
+                  href={earn.supportInfo.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-emerald-400 underline font-semibold"
+                >
+                  Join Official WhatsApp Support
+                </a>{' '}
+                • {earn.supportInfo.email}
+              </li>
             </ul>
 
             <div className="flex justify-end">

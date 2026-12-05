@@ -31,8 +31,25 @@ service cloud.firestore {
     function isAdmin() {
       return isVerifiedUser() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'ssaboor2t@gmail.com'
+        request.auth.token.email.lower() == 'ssaboor2t@gmail.com'
       );
+    }
+
+    function hasFreeMonetizationGrant() {
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('freeMonetizationEnabled', false) == true) ||
+        (exists(/databases/$(database)/documents/userAccounts/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/userAccounts/$(request.auth.uid)).data.get('freeMonetizationEnabled', false) == true)
+      );
+    }
+
+    function isValidOtpCode(data) {
+      return data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             data.otp is string && data.otp.matches('^[0-9]{6}$') &&
+             data.purpose in ['auth', 'login', 'register'] &&
+             data.used == false &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
     function isValidTimestampOrString(val) {
@@ -511,9 +528,20 @@ service cloud.firestore {
                            incoming().status == 'pending_approval' &&
                            incoming().currentProgress == 0 &&
                            incoming().autoHidden == false &&
-                           incoming().totalPayablePKR > 0 &&
-                           (!('isGiftCampaign' in incoming()) || incoming().isGiftCampaign == false) &&
-                           (!('chargedAmountPKR' in incoming()) || incoming().chargedAmountPKR > 0) &&
+                           (
+                             (
+                               incoming().totalPayablePKR > 0 &&
+                               (!('isGiftCampaign' in incoming()) || incoming().isGiftCampaign == false) &&
+                               (!('chargedAmountPKR' in incoming()) || incoming().chargedAmountPKR > 0)
+                             ) ||
+                             (
+                               hasFreeMonetizationGrant() &&
+                               incoming().transactionId == 'FREE-MONETIZATION-GRANT' &&
+                               incoming().paymentMethod == 'Admin Free Grant' &&
+                               incoming().totalPayablePKR == 0 &&
+                               (!('chargedAmountPKR' in incoming()) || incoming().chargedAmountPKR == 0)
+                             )
+                           ) &&
                            incoming().keys().hasAll([
                              'ownerUid', 'title', 'targetUrl', 'serviceId', 'targetQuantity',
                              'currentProgress', 'totalPayablePKR', 'paymentMethod', 'transactionId',
@@ -596,9 +624,9 @@ service cloud.firestore {
 
     match /taskSubmissions/{submissionId} {
       allow get: if isSignedIn() && isValidId(submissionId) &&
-                    (existing().userId == request.auth.uid || existing().get('ownerUid', '') == request.auth.uid || existing().get('userEmail', '') == request.auth.token.email || isAdmin());
+                    (existing().userId == request.auth.uid || existing().get('ownerUid', '') == request.auth.uid || existing().get('userEmail', '') == request.auth.token.email || existing().get('userEmail', '') == request.auth.token.email.lower() || isAdmin());
       allow list: if isSignedIn() &&
-                     (existing().userId == request.auth.uid || existing().get('ownerUid', '') == request.auth.uid || existing().get('userEmail', '') == request.auth.token.email || isAdmin());
+                     (existing().userId == request.auth.uid || existing().get('ownerUid', '') == request.auth.uid || existing().get('userEmail', '') == request.auth.token.email || existing().get('userEmail', '') == request.auth.token.email.lower() || isAdmin());
       allow create: if isSignedIn() &&
                        isValidId(submissionId) &&
                        incoming().userId == request.auth.uid &&
@@ -842,6 +870,14 @@ service cloud.firestore {
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        isValidReferral(incoming());
       allow delete: if false;
+    }
+
+    match /otp_codes/{otpId} {
+      allow create: if isValidId(otpId) &&
+                       incoming().keys().hasAll(['email', 'otp', 'purpose', 'createdAt', 'used']) &&
+                       incoming().keys().hasOnly(['email', 'otp', 'purpose', 'createdAt', 'used']) &&
+                       isValidOtpCode(incoming());
+      allow get, list, update, delete: if isAdmin();
     }
   }
 }

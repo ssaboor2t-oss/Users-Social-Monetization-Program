@@ -28,6 +28,7 @@ import {
   LOCKED_OFFICIAL_GATEWAYS,
   MASTER_BOOST_FEE_PKR,
   MAX_MULTI_VIDEO_LINKS,
+  OfficialGateway,
   RECOMMENDED_MIN_VIDEO_LINKS,
   SERVICE_PLATFORM_LABELS,
   ServicePlatformGroup,
@@ -75,10 +76,15 @@ interface CreateCampaignScreenProps {
     senderAccountNumber: string;
     senderAccountTitle: string;
     receiptUri: string | null;
+    isFreeGrant?: boolean;
   }) => Promise<void>;
   autoApprovalState: AutoApprovalState;
   onDismissAutoApproval: () => void;
   isSuspended: boolean;
+  gateways?: OfficialGateway[];
+  freeMonetizationEnabled?: boolean;
+  freePackageLimit?: number;
+  hiddenServices?: string[];
   onNotify: (msg: string) => void;
 }
 
@@ -114,12 +120,50 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
   autoApprovalState,
   onDismissAutoApproval,
   isSuspended,
+  gateways,
+  freeMonetizationEnabled = false,
+  freePackageLimit,
+  hiddenServices = [],
   onNotify,
 }) => {
+  const activeGateways = gateways && gateways.length > 0 ? gateways : LOCKED_OFFICIAL_GATEWAYS;
+  const [launchingFree, setLaunchingFree] = useState(false);
+
+  const handleDirectFreeLaunch = async () => {
+    const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
+    const urls = (isMulti ? targetUrls : [targetUrls[0] || targetUrl]).map((u) => u.trim()).filter(Boolean);
+    if (urls.length === 0 || urls.some((u) => u.length < 4)) {
+      onNotify('Barah-e-karam valid target link / URL darj karein (e.g. https://...)');
+      return;
+    }
+    if (targetCount < activePlanConfig.minQuantity) {
+      onNotify(`Minimum quantity is ${activePlanConfig.minQuantity} ${activePlanConfig.unitLabel}`);
+      return;
+    }
+    setLaunchingFree(true);
+    try {
+      await onSubmitOrder({
+        paymentMethod: 'Admin Free Grant',
+        transactionId: 'FREE-MONETIZATION-GRANT',
+        receiptUploaded: false,
+        senderAccountNumber: 'FREE-GRANT',
+        senderAccountTitle: 'Admin Free Grant',
+        receiptUri: null,
+        isFreeGrant: true,
+      });
+    } finally {
+      setLaunchingFree(false);
+    }
+  };
   const filteredServices = useMemo(() => {
-    if (selectedPlatformGroup === ServicePlatformGroup.ALL) return CAMPAIGN_TYPES;
-    return CAMPAIGN_TYPES.filter((t) => t.platformGroup === selectedPlatformGroup);
-  }, [selectedPlatformGroup]);
+    const hiddenSet = new Set(hiddenServices.map((s) => s.toLowerCase()));
+    const visible = CAMPAIGN_TYPES.filter(
+      (t) => !hiddenSet.has(t.serviceId.toLowerCase())
+    );
+    const pool = visible.length > 0 ? visible : CAMPAIGN_TYPES;
+    if (selectedPlatformGroup === ServicePlatformGroup.ALL) return pool;
+    return pool.filter((t) => t.platformGroup === selectedPlatformGroup);
+  }, [selectedPlatformGroup, hiddenServices]);
 
   const strikeTotal = useMemo(() => calculateStrikeThroughTotal(totalPrice), [totalPrice]);
   const isMultiLinkVideoService = supportsMultipleVideoLinks(activePlanConfig.serviceId);
@@ -450,28 +494,58 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
               </p>
             )}
 
+            {freeMonetizationEnabled && (
+              <div className="rounded-xl bg-purple-500/15 border border-purple-400/45 px-3 py-2 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-extrabold text-purple-200 flex items-center gap-1.5">
+                  <Gift className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+                  Free Monetization Granted by Admin
+                </span>
+                {typeof freePackageLimit === 'number' && freePackageLimit > 0 && (
+                  <span className="text-[10px] font-mono font-bold text-purple-300 shrink-0">
+                    Limit: {freePackageLimit}
+                  </span>
+                )}
+              </div>
+            )}
+
             <div className="pt-3 border-t border-[#334155] flex items-end justify-between">
               <div>
                 <p className="text-[11px] text-slate-400">Total Payable (PKR)</p>
                 <p className="text-xs font-mono text-slate-500 line-through tabular-nums">
-                  {formatPkr(strikeTotal)}
+                  {formatPkr(freeMonetizationEnabled ? totalPrice : strikeTotal)}
                 </p>
               </div>
               <p className="text-2xl font-extrabold font-mono text-emerald-400 tabular-nums">
-                {formatPkr(totalPrice)}
+                {freeMonetizationEnabled ? 'Rs. 0' : formatPkr(totalPrice)}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={isSuspended}
-            onClick={onOpenPaymentModal}
-            className="w-full h-12 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] font-extrabold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
-          >
-            <Wallet className="w-4 h-4" />
-            Pay &amp; Launch Campaign
-          </button>
+          {freeMonetizationEnabled ? (
+            <button
+              type="button"
+              disabled={isSuspended || launchingFree}
+              onClick={() => void handleDirectFreeLaunch()}
+              className="w-full h-12 rounded-xl bg-gradient-to-r from-purple-400 to-emerald-400 hover:opacity-95 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] font-extrabold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              {launchingFree ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Gift className="w-4 h-4" />
+              )}
+              {launchingFree ? 'Launching Free Campaign...' : 'Launch Free Campaign (Rs. 0 • No TID)'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={isSuspended}
+              onClick={onOpenPaymentModal}
+              className="w-full h-12 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] font-extrabold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <Wallet className="w-4 h-4" />
+              Pay &amp; Launch Campaign
+            </button>
+          )}
         </section>
       </div>
 
@@ -529,11 +603,13 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                   </div>
 
                   <div className="space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300 font-mono tabular-nums">
+                    <div className="flex flex-wrap justify-between gap-1 text-[11px] text-slate-300 font-mono tabular-nums">
                       <span>
-                        Progress: {c.deliveredCount.toLocaleString()} / {c.targetCount.toLocaleString()}
+                        Completed: {c.deliveredCount.toLocaleString()} / Total:{' '}
+                        {c.targetCount.toLocaleString()} — Remaining:{' '}
+                        {Math.max(0, c.targetCount - c.deliveredCount).toLocaleString()}
                       </span>
-                      <span>{pct}%</span>
+                      <span className="font-bold text-emerald-400">{pct}%</span>
                     </div>
                     <div className="h-1.5 rounded-full bg-[#1E293B] overflow-hidden">
                       <div
@@ -558,11 +634,12 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
         )}
       </section>
 
-      {/* Payment Instruction Modal (3 Locked Official Accounts) */}
+      {/* Live Admin Payment Instruction Modal */}
       {showPaymentDialog && (
         <PaymentInstructionModal
           totalPrice={totalPrice}
           serviceTitle={selectedType.title}
+          gateways={activeGateways}
           onDismiss={onClosePaymentModal}
           onSubmit={onSubmitOrder}
           onNotify={onNotify}
@@ -585,6 +662,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
 interface PaymentInstructionModalProps {
   totalPrice: number;
   serviceTitle: string;
+  gateways: OfficialGateway[];
   onDismiss: () => void;
   onSubmit: (params: {
     paymentMethod: string;
@@ -600,11 +678,13 @@ interface PaymentInstructionModalProps {
 const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
   totalPrice,
   serviceTitle,
+  gateways,
   onDismiss,
   onSubmit,
   onNotify,
 }) => {
-  const [selectedGatewayId, setSelectedGatewayId] = useState(LOCKED_OFFICIAL_GATEWAYS[0].id);
+  const list = gateways.length > 0 ? gateways : LOCKED_OFFICIAL_GATEWAYS;
+  const [selectedGatewayId, setSelectedGatewayId] = useState(list[0].id);
   const [senderAccountNumber, setSenderAccountNumber] = useState('');
   const [senderAccountTitle, setSenderAccountTitle] = useState('');
   const [transactionId, setTransactionId] = useState('');
@@ -614,8 +694,7 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const selectedGateway =
-    LOCKED_OFFICIAL_GATEWAYS.find((g) => g.id === selectedGatewayId) || LOCKED_OFFICIAL_GATEWAYS[0];
+  const selectedGateway = list.find((g) => g.id === selectedGatewayId) || list[0];
 
   const handleCopy = (text: string, id: string) => {
     void navigator.clipboard?.writeText(text);
@@ -696,9 +775,9 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
         <div className="p-5 space-y-4 overflow-y-auto">
           <div className="space-y-2">
             <p className="text-xs font-bold text-slate-300">
-              Select Official Receiving Account (Locked):
+              Select Official Receiving Account (Live Admin Sync):
             </p>
-            {LOCKED_OFFICIAL_GATEWAYS.map((gw) => {
+            {list.map((gw) => {
               const active = gw.id === selectedGatewayId;
               return (
                 <div
@@ -716,6 +795,9 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
                     <p className="text-xs font-mono font-bold text-emerald-400 mt-0.5 break-all">
                       {gw.accountNumberOrIBAN}
                     </p>
+                    {gw.instructions && (
+                      <p className="text-[10px] text-slate-400 mt-0.5">{gw.instructions}</p>
+                    )}
                   </div>
                   <button
                     type="button"

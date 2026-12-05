@@ -2,8 +2,6 @@ import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import {
   DEFAULT_SUPPORT_INFO,
-  LOCKED_OFFICIAL_GATEWAYS,
-  OfficialGateway,
   SupportInfo,
 } from '../types/models';
 import { safeStr, sha256String } from '../utils/crypto';
@@ -14,6 +12,7 @@ import {
   fetchActiveFeedCampaignsOnce,
   fetchPricingCatalogOnce,
   fetchUserPayoutsOnce,
+  logOtpCodeToFirestore,
   submitTaskProofAtomic,
   verifyCampaignTaskBeforeSubmission,
 } from './firestoreService';
@@ -410,30 +409,37 @@ export async function sendEmailOtp(
     exp,
   })}`;
 
-  if (clientAppsScriptUrl) {
-    try {
-      const subject = `Boss Social Verification Code: ${otp}`;
-      const text =
-        `Assalam-o-Alaikum ${cleanName},\n\n` +
-        `Aapka Boss Social 6-digit verification code yeh hai:\n\n` +
-        `${otp}\n\n` +
-        `Yeh code 10 minutes tak valid hai. Security ke liye yeh code kisi ke sath share na karein.`;
-      const payloadStr = JSON.stringify({
-        secretKey: APPS_SCRIPT_SECRET_KEY,
-        to: cleanEmail,
-        otp,
-        subject,
-        text,
-      });
-      await fetch(clientAppsScriptUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: payloadStr,
-        mode: 'no-cors',
-      });
-    } catch {
-      // Best effort mailer
-    }
+  // Always log generated OTP to Firestore `otp_codes` collection for Admin tracking
+  await logOtpCodeToFirestore({ email: cleanEmail, otp, purpose: 'auth' });
+
+  if (!clientAppsScriptUrl) {
+    throw new Error(
+      'Email OTP service configured nahi hai (VITE_GOOGLE_APPS_SCRIPT_URL missing). Barah-e-karam Google 1-Tap ya Password se login karein.'
+    );
+  }
+
+  try {
+    const subject = `Boss Social Verification Code: ${otp}`;
+    const text =
+      `Assalam-o-Alaikum ${cleanName},\n\n` +
+      `Aapka Boss Social 6-digit verification code yeh hai:\n\n` +
+      `${otp}\n\n` +
+      `Yeh code 10 minutes tak valid hai. Security ke liye yeh code kisi ke sath share na karein.`;
+    const payloadStr = JSON.stringify({
+      secretKey: APPS_SCRIPT_SECRET_KEY,
+      to: cleanEmail,
+      otp,
+      subject,
+      text,
+    });
+    await fetch(clientAppsScriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payloadStr,
+      mode: 'no-cors',
+    });
+  } catch {
+    throw new Error('OTP email bhejne mein masla aaya. Internet check kar ke dobara try karein.');
   }
 
   return {
@@ -628,23 +634,7 @@ export async function fetchAuthMe(token: string): Promise<AuthResponse> {
   throw new Error('Session expired');
 }
 
-/**
- * Fetches Payment Gateways from Firestore platformSettings/main
- */
-export async function fetchPaymentGateways(): Promise<OfficialGateway[]> {
-  try {
-    const snap = await getDoc(doc(db, 'platformSettings', 'main'));
-    if (snap.exists()) {
-      const data = snap.data();
-      if (Array.isArray(data?.gateways) && data.gateways.length > 0) {
-        return data.gateways as OfficialGateway[];
-      }
-    }
-  } catch {
-    // fallback safely
-  }
-  return LOCKED_OFFICIAL_GATEWAYS;
-}
+// Payment gateways & bankDetails are now streamed in real time via firestoreService.observePlatformMainSettings()
 
 /**
  * Fetches Pricing Plans from Firestore platformSettings/live_rates
