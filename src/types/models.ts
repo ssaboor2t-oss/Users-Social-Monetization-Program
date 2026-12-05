@@ -981,7 +981,6 @@ export const DEFAULT_RELEASE_LINKS: ReleaseLinksConfig = {
   releaseNotes: 'Over-The-Air Zero-Reinstall updates enabled for Web, Android & Windows.',
 };
 
-export const ADMIN_CONSOLE_URL = 'https://boss-social-project.vercel.app';
 export const DEFAULT_OWNER_EMAILS = ['ssaboor2t@gmail.com'];
 export const FREE_MONETIZATION_TID = 'FREE-MONETIZATION-GRANT';
 

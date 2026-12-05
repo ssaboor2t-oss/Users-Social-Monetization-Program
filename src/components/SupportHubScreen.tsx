@@ -3,7 +3,6 @@ import {
   BadgeCheck,
   Check,
   Copy,
-  ExternalLink,
   Fingerprint,
   Headphones,
   Landmark,
@@ -16,7 +15,6 @@ import {
   UserCheck,
 } from 'lucide-react';
 import {
-  ADMIN_CONSOLE_URL,
   KycProfile,
   LOCKED_OFFICIAL_GATEWAYS,
   OfficialGateway,
@@ -105,23 +103,12 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
         </div>
 
         {isOwner && (
-          <div className="mt-4 rounded-xl bg-amber-400/15 border border-amber-400/45 p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <BadgeCheck className="w-5 h-5 text-amber-400 shrink-0" />
-              <div>
-                <p className="text-xs font-extrabold text-amber-300">Official Owner / Admin</p>
-                <p className="text-[11px] text-amber-100/80">Verified platform owner session active</p>
-              </div>
+          <div className="mt-4 rounded-xl bg-amber-400/15 border border-amber-400/45 p-3.5 flex items-center gap-2">
+            <BadgeCheck className="w-5 h-5 text-amber-400 shrink-0" />
+            <div>
+              <p className="text-xs font-extrabold text-amber-300">Official Owner / Admin</p>
+              <p className="text-[11px] text-amber-100/80">Verified platform owner session active</p>
             </div>
-            <a
-              href={ADMIN_CONSOLE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-xs px-3 py-2 transition-colors"
-            >
-              <span>Open Admin Console</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
           </div>
         )}
 

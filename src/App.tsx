@@ -4,7 +4,6 @@ import {
   BadgeCheck,
   Briefcase,
   CheckCircle2,
-  ExternalLink,
   Headphones,
   Info,
   Megaphone,
@@ -15,7 +14,6 @@ import {
 } from 'lucide-react';
 import { useAuth } from './context/AuthContext';
 import {
-  ADMIN_CONSOLE_URL,
   AuthType,
   BackendAuthSession,
   DEFAULT_RELEASE_LINKS,
@@ -724,21 +722,8 @@ export const App: React.FC = () => {
             })}
           </nav>
 
-          {/* Right: Owner Console + Sync Updates + Live PKR Balance + User Avatar */}
+          {/* Right: Sync Updates + Live PKR Balance + User Avatar */}
           <div className="flex items-center gap-2 shrink-0">
-            {isOwner && (
-              <a
-                href={ADMIN_CONSOLE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hidden lg:inline-flex items-center gap-1 rounded-full bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-300 transition shrink-0"
-                title="Official Owner / Admin — Open Admin Console"
-              >
-                <BadgeCheck className="w-3.5 h-3.5 text-amber-400" />
-                <span>Admin Console</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            )}
             {/* 1-Click OTA Sync / Check Updates Button */}
             <button
               type="button"
