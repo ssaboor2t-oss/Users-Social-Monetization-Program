@@ -1,5 +1,5 @@
 import { Capacitor } from '@capacitor/core';
-import { APP_BUILD_TIMESTAMP, APP_VERSION } from '../version';
+import { APP_BUILD_TIME, APP_BUILD_TIMESTAMP, APP_VERSION } from '../version';
 import { ReleaseLinksConfig } from '../types/models';
 import {
   fetchPlatformReleaseLinksOnce,
@@ -8,6 +8,7 @@ import {
 
 const APP_START_TIME = Date.now();
 const LAST_RELOAD_KEY = 'boss_social_last_ota_reload_at';
+const BUILD_TS_KEY = 'app_build_ts';
 const VERCEL_LIVE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
 
 interface VersionJsonResponse {
@@ -17,10 +18,57 @@ interface VersionJsonResponse {
   name?: string;
 }
 
+function readStoredBuildTs(): string {
+  try {
+    return localStorage.getItem(BUILD_TS_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredBuildTs(value: string): void {
+  if (!value) return;
+  try {
+    localStorage.setItem(BUILD_TS_KEY, value);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 /**
- * Purges Service Worker cache and forces a live reload
+ * Unregisters all Service Workers and purges Cache API entries.
  */
-export async function clearCachesAndReload(reason = 'Updating to latest version...'): Promise<void> {
+async function unregisterServiceWorkersAndClearCaches(): Promise<void> {
+  try {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      if (navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_CACHE' });
+        navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' });
+      }
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(registrations.map((reg) => reg.unregister().catch(() => false)));
+    }
+  } catch {
+    // Safe fallback inside restricted native WebViews
+  }
+
+  try {
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)));
+    }
+  } catch {
+    // Ignore cache deletion error
+  }
+}
+
+/**
+ * Purges Service Worker + Cache API and forces a live cache-busted reload.
+ */
+export async function clearCachesAndReload(
+  reason = 'Updating to latest version...',
+  versionTag?: string
+): Promise<void> {
   console.log(`[OTA Update] Triggering instant reload: ${reason}`);
   try {
     sessionStorage.setItem(LAST_RELOAD_KEY, String(Date.now()));
@@ -28,39 +76,33 @@ export async function clearCachesAndReload(reason = 'Updating to latest version.
     // Ignore storage errors
   }
 
-  // 1. Notify service worker to skip waiting & clear caches (safe in native webviews)
-  try {
-    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
-      navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_CACHE' });
-      navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' });
-    }
-  } catch {
-    // Ignore worker postMessage error
-  }
+  await unregisterServiceWorkersAndClearCaches();
 
-  // 2. Clear caches API
-  try {
-    if (typeof window !== 'undefined' && 'caches' in window) {
-      const keys = await caches.keys();
-      await Promise.all(keys.map((k) => caches.delete(k)));
-    }
-  } catch {
-    // Ignore cache deletion error
-  }
-
-  // 3. Force live reload: on native Capacitor redirect to live Vercel URL with cache-buster
+  const cacheBuster = encodeURIComponent(versionTag || String(Date.now()));
   setTimeout(() => {
-    if (Capacitor.isNativePlatform()) {
-      window.location.href = `${VERCEL_LIVE_URL}/?t=${Date.now()}`;
+    const isNative = Capacitor.isNativePlatform();
+    const isLocalWebView =
+      typeof window !== 'undefined' &&
+      (isNative ||
+        window.location.hostname === 'appassets.androidplatform.net' ||
+        window.location.protocol === 'capacitor:' ||
+        window.location.protocol === 'ionic:' ||
+        window.location.protocol === 'file:');
+
+    if (isLocalWebView || window.location.origin === VERCEL_LIVE_URL) {
+      window.location.replace(`${VERCEL_LIVE_URL}/?v=${cacheBuster}`);
     } else {
-      window.location.reload();
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('v', versionTag || String(Date.now()));
+      window.location.replace(nextUrl.toString());
     }
-  }, 200);
+  }, 150);
 }
 
 /**
  * Checks remote version.json for newer build / deployment.
- * Verifies connectivity via Vercel manifest and Firestore to avoid false "internet check" errors on Android.
+ * Compares `localStorage.getItem('app_build_ts')`, `APP_BUILD_TIMESTAMP`, and `APP_VERSION`
+ * against live Vercel `version.json?t=<now>`, unregistering stale Service Workers on mismatch.
  */
 export async function checkForOtaUpdate(
   manual = false,
@@ -84,7 +126,10 @@ export async function checkForOtaUpdate(
         typeof freshLinks.forceOtaRefreshAt === 'number' &&
         freshLinks.forceOtaRefreshAt > APP_START_TIME
       ) {
-        void clearCachesAndReload('Admin instant live update triggered');
+        void clearCachesAndReload(
+          'Admin instant live update triggered',
+          String(freshLinks.forceOtaRefreshAt)
+        );
         return {
           hasUpdate: true,
           message: 'New Over-The-Air update deployed! Reloading...',
@@ -104,6 +149,8 @@ export async function checkForOtaUpdate(
       (isNative ||
         window.location.hostname === 'appassets.androidplatform.net' ||
         window.location.hostname === 'localhost' ||
+        window.location.protocol === 'capacitor:' ||
+        window.location.protocol === 'ionic:' ||
         window.location.protocol === 'file:');
 
     const targetUrl = isLocalWebView
@@ -119,28 +166,56 @@ export async function checkForOtaUpdate(
       vercelReachable = true;
       const remote: VersionJsonResponse = await res.json();
       const remoteTimestamp = typeof remote.timestamp === 'number' ? remote.timestamp : 0;
-      const remoteVersion = remote.version || '';
+      const remoteVersion = (remote.version || '').trim();
+      const remoteBuildKey = String(remote.buildTime || remote.timestamp || remoteVersion || '').trim();
+
+      const storedBuildTs = readStoredBuildTs();
+      const localBuildKey = storedBuildTs || APP_BUILD_TIME;
+
+      // Guard against infinite reload loop within 15 seconds for the same session
+      let lastReloadAt = 0;
+      try {
+        lastReloadAt = Number(sessionStorage.getItem(LAST_RELOAD_KEY) || 0) || 0;
+      } catch {
+        lastReloadAt = 0;
+      }
+      const inReloadCooldown = Date.now() - lastReloadAt < 15_000;
 
       const isNewerBuild = remoteTimestamp > APP_BUILD_TIMESTAMP;
       const isDifferentVersion = Boolean(remoteVersion && remoteVersion !== APP_VERSION);
+      const isDifferentBuildTs = Boolean(
+        remoteBuildKey && storedBuildTs && remoteBuildKey !== localBuildKey
+      );
 
-      if (isNewerBuild || isDifferentVersion) {
+      if (remoteBuildKey && !storedBuildTs && !isNewerBuild && !isDifferentVersion) {
+        writeStoredBuildTs(remoteBuildKey);
+      }
+
+      if ((isNewerBuild || isDifferentVersion || isDifferentBuildTs) && !inReloadCooldown) {
         console.log(
-          `[OTA Update] New version detected! Local: ${APP_VERSION} (${APP_BUILD_TIMESTAMP}), Remote: ${remoteVersion} (${remoteTimestamp})`
+          `[OTA Update] New build detected! Local: ${APP_VERSION} (${localBuildKey}), Remote: ${remoteVersion} (${remoteBuildKey})`
         );
-        void clearCachesAndReload(`New version ${remoteVersion} available`);
+        if (remoteBuildKey) {
+          writeStoredBuildTs(remoteBuildKey);
+        }
+        const bustTag = remote.buildTime || String(remoteTimestamp || Date.now());
+        void clearCachesAndReload(`New version ${remoteVersion || bustTag} available`, bustTag);
         return {
           hasUpdate: true,
-          message: `New version ${remoteVersion} found! Reloading...`,
+          message: `New version ${remoteVersion || 'update'} found! Reloading...`,
           remoteVersion,
         };
+      }
+
+      if (remoteBuildKey) {
+        writeStoredBuildTs(remoteBuildKey);
       }
     }
   } catch (err) {
     console.warn('[OTA Update] version.json check error:', err);
   }
 
-  // 4. If Firestore or Vercel is reachable, the device is online and up to date
+  // 3. If Firestore or Vercel is reachable, the device is online and up to date
   if (firestoreReachable || vercelReachable) {
     return {
       hasUpdate: false,
@@ -149,7 +224,7 @@ export async function checkForOtaUpdate(
     };
   }
 
-  // 5. Completely offline (both Firestore and Vercel failed)
+  // 4. Completely offline (both Firestore and Vercel failed)
   return {
     hasUpdate: false,
     message: manual ? 'Update check failed. Check your internet connection.' : '',
@@ -158,6 +233,7 @@ export async function checkForOtaUpdate(
 
 /**
  * Initializes automatic background listeners for OTA updates:
+ * - Immediate non-blocking boot check (and SW purge inside Capacitor native WebView)
  * - Tab visibility change (e.g. user returns to app)
  * - Window focus
  * - 5-minute background polling
@@ -168,6 +244,10 @@ export function initOtaAutoUpdater(
   onNotify?: (msg: string) => void
 ): () => void {
   let isChecking = false;
+
+  if (Capacitor.isNativePlatform()) {
+    void unregisterServiceWorkersAndClearCaches();
+  }
 
   const triggerCheck = async (manual = false) => {
     if (isChecking) return;
@@ -182,10 +262,10 @@ export function initOtaAutoUpdater(
     }
   };
 
-  // Initial non-blocking check 3 seconds after launch
+  // Immediate non-blocking boot check on app open
   const initialTimer = window.setTimeout(() => {
     void triggerCheck(false);
-  }, 3000);
+  }, 400);
 
   // Check on tab visible
   const handleVisibility = () => {

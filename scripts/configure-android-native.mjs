@@ -53,6 +53,13 @@ console.log(`Configured capacitor.config.json for ${APP_ID} with GoogleAuth & Ve
 
 const androidAppDir = path.join(ROOT, 'android', 'app');
 if (fs.existsSync(androidAppDir)) {
+  // 0. Always force-write live Vercel server.url into android/app/src/main/assets/capacitor.config.json
+  const androidAssetsDir = path.join(androidAppDir, 'src', 'main', 'assets');
+  fs.mkdirSync(androidAssetsDir, { recursive: true });
+  const androidCapConfigPath = path.join(androidAssetsDir, 'capacitor.config.json');
+  fs.writeFileSync(androidCapConfigPath, `${JSON.stringify(nextConfig, null, 2)}\n`, 'utf8');
+  console.log(`Synced live Vercel server.url into ${androidCapConfigPath}.`);
+
   // 1. Copy google-services.json into android/app/google-services.json
   const gsCandidates = [
     path.join(ROOT, 'google-services.json'),
@@ -112,21 +119,39 @@ if (fs.existsSync(androidAppDir)) {
   const mainActivityCode = `package ${APP_ID};
 
 import android.os.Bundle;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 import com.codetrixstudio.capacitor.GoogleAuth.GoogleAuth;
 import com.aparajita.capacitor.biometricauth.BiometricAuthNative;
 
 public class MainActivity extends BridgeActivity {
+  private void enforceFreshWebView() {
+    try {
+      if (this.bridge != null && this.bridge.getWebView() != null) {
+        WebView webView = this.bridge.getWebView();
+        webView.clearCache(true);
+        WebSettings settings = webView.getSettings();
+        if (settings != null) {
+          settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        }
+      }
+    } catch (Exception ignored) {
+      // Non-fatal fallback
+    }
+  }
+
   @Override
   public void onCreate(Bundle savedInstanceState) {
     registerPlugin(GoogleAuth.class);
     registerPlugin(BiometricAuthNative.class);
     super.onCreate(savedInstanceState);
+    enforceFreshWebView();
   }
 }
 `;
   fs.writeFileSync(mainActivityPath, mainActivityCode, 'utf8');
-  console.log('Registered GoogleAuth & BiometricAuthNative plugins in MainActivity.java.');
+  console.log('Registered GoogleAuth & BiometricAuthNative plugins + WebView LOAD_NO_CACHE/clearCache in MainActivity.java.');
 
   // 5. Prioritize google() and mavenCentral() (with Google Maven mirror) before repo.maven.apache.org in android/build.gradle & android/settings.gradle
   const androidDir = path.join(ROOT, 'android');

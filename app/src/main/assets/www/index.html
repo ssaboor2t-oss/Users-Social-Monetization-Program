@@ -20,7 +20,10 @@
     <link rel="icon" type="image/png" href="/boss_social_logo.png" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="theme-color" content="#0F172A" />
-    <meta name="app-version" content="v4-20261202-ota" />
+    <meta name="app-version" content="v5-20261205-ota" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -30,6 +33,30 @@
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
+          const cap = window.Capacitor;
+          const isNativeWebView = Boolean(
+            (cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) ||
+              window.location.protocol === 'capacitor:' ||
+              window.location.protocol === 'ionic:' ||
+              window.location.hostname === 'appassets.androidplatform.net'
+          );
+
+          // Inside Android APK / Capacitor native WebView, unregister any Service Workers & clear caches
+          // so Vercel always serves the freshest index.html and JS chunks immediately on every open.
+          if (isNativeWebView) {
+            navigator.serviceWorker
+              .getRegistrations()
+              .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+              .catch(() => {});
+            if ('caches' in window) {
+              caches
+                .keys()
+                .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+                .catch(() => {});
+            }
+            return;
+          }
+
           const hadController = Boolean(navigator.serviceWorker.controller);
           let refreshing = false;
 
@@ -41,7 +68,7 @@
           });
 
           navigator.serviceWorker
-            .register('/sw.js?v=4-20261202-ota', { updateViaCache: 'none' })
+            .register('/sw.js?v=5-20261205-ota', { updateViaCache: 'none' })
             .then((reg) => {
               if (reg && typeof reg.update === 'function') {
                 reg.update().catch(() => {});
@@ -51,10 +78,10 @@
         });
       }
     </script>
-    <script type="module" crossorigin src="/assets/index-D9XJlzSd.js"></script>
-    <link rel="modulepreload" crossorigin href="/assets/lucide-react-PmeOo1Up.js">
+    <script type="module" crossorigin src="/assets/index-DoqhKORL.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/lucide-react-C2K27D85.js">
     <link rel="modulepreload" crossorigin href="/assets/firebase-CCgiLpqA.js">
-    <link rel="stylesheet" crossorigin href="/assets/index-CSPAMuUN.css">
+    <link rel="stylesheet" crossorigin href="/assets/index-Cdw-C1XO.css">
   </head>
   <body class="bg-[#020617] text-slate-100 antialiased selection:bg-emerald-400/30 selection:text-emerald-200">
     <div id="root"></div>

@@ -1,9 +1,7 @@
-// Boss Social Network-First PWA Service Worker with Zero-Reinstall OTA Auto-Update
-const CACHE_VERSION = 'v4-20261202-ota';
+// Boss Social Network-First PWA Service Worker with Auto-Update & Outdated Cache Cleanup
+const CACHE_VERSION = 'v5-20261205-ota';
 const CACHE_NAME = `boss-social-${CACHE_VERSION}`;
 const ASSETS_TO_CACHE = [
-  '/',
-  '/index.html',
   '/boss_social_logo.png',
   '/manifest.json',
 ];
@@ -61,30 +59,18 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache version.json to ensure instant OTA detection
-  if (url.pathname.endsWith('/version.json')) {
-    event.respondWith(
-      fetch(new Request(event.request.url, { cache: 'no-store' })).catch(() =>
-        caches.match(event.request)
-      )
-    );
+  // Never cache version.json or sw.js
+  if (url.pathname.endsWith('/version.json') || url.pathname.endsWith('/sw.js')) {
+    event.respondWith(fetch(new Request(event.request.url, { cache: 'no-store' })));
     return;
   }
 
-  // Network-First for navigation / HTML documents (always fetch latest deployment from Vercel)
+  // Always fetch fresh HTML documents from network (never lock stale index.html)
   if (event.request.mode === 'navigate' || event.request.destination === 'document') {
     event.respondWith(
-      fetch(new Request(event.request.url, { cache: 'no-store' }))
-        .then((response) => {
-          if (response && response.ok) {
-            const resClone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, resClone);
-            });
-          }
-          return response;
-        })
-        .catch(() => caches.match(event.request).then((cached) => cached || caches.match('/index.html')))
+      fetch(new Request(event.request.url, { cache: 'no-store' })).catch(() =>
+        caches.match(event.request).then((cached) => cached || caches.match('/index.html'))
+      )
     );
     return;
   }
