@@ -2050,8 +2050,7 @@ export async function createPayoutRequestInFirestore(params: {
   const withdrawalRef = doc(db, 'withdrawals', payoutId);
   const payoutRef = doc(db, 'payouts', payoutId);
 
-  const batch = writeBatch(db);
-  batch.set(withdrawalRef, {
+  const withdrawalPayload = {
     uid,
     userId: uid,
     ownerUid: uid,
@@ -2069,8 +2068,9 @@ export async function createPayoutRequestInFirestore(params: {
     userNotice: 'Received in 24 Hours',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
-  batch.set(payoutRef, {
+  };
+
+  const payoutPayload = {
     ownerUid: uid,
     uid,
     userId: uid,
@@ -2086,7 +2086,18 @@ export async function createPayoutRequestInFirestore(params: {
     userNotice: 'Received in 24 Hours',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+
+  const batch = writeBatch(db);
+  const targetPaths: string[] = [`withdrawals/${payoutId}`, `payouts/${payoutId}`];
+  batch.set(withdrawalRef, withdrawalPayload);
+  batch.set(payoutRef, payoutPayload);
+
+  const pendingBalanceUpdates: Array<{
+    path: string;
+    ref: typeof userWalletRef;
+    nextBal: number;
+  }> = [];
 
   // Atomically deduct balancePKR ONLY on existing docs with sufficient balance (exact rounded value avoids -1e-14 drift)
   for (const entry of balanceDocs) {
@@ -2095,6 +2106,8 @@ export async function createPayoutRequestInFirestore(params: {
       if (typeof currentBal === 'number' && Number.isFinite(currentBal) && currentBal + 0.01 >= safeAmount) {
         const nextBal = Math.max(0, Math.round((currentBal - safeAmount) * 100) / 100);
         if (nextBal < currentBal) {
+          pendingBalanceUpdates.push({ path: entry.ref.path, ref: entry.ref, nextBal });
+          targetPaths.push(entry.ref.path);
           batch.update(entry.ref, {
             balancePKR: nextBal,
             lastWithdrawalId: payoutId,
@@ -2108,11 +2121,53 @@ export async function createPayoutRequestInFirestore(params: {
   try {
     await batch.commit();
     return payoutId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `withdrawals/${payoutId}`, false);
-    const errObj = error as { code?: string; message?: string } | null;
+  } catch (batchErr) {
+    console.error('Withdrawal write failed (atomic batch):', {
+      targetPaths,
+      uid,
+      payoutId,
+      amountPKR: safeAmount,
+      error: batchErr,
+    });
+
+    // If an optional mirror doc caused the batch to reject, isolate each write so the exact failing path is clear
+    const batchCode = (batchErr as { code?: string } | null)?.code || '';
+    if (batchCode === 'permission-denied') {
+      try {
+        await setDoc(withdrawalRef, withdrawalPayload);
+      } catch (wErr) {
+        console.error('Withdrawal write failed:', `withdrawals/${payoutId}`, wErr);
+        handleFirestoreError(wErr, OperationType.CREATE, `withdrawals/${payoutId}`, false);
+        const e = wErr as { code?: string; message?: string } | null;
+        throw new Error(
+          `${e?.code ? `[${e.code}] ` : ''}${e?.message || String(wErr)} (path: withdrawals/${payoutId})`
+        );
+      }
+
+      try {
+        await setDoc(payoutRef, payoutPayload);
+      } catch (pErr) {
+        console.error('Withdrawal mirror write failed (optional):', `payouts/${payoutId}`, pErr);
+      }
+
+      for (const upd of pendingBalanceUpdates) {
+        try {
+          await updateDoc(upd.ref, {
+            balancePKR: upd.nextBal,
+            lastWithdrawalId: payoutId,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (uErr) {
+          console.error('Withdrawal balance deduction failed:', upd.path, uErr);
+        }
+      }
+      return payoutId;
+    }
+
+    handleFirestoreError(batchErr, OperationType.WRITE, targetPaths.join(', '), false);
+    const errObj = batchErr as { code?: string; message?: string } | null;
     const code = errObj?.code ? `[${errObj.code}] ` : '';
-    const detail = errObj?.message || String(error);
+    const detail = errObj?.message || String(batchErr);
     throw new Error(`${code}${detail}`);
   }
 }

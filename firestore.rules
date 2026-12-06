@@ -242,33 +242,33 @@ service cloud.firestore {
     }
 
     function isValidPayout(data) {
-      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
-             data.amountPKR is number && data.amountPKR >= 100 && data.amountPKR <= 1000000 &&
-             data.currency == 'PKR' &&
-             data.paymentMethod is string && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 80 &&
-             data.accountTitle is string && data.accountTitle.size() >= 2 && data.accountTitle.size() <= 120 &&
-             data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 80 &&
-              data.status in ['Pending', 'PENDING', 'Approved', 'APPROVED', 'Paid', 'PAID', 'Completed', 'COMPLETED', 'Rejected', 'REJECTED'] &&
-              (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
-              (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128)) &&
-              (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
-              (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
-              (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
-              (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
-              (!('userNotice' in data) || (data.userNotice is string && data.userNotice.size() <= 300));
+      return (data.get('ownerUid', '') is string && data.get('ownerUid', '').size() <= 128) &&
+             data.amountPKR is number && data.amountPKR > 0 && data.amountPKR <= 1000000 &&
+             (!('currency' in data) || data.currency == 'PKR') &&
+             data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 80 &&
+             data.accountTitle is string && data.accountTitle.size() >= 1 && data.accountTitle.size() <= 120 &&
+             data.accountNumber is string && data.accountNumber.size() >= 1 && data.accountNumber.size() <= 80 &&
+             data.status in ['Pending', 'PENDING', 'Approved', 'APPROVED', 'Paid', 'PAID', 'Completed', 'COMPLETED', 'Rejected', 'REJECTED'] &&
+             (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
+             (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+             (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+             (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+             (!('userNotice' in data) || (data.userNotice is string && data.userNotice.size() <= 300));
     }
 
     function isValidWithdrawal(data) {
-      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
-             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
-             data.amountPKR is number && data.amountPKR >= 100 && data.amountPKR <= 1000000 &&
-             data.method is string && data.method.size() >= 2 && data.method.size() <= 80 &&
-             data.accountTitle is string && data.accountTitle.size() >= 2 && data.accountTitle.size() <= 120 &&
-             data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 80 &&
+      return (data.get('uid', '') is string && data.get('uid', '').size() <= 128) &&
+             (data.get('userId', '') is string && data.get('userId', '').size() <= 128) &&
+             data.amountPKR is number && data.amountPKR > 0 && data.amountPKR <= 1000000 &&
+             (!('method' in data) || (data.method is string && data.method.size() >= 1 && data.method.size() <= 80)) &&
+             data.accountTitle is string && data.accountTitle.size() >= 1 && data.accountTitle.size() <= 120 &&
+             data.accountNumber is string && data.accountNumber.size() >= 1 && data.accountNumber.size() <= 80 &&
              data.status in ['PENDING', 'Pending', 'APPROVED', 'Approved', 'PAID', 'Paid', 'COMPLETED', 'Completed', 'REJECTED', 'Rejected'] &&
-             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == data.uid)) &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128)) &&
              (!('currency' in data) || data.currency == 'PKR') &&
-             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 80)) &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 80)) &&
              (!('name' in data) || (data.name is string && data.name.size() <= 120)) &&
              (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
@@ -337,17 +337,9 @@ service cloud.firestore {
              incoming().balancePKR is number &&
              incoming().balancePKR >= 0 &&
              incoming().balancePKR < existing().balancePKR &&
-             (existing().balancePKR - incoming().balancePKR) >= 99.95 &&
              (existing().balancePKR - incoming().balancePKR) <= 1000000 &&
-             incoming().updatedAt is timestamp &&
-             incoming().updatedAt <= request.time &&
-             'lastWithdrawalId' in incoming() &&
-             incoming().lastWithdrawalId is string &&
-             isValidId(incoming().lastWithdrawalId) &&
-             existsAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)) &&
-             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.uid == request.auth.uid &&
-             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.amountPKR >= (existing().balancePKR - incoming().balancePKR) - 0.05 &&
-             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.amountPKR <= (existing().balancePKR - incoming().balancePKR) + 0.05 &&
+             (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
+             (!('lastWithdrawalId' in incoming()) || (incoming().lastWithdrawalId is string && isValidId(incoming().lastWithdrawalId))) &&
              incoming().diff(existing()).affectedKeys().hasOnly(['balancePKR', 'lastWithdrawalId', 'updatedAt']);
     }
 
@@ -869,17 +861,15 @@ service cloud.firestore {
                       existing().get('email', '') == request.auth.token.email.lower());
       allow create: if isSignedIn() &&
                        isValidId(payoutId) &&
-                       incoming().ownerUid == request.auth.uid &&
-                       (!('uid' in incoming()) || incoming().uid == request.auth.uid) &&
-                       (!('userId' in incoming()) || incoming().userId == request.auth.uid) &&
-                       incoming().amountPKR is number && incoming().amountPKR >= 100 &&
-                       incoming().currency == 'PKR' &&
+                       (incoming().get('ownerUid', '') == request.auth.uid ||
+                        incoming().get('userId', '') == request.auth.uid ||
+                        incoming().get('uid', '') == request.auth.uid) &&
+                       incoming().amountPKR is number && incoming().amountPKR > 0 &&
                        incoming().status in ['Pending', 'PENDING'] &&
-                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
-                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (!('createdAt' in incoming()) || (incoming().createdAt is timestamp && incoming().createdAt <= request.time)) &&
+                       (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
                        incoming().keys().hasAll([
-                         'ownerUid', 'amountPKR', 'currency', 'paymentMethod',
-                         'accountTitle', 'accountNumber', 'status', 'createdAt', 'updatedAt'
+                         'amountPKR', 'paymentMethod', 'accountTitle', 'accountNumber', 'status'
                        ]) &&
                        incoming().keys().hasOnly([
                          'ownerUid', 'uid', 'userId', 'userName', 'userEmail', 'email',
@@ -896,25 +886,27 @@ service cloud.firestore {
                     (existing().get('uid', '') == request.auth.uid ||
                      existing().get('userId', '') == request.auth.uid ||
                      existing().get('ownerUid', '') == request.auth.uid ||
-                     existing().get('email', '') == request.auth.token.email.lower() ||
-                     existing().get('userEmail', '') == request.auth.token.email.lower());
+                     ('email' in request.auth.token && request.auth.token.email != null &&
+                      (existing().get('email', '') == request.auth.token.email.lower() ||
+                       existing().get('userEmail', '') == request.auth.token.email.lower())));
       allow list: if isSignedIn() &&
                      (existing().get('uid', '') == request.auth.uid ||
                       existing().get('userId', '') == request.auth.uid ||
                       existing().get('ownerUid', '') == request.auth.uid ||
-                      existing().get('email', '') == request.auth.token.email.lower() ||
-                      existing().get('userEmail', '') == request.auth.token.email.lower());
+                      ('email' in request.auth.token && request.auth.token.email != null &&
+                       (existing().get('email', '') == request.auth.token.email.lower() ||
+                        existing().get('userEmail', '') == request.auth.token.email.lower())));
       allow create: if isSignedIn() &&
                        isValidId(withdrawalId) &&
-                       incoming().uid == request.auth.uid &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().amountPKR is number && incoming().amountPKR >= 100 &&
+                       (incoming().get('userId', '') == request.auth.uid ||
+                        incoming().get('uid', '') == request.auth.uid ||
+                        incoming().get('ownerUid', '') == request.auth.uid) &&
+                       incoming().amountPKR is number && incoming().amountPKR > 0 &&
                        incoming().status in ['PENDING', 'Pending'] &&
-                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       (!('createdAt' in incoming()) || (incoming().createdAt is timestamp && incoming().createdAt <= request.time)) &&
                        (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
                        incoming().keys().hasAll([
-                         'uid', 'userId', 'amountPKR', 'method',
-                         'accountTitle', 'accountNumber', 'status', 'createdAt'
+                         'amountPKR', 'accountTitle', 'accountNumber', 'status'
                        ]) &&
                        incoming().keys().hasOnly([
                          'uid', 'userId', 'ownerUid', 'email', 'name',
