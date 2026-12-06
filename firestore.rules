@@ -337,15 +337,17 @@ service cloud.firestore {
              incoming().balancePKR is number &&
              incoming().balancePKR >= 0 &&
              incoming().balancePKR < existing().balancePKR &&
-             (existing().balancePKR - incoming().balancePKR) >= 100 &&
+             (existing().balancePKR - incoming().balancePKR) >= 99.95 &&
              (existing().balancePKR - incoming().balancePKR) <= 1000000 &&
+             incoming().updatedAt is timestamp &&
+             incoming().updatedAt <= request.time &&
              'lastWithdrawalId' in incoming() &&
              incoming().lastWithdrawalId is string &&
              isValidId(incoming().lastWithdrawalId) &&
              existsAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)) &&
              getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.uid == request.auth.uid &&
-             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.amountPKR >= (existing().balancePKR - incoming().balancePKR) - 0.02 &&
-             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.amountPKR <= (existing().balancePKR - incoming().balancePKR) + 0.02 &&
+             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.amountPKR >= (existing().balancePKR - incoming().balancePKR) - 0.05 &&
+             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.amountPKR <= (existing().balancePKR - incoming().balancePKR) + 0.05 &&
              incoming().diff(existing()).affectedKeys().hasOnly(['balancePKR', 'lastWithdrawalId', 'updatedAt']);
     }
 
@@ -389,17 +391,17 @@ service cloud.firestore {
                        isValidUserAccount(incoming());
       allow update: if isSelfDocId(uid) &&
                        isValidId(uid) &&
-                       isValidUserAccount(incoming()) &&
-                       incoming().ownerUid == existing().ownerUid &&
-                       (!('userId' in existing()) || incoming().userId == existing().userId) &&
-                       (!('role' in existing()) || incoming().role == existing().role) &&
-                       (!('status' in existing()) || incoming().status == existing().status) &&
-                       (!('isSuspended' in existing()) || incoming().isSuspended == existing().isSuspended) &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          isAtomicWithdrawalBalanceDecrement() ||
                          (
+                           isValidUserAccount(incoming()) &&
+                           incoming().ownerUid == existing().ownerUid &&
+                           (!('userId' in existing()) || incoming().userId == existing().userId) &&
+                           (!('role' in existing()) || incoming().role == existing().role) &&
+                           (!('status' in existing()) || incoming().status == existing().status) &&
+                           (!('isSuspended' in existing()) || incoming().isSuspended == existing().isSuspended) &&
+                           (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                           incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                            (!('balancePKR' in incoming()) || incoming().balancePKR == existing().get('balancePKR', 0)) &&
                            (!('pendingEarningsPKR' in incoming()) || (
                              incoming().pendingEarningsPKR >= existing().get('pendingEarningsPKR', 0) &&
@@ -453,17 +455,17 @@ service cloud.firestore {
                        isValidUserDoc(incoming());
       allow update: if isSelfDocId(uid) &&
                        isValidId(uid) &&
-                       isValidUserDoc(incoming()) &&
-                       incoming().uid == request.auth.uid &&
-                       incoming().uid == existing().uid &&
-                       incoming().email == existing().email &&
-                       incoming().role == existing().role &&
-                       incoming().status == existing().status &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-                       (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
                        (
                          isAtomicWithdrawalBalanceDecrement() ||
                          (
+                           isValidUserDoc(incoming()) &&
+                           incoming().uid == request.auth.uid &&
+                           incoming().uid == existing().uid &&
+                           incoming().email == existing().email &&
+                           incoming().role == existing().role &&
+                           incoming().status == existing().status &&
+                           (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                           (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
                            (!('balancePKR' in incoming()) || incoming().balancePKR == existing().get('balancePKR', 0)) &&
                            (!('pendingEarningsPKR' in incoming()) || (
                              incoming().pendingEarningsPKR >= existing().get('pendingEarningsPKR', 0) &&
@@ -748,45 +750,49 @@ service cloud.firestore {
                        ]) &&
                        isValidUserWallet(incoming());
       allow update: if isValidId(uid) &&
-                       isValidUserWallet(incoming()) &&
-                       incoming().ownerUid == existing().ownerUid &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          (
                            isSelfDocId(uid) &&
                            isAtomicWithdrawalBalanceDecrement()
                          ) ||
                          (
-                           isSelfDocId(uid) &&
-                           incoming().balancePKR == existing().balancePKR &&
-                           incoming().totalEarnedPKR == existing().totalEarnedPKR &&
-                           incoming().pendingEarningsPKR >= existing().pendingEarningsPKR &&
-                           incoming().pendingEarningsPKR <= existing().pendingEarningsPKR + 500 &&
-                           (!('pendingTasksCount' in incoming()) || (
-                             incoming().pendingTasksCount >= existing().get('pendingTasksCount', 0) &&
-                             incoming().pendingTasksCount <= existing().get('pendingTasksCount', 0) + 1
-                           )) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'userName', 'userEmail', 'address', 'phoneNumber', 'cnic',
-                             'deviceId', 'referredByCode', 'todayCompletedTasks',
-                             'todayLastActiveDate', 'dailyTaskCounts',
-                             'pendingEarningsPKR', 'pendingTasksCount', 'updatedAt'
-                           ])
-                         ) ||
-                         (
-                           isSignedIn() &&
-                           request.auth.uid != uid &&
-                           incoming().balancePKR == existing().balancePKR &&
-                           incoming().pendingEarningsPKR == existing().pendingEarningsPKR &&
-                           incoming().totalEarnedPKR == existing().totalEarnedPKR &&
-                           incoming().totalReferralsCount == existing().get('totalReferralsCount', 0) + 1 &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'totalReferralsCount', 'updatedAt'
-                           ]) &&
-                           !exists(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
-                           existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
-                           getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == uid
+                           isValidUserWallet(incoming()) &&
+                           incoming().ownerUid == existing().ownerUid &&
+                           (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                           incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                           (
+                             (
+                               isSelfDocId(uid) &&
+                               incoming().balancePKR == existing().balancePKR &&
+                               incoming().totalEarnedPKR == existing().totalEarnedPKR &&
+                               incoming().pendingEarningsPKR >= existing().pendingEarningsPKR &&
+                               incoming().pendingEarningsPKR <= existing().pendingEarningsPKR + 500 &&
+                               (!('pendingTasksCount' in incoming()) || (
+                                 incoming().pendingTasksCount >= existing().get('pendingTasksCount', 0) &&
+                                 incoming().pendingTasksCount <= existing().get('pendingTasksCount', 0) + 1
+                               )) &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'userName', 'userEmail', 'address', 'phoneNumber', 'cnic',
+                                 'deviceId', 'referredByCode', 'todayCompletedTasks',
+                                 'todayLastActiveDate', 'dailyTaskCounts',
+                                 'pendingEarningsPKR', 'pendingTasksCount', 'updatedAt'
+                               ])
+                             ) ||
+                             (
+                               isSignedIn() &&
+                               request.auth.uid != uid &&
+                               incoming().balancePKR == existing().balancePKR &&
+                               incoming().pendingEarningsPKR == existing().pendingEarningsPKR &&
+                               incoming().totalEarnedPKR == existing().totalEarnedPKR &&
+                               incoming().totalReferralsCount == existing().get('totalReferralsCount', 0) + 1 &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'totalReferralsCount', 'updatedAt'
+                               ]) &&
+                               !exists(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+                               existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+                               getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == uid
+                             )
+                           )
                          )
                        );
       allow delete: if false;
@@ -821,13 +827,13 @@ service cloud.firestore {
                        isValidUserWallet(incoming());
       allow update: if isSelfDocId(uid) &&
                        isValidId(uid) &&
-                       isValidUserWallet(incoming()) &&
-                       incoming().ownerUid == existing().ownerUid &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          isAtomicWithdrawalBalanceDecrement() ||
                          (
+                           isValidUserWallet(incoming()) &&
+                           incoming().ownerUid == existing().ownerUid &&
+                           (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                           incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                            incoming().balancePKR == existing().balancePKR &&
                            incoming().totalEarnedPKR == existing().totalEarnedPKR &&
                            incoming().pendingEarningsPKR >= existing().pendingEarningsPKR &&

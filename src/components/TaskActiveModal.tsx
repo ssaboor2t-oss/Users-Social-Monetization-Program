@@ -42,10 +42,10 @@ export interface LivePricingRateEntry {
 }
 
 const COMBO_SPLIT_COUNTS: Record<string, number> = {
-  'yt-combo': 3,
-  'tt-combo': 3,
-  'ig-combo': 3,
-  'fb-combo': 3,
+  'yt-combo': 2,
+  'tt-combo': 2,
+  'ig-combo': 2,
+  'fb-combo': 2,
 };
 
 export interface TaskActiveModalProps {
@@ -232,7 +232,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
           ratePerActionPKR: parentRate.ratePerActionPKR,
           hasLiveCatalogMatch: true,
         });
-        const comboCount = COMBO_SPLIT_COUNTS[parentComboKey] || 3;
+        const comboCount = COMBO_SPLIT_COUNTS[parentComboKey] || 2;
         return Math.max(0.01, Math.round((comboBase / comboCount) * 100) / 100);
       }
     }

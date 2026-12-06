@@ -1238,7 +1238,8 @@ export async function submitTaskProofAtomic(params: {
         ratePerActionPKR: matchedParentPlan.ratePerActionPKR,
         hasLiveCatalogMatch: true,
       });
-      resolvedLiveReward = Math.max(0.01, baseCombo / 3);
+      // Fallback to parent combo / 2 ONLY when individual sub-task rate is not configured
+      resolvedLiveReward = Math.max(0.01, baseCombo / 2);
     }
   }
 
@@ -2020,11 +2021,30 @@ export async function createPayoutRequestInFirestore(params: {
     getDoc(legacyUserAccountRef),
   ]);
 
-  if (uwSnap.status === 'fulfilled' && uwSnap.value.exists()) {
-    const liveBalance = safeNum(uwSnap.value.data()?.balancePKR, 0);
-    if (liveBalance + 0.001 < safeAmount) {
-      throw new Error('Wallet mein kaafi balance nahi hai.');
+  const balanceDocs = [
+    { ref: userWalletRef, snap: uwSnap },
+    { ref: walletRef, snap: wSnap },
+    { ref: userRef, snap: uSnap },
+    { ref: userAccountRef, snap: uaSnap },
+    { ref: legacyUserAccountRef, snap: luaSnap },
+  ];
+
+  let foundAnyBalanceDoc = false;
+  let maxLiveBalance = 0;
+  for (const entry of balanceDocs) {
+    if (entry.snap.status === 'fulfilled' && entry.snap.value.exists()) {
+      const bal = entry.snap.value.data()?.balancePKR;
+      if (typeof bal === 'number' && Number.isFinite(bal)) {
+        foundAnyBalanceDoc = true;
+        if (bal > maxLiveBalance) maxLiveBalance = bal;
+      }
     }
+  }
+
+  if (foundAnyBalanceDoc && maxLiveBalance + 0.01 < safeAmount) {
+    throw new Error(
+      `Wallet mein kaafi balance nahi hai (Available: Rs. ${maxLiveBalance.toFixed(2)}).`
+    );
   }
 
   const withdrawalRef = doc(db, 'withdrawals', payoutId);
@@ -2068,60 +2088,32 @@ export async function createPayoutRequestInFirestore(params: {
     updatedAt: serverTimestamp(),
   });
 
-  // Atomically deduct balancePKR across all existing balance docs so onSnapshot NEVER reverts balance
-  const deductPayload = {
-    balancePKR: increment(-safeAmount),
-    lastWithdrawalId: payoutId,
-    updatedAt: serverTimestamp(),
-  };
-
-  if (
-    uwSnap.status === 'fulfilled' &&
-    uwSnap.value.exists() &&
-    typeof uwSnap.value.data()?.balancePKR === 'number' &&
-    uwSnap.value.data()!.balancePKR >= safeAmount
-  ) {
-    batch.update(userWalletRef, deductPayload);
-  }
-  if (
-    wSnap.status === 'fulfilled' &&
-    wSnap.value.exists() &&
-    typeof wSnap.value.data()?.balancePKR === 'number' &&
-    wSnap.value.data()!.balancePKR >= safeAmount
-  ) {
-    batch.update(walletRef, deductPayload);
-  }
-  if (
-    uSnap.status === 'fulfilled' &&
-    uSnap.value.exists() &&
-    typeof uSnap.value.data()?.balancePKR === 'number' &&
-    uSnap.value.data()!.balancePKR >= safeAmount
-  ) {
-    batch.update(userRef, deductPayload);
-  }
-  if (
-    uaSnap.status === 'fulfilled' &&
-    uaSnap.value.exists() &&
-    typeof uaSnap.value.data()?.balancePKR === 'number' &&
-    uaSnap.value.data()!.balancePKR >= safeAmount
-  ) {
-    batch.update(userAccountRef, deductPayload);
-  }
-  if (
-    luaSnap.status === 'fulfilled' &&
-    luaSnap.value.exists() &&
-    typeof luaSnap.value.data()?.balancePKR === 'number' &&
-    luaSnap.value.data()!.balancePKR >= safeAmount
-  ) {
-    batch.update(legacyUserAccountRef, deductPayload);
+  // Atomically deduct balancePKR ONLY on existing docs with sufficient balance (exact rounded value avoids -1e-14 drift)
+  for (const entry of balanceDocs) {
+    if (entry.snap.status === 'fulfilled' && entry.snap.value.exists()) {
+      const currentBal = entry.snap.value.data()?.balancePKR;
+      if (typeof currentBal === 'number' && Number.isFinite(currentBal) && currentBal + 0.01 >= safeAmount) {
+        const nextBal = Math.max(0, Math.round((currentBal - safeAmount) * 100) / 100);
+        if (nextBal < currentBal) {
+          batch.update(entry.ref, {
+            balancePKR: nextBal,
+            lastWithdrawalId: payoutId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    }
   }
 
   try {
     await batch.commit();
     return payoutId;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `withdrawals/${payoutId}`);
-    throw error;
+    handleFirestoreError(error, OperationType.WRITE, `withdrawals/${payoutId}`, false);
+    const errObj = error as { code?: string; message?: string } | null;
+    const code = errObj?.code ? `[${errObj.code}] ` : '';
+    const detail = errObj?.message || String(error);
+    throw new Error(`${code}${detail}`);
   }
 }
 

@@ -490,6 +490,36 @@ export function useEarnDashboard(params: {
   const activeTaskRef = useRef(activeTask);
   activeTaskRef.current = activeTask;
 
+  const isUnsupportedStandaloneLikeTask = useCallback(
+    (
+      serviceId: string | undefined,
+      title: string | undefined,
+      plans: readonly adminApi.PricingPlanDto[]
+    ): boolean => {
+      const svc = (serviceId || '').trim().toLowerCase();
+      const ttl = (title || '').trim().toLowerCase();
+      if (
+        svc.includes('combo') ||
+        svc.includes('follow') ||
+        svc.includes('sub') ||
+        svc.includes('view') ||
+        svc.includes('watch') ||
+        svc.includes('reel')
+      ) {
+        return false;
+      }
+      const looksLikeOnly =
+        /(?:^|[-_])likes?(?:$|[-_])/.test(svc) ||
+        /^(?:like\s|like\s&\s)/.test(ttl) ||
+        /[—-]\s*like\b/.test(ttl);
+      if (!looksLikeOnly) return false;
+      return !plans.some(
+        (p) => (p.id || '').trim().toLowerCase() === svc && p.isActive !== false
+      );
+    },
+    []
+  );
+
   const availableTasks = useMemo(() => {
     const flags = platformSettings.featureFlags;
     const hiddenSet = new Set(platformSettings.hiddenServices.map((s) => s.toLowerCase()));
@@ -500,9 +530,12 @@ export function useEarnDashboard(params: {
       if (flags.channelTasks === false && t.isFollowOrSubscribeTask) return false;
       const svc = (t.serviceId || '').toLowerCase();
       if (svc && hiddenSet.has(svc)) return false;
+      if (isUnsupportedStandaloneLikeTask(t.serviceId, t.title, pricingPlansRef.current)) {
+        return false;
+      }
       return true;
     });
-  }, [tasks, userId, userEmail, completedTaskIds, platformSettings]);
+  }, [tasks, userId, userEmail, completedTaskIds, platformSettings, isUnsupportedStandaloneLikeTask]);
   const availableTasksRef = useRef<EarningTask[]>(availableTasks);
   availableTasksRef.current = availableTasks;
 
@@ -554,10 +587,10 @@ export function useEarnDashboard(params: {
 
   const COMBO_PART_COUNTS: Record<string, number> = useMemo(
     () => ({
-      'yt-combo': 3,
-      'tt-combo': 3,
-      'ig-combo': 3,
-      'fb-combo': 3,
+      'yt-combo': 2,
+      'tt-combo': 2,
+      'ig-combo': 2,
+      'fb-combo': 2,
     }),
     []
   );
@@ -814,24 +847,20 @@ export function useEarnDashboard(params: {
       }>
     > = {
       'yt-combo': [
-        { serviceId: 'yt-subs', label: 'Subscribe Channel', category: TaskCategory.YOUTUBE_SUBSCRIBE, isVideo: false, isFollow: true, durationSeconds: 30 },
-        { serviceId: 'yt-views-60s', label: 'Watch Video (60s)', category: TaskCategory.YOUTUBE_VIDEO, isVideo: true, isFollow: false, durationSeconds: 60 },
-        { serviceId: 'yt-likes', label: 'Like & Engage', category: TaskCategory.YOUTUBE_VIDEO, isVideo: false, isFollow: false, durationSeconds: 30 },
+        { serviceId: 'yt-subscribe', label: 'Subscribe Channel', category: TaskCategory.YOUTUBE_SUBSCRIBE, isVideo: false, isFollow: true, durationSeconds: 30 },
+        { serviceId: 'yt-watch-30s', label: 'Watch YouTube Video', category: TaskCategory.YOUTUBE_VIDEO, isVideo: true, isFollow: false, durationSeconds: 30 },
       ],
       'tt-combo': [
         { serviceId: 'tt-followers', label: 'Follow TikTok', category: TaskCategory.TIKTOK, isVideo: false, isFollow: true, durationSeconds: 30 },
         { serviceId: 'tt-views-30s', label: 'Watch TikTok Video', category: TaskCategory.TIKTOK, isVideo: true, isFollow: false, durationSeconds: 30 },
-        { serviceId: 'tt-likes', label: 'Like TikTok Video', category: TaskCategory.TIKTOK, isVideo: false, isFollow: false, durationSeconds: 30 },
       ],
       'ig-combo': [
         { serviceId: 'ig-followers', label: 'Follow Instagram', category: TaskCategory.INSTAGRAM, isVideo: false, isFollow: true, durationSeconds: 30 },
         { serviceId: 'ig-reels-30s', label: 'Watch Reel', category: TaskCategory.INSTAGRAM, isVideo: true, isFollow: false, durationSeconds: 30 },
-        { serviceId: 'ig-likes', label: 'Like Post / Reel', category: TaskCategory.INSTAGRAM, isVideo: false, isFollow: false, durationSeconds: 30 },
       ],
       'fb-combo': [
-        { serviceId: 'fb-followers', label: 'Follow / Like Page', category: TaskCategory.FACEBOOK, isVideo: false, isFollow: true, durationSeconds: 30 },
-        { serviceId: 'fb-views-60s', label: 'Watch Video (60s)', category: TaskCategory.FACEBOOK, isVideo: true, isFollow: false, durationSeconds: 60 },
-        { serviceId: 'fb-likes', label: 'Like & Share Post', category: TaskCategory.FACEBOOK, isVideo: false, isFollow: false, durationSeconds: 30 },
+        { serviceId: 'fb-followers', label: 'Follow Page', category: TaskCategory.FACEBOOK, isVideo: false, isFollow: true, durationSeconds: 30 },
+        { serviceId: 'fb-views', label: 'Watch Facebook Video', category: TaskCategory.FACEBOOK, isVideo: true, isFollow: false, durationSeconds: 60 },
       ],
     };
 
@@ -840,7 +869,8 @@ export function useEarnDashboard(params: {
       .filter(
         (i) =>
           i.serviceId.toLowerCase() !== 'static-banner-ad-7d' &&
-          i.platform.toLowerCase() !== 'banner_ads'
+          i.platform.toLowerCase() !== 'banner_ads' &&
+          !isUnsupportedStandaloneLikeTask(i.serviceId, i.title, pricingPlansRef.current)
       )
       .forEach((item) => {
         const svcLower = (item.serviceId || '').toLowerCase().trim();
