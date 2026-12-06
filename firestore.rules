@@ -247,6 +247,24 @@ service cloud.firestore {
              (!('userNotice' in data) || (data.userNotice is string && data.userNotice.size() <= 300));
     }
 
+    function isValidWithdrawal(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.amountPKR is number && data.amountPKR >= 100 && data.amountPKR <= 1000000 &&
+             data.method is string && data.method.size() >= 2 && data.method.size() <= 80 &&
+             data.accountTitle is string && data.accountTitle.size() >= 2 && data.accountTitle.size() <= 120 &&
+             data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 80 &&
+             data.status in ['PENDING', 'Pending', 'APPROVED', 'Approved', 'PAID', 'Paid', 'REJECTED', 'Rejected'] &&
+             (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == data.uid)) &&
+             (!('currency' in data) || data.currency == 'PKR') &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 80)) &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 120)) &&
+             (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+             (!('userNotice' in data) || (data.userNotice is string && data.userNotice.size() <= 300));
+    }
+
     function isValidReferralCodeDoc(data) {
       return data.code is string && isValidId(data.code) && data.code.size() >= 3 && data.code.size() <= 40 &&
              data.ownerUid is string && isValidId(data.ownerUid) &&
@@ -816,6 +834,44 @@ service cloud.firestore {
                        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        isValidPayout(incoming());
+      allow delete: if false;
+    }
+
+    match /withdrawals/{withdrawalId} {
+      allow get: if isSignedIn() && isValidId(withdrawalId) &&
+                    (existing().uid == request.auth.uid ||
+                     existing().userId == request.auth.uid ||
+                     isAdmin());
+      allow list: if isSignedIn() &&
+                     (existing().uid == request.auth.uid ||
+                      existing().userId == request.auth.uid ||
+                      isAdmin());
+      allow create: if isSignedIn() &&
+                       isValidId(withdrawalId) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().amountPKR is number && incoming().amountPKR >= 100 &&
+                       incoming().status in ['PENDING', 'Pending'] &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
+                       incoming().keys().hasAll([
+                         'uid', 'userId', 'amountPKR', 'method',
+                         'accountTitle', 'accountNumber', 'status', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'userId', 'ownerUid', 'email', 'name',
+                         'userEmail', 'userName', 'amountPKR', 'currency',
+                         'method', 'paymentMethod', 'accountTitle', 'accountNumber',
+                         'status', 'userNotice', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidWithdrawal(incoming());
+      allow update: if isAdmin() &&
+                       isValidId(withdrawalId) &&
+                       incoming().uid == existing().uid &&
+                       incoming().userId == existing().userId &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
+                       isValidWithdrawal(incoming());
       allow delete: if false;
     }
 

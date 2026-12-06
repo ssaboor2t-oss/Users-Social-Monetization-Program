@@ -82,6 +82,7 @@ interface EarnDashboardProps {
     string,
     {
       id: string;
+      platform?: string;
       earnerRewardPKR?: number;
       userRewardPKR?: number;
       rewardPKR?: number;

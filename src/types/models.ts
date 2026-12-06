@@ -921,6 +921,308 @@ export function pickRandomTargetUrl(
   return pool[idx] || fallbackUrl;
 }
 
+const SERVICE_ID_ALIAS_GROUPS: readonly (readonly string[])[] = [
+  // YouTube 30s / Shorts / Video Views
+  [
+    'yt-views-30s',
+    'yt-shorts',
+    'yt-short-views',
+    'yt-shorts-views',
+    'youtube-views-30s',
+    'youtube-shorts',
+    'yt-views',
+    'yt-watch',
+    'yt-video',
+    'yt-video-views',
+    'youtube-views',
+    'youtube-watch',
+    'youtube-video',
+  ],
+  // YouTube 60s / Standard Watch
+  [
+    'yt-views-60s',
+    'youtube-views-60s',
+    'yt-watch',
+    'yt-views',
+    'yt-video',
+    'yt-video-views',
+    'youtube-watch',
+    'youtube-views',
+    'youtube-video',
+    'yt-watch-60s',
+  ],
+  // YouTube 120s / Watchtime
+  [
+    'yt-views-120s',
+    'youtube-views-120s',
+    'yt-watchtime',
+    'youtube-watchtime',
+    'yt-watch-120s',
+    'yt-4000h',
+    'yt-watch',
+    'yt-views',
+    'yt-views-60s',
+    'youtube-watch',
+    'youtube-views',
+  ],
+  // YouTube Subscribers
+  ['yt-subs', 'yt-subscribers', 'yt-sub', 'yt-subscribe', 'youtube-subs', 'youtube-subscribers', 'youtube-subscribe'],
+  // YouTube Combo
+  ['yt-combo', 'youtube-combo'],
+  // TikTok Views / Video
+  [
+    'tt-views-30s',
+    'tiktok-views-30s',
+    'tt-views',
+    'tt-watch',
+    'tt-video',
+    'tt-video-views',
+    'tiktok-views',
+    'tiktok-watch',
+    'tiktok-video',
+  ],
+  // TikTok Followers
+  ['tt-followers', 'tt-follow', 'tiktok-followers', 'tiktok-follow'],
+  // TikTok Combo
+  ['tt-combo', 'tiktok-combo'],
+  // Instagram Reels / Views / Video
+  [
+    'ig-reels-30s',
+    'instagram-reels-30s',
+    'ig-reels',
+    'ig-reel',
+    'ig-reel-views',
+    'ig-views',
+    'ig-watch',
+    'ig-video',
+    'ig-video-views',
+    'instagram-reels',
+    'instagram-reel',
+    'instagram-views',
+    'instagram-watch',
+    'instagram-video',
+  ],
+  // Instagram Followers
+  ['ig-followers', 'ig-follow', 'instagram-followers', 'instagram-follow'],
+  // Instagram Combo
+  ['ig-combo', 'instagram-combo'],
+  // Facebook Views / Watch / Video / Reels
+  [
+    'fb-views-60s',
+    'facebook-views-60s',
+    'fb-views',
+    'fb-watch',
+    'fb-video',
+    'fb-video-views',
+    'fb-reels',
+    'facebook-views',
+    'facebook-watch',
+    'facebook-video',
+    'facebook-reels',
+  ],
+  // Facebook Followers / Page Likes
+  [
+    'fb-followers',
+    'fb-follow',
+    'fb-likes',
+    'fb-page-likes',
+    'facebook-followers',
+    'facebook-follow',
+    'facebook-page-likes',
+  ],
+  // Facebook Combo
+  ['fb-combo', 'facebook-combo'],
+  // WhatsApp Channel
+  ['whatsapp-channel-follow', 'wa-channel', 'wa-follow', 'whatsapp-follow', 'whatsapp-channel'],
+  // App Downloads / Installs
+  ['app-install-normal', 'app-install', 'app-installs', 'app-download', 'app-downloads'],
+  // Play Store Testing
+  ['play-store-launching-pack', 'play-store-tester', 'play-store-testers', 'play-store-testing', 'play-tester'],
+  // Google Maps & Search CTR
+  ['google-maps-review', 'gmaps-review', 'maps-review'],
+  ['google-search-ctr', 'google-ctr', 'search-ctr'],
+];
+
+function normalizeRateKey(raw?: string | null): string {
+  return (raw || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+}
+
+function inferCanonicalPlatform(
+  serviceId?: string | null,
+  platform?: string | null,
+  category?: TaskCategory
+): string {
+  const combined = `${platform || ''} ${serviceId || ''}`.toLowerCase();
+  if (
+    combined.includes('youtube') ||
+    combined.startsWith('yt') ||
+    /\byt[-_\s]/.test(combined) ||
+    category === TaskCategory.YOUTUBE_VIDEO ||
+    category === TaskCategory.YOUTUBE_SUBSCRIBE
+  ) {
+    return 'youtube';
+  }
+  if (
+    combined.includes('tiktok') ||
+    combined.startsWith('tt') ||
+    /\btt[-_\s]/.test(combined) ||
+    category === TaskCategory.TIKTOK
+  ) {
+    return 'tiktok';
+  }
+  if (
+    combined.includes('instagram') ||
+    combined.includes('insta') ||
+    combined.startsWith('ig') ||
+    /\big[-_\s]/.test(combined) ||
+    category === TaskCategory.INSTAGRAM
+  ) {
+    return 'instagram';
+  }
+  if (
+    combined.includes('facebook') ||
+    combined.startsWith('fb') ||
+    /\bfb[-_\s]/.test(combined) ||
+    category === TaskCategory.FACEBOOK
+  ) {
+    return 'facebook';
+  }
+  if (
+    combined.includes('whatsapp') ||
+    combined.startsWith('wa') ||
+    /\bwa[-_\s]/.test(combined) ||
+    category === TaskCategory.WHATSAPP
+  ) {
+    return 'whatsapp';
+  }
+  if (combined.includes('play') && combined.includes('test')) return 'playstore';
+  if (category === TaskCategory.PLAY_STORE_TESTER) return 'playstore';
+  if (combined.includes('app') || category === TaskCategory.APP_DOWNLOAD) return 'app';
+  if (combined.includes('map')) return 'google_maps';
+  if (combined.includes('ctr') || combined.includes('search')) return 'google_search';
+  return '';
+}
+
+function inferTaskIntent(
+  serviceId?: string | null,
+  hints?: {
+    isVideoTask?: boolean;
+    isFollowOrSubscribeTask?: boolean;
+    category?: TaskCategory;
+    title?: string;
+  }
+): 'combo' | 'follow' | 'video' | 'other' {
+  const s = `${serviceId || ''} ${hints?.title || ''}`.toLowerCase();
+  if (s.includes('combo') || s.includes('bundle')) return 'combo';
+  if (
+    hints?.isFollowOrSubscribeTask ||
+    hints?.category === TaskCategory.YOUTUBE_SUBSCRIBE ||
+    s.includes('sub') ||
+    s.includes('follow') ||
+    s.includes('page')
+  ) {
+    return 'follow';
+  }
+  if (
+    hints?.isVideoTask ||
+    hints?.category === TaskCategory.YOUTUBE_VIDEO ||
+    s.includes('view') ||
+    s.includes('watch') ||
+    s.includes('reel') ||
+    s.includes('short') ||
+    s.includes('video') ||
+    s.includes('play')
+  ) {
+    return 'video';
+  }
+  return 'other';
+}
+
+export function matchLivePricingPlan<T extends { id: string; platform?: string }>(
+  plans: readonly T[],
+  serviceId?: string | null,
+  platform?: string | null,
+  hints?: {
+    isVideoTask?: boolean;
+    isFollowOrSubscribeTask?: boolean;
+    category?: TaskCategory;
+    durationSeconds?: number;
+    title?: string;
+  }
+): T | undefined {
+  if (!plans.length) return undefined;
+
+  const svcLower = (serviceId || '').trim().toLowerCase();
+  const svcNorm = normalizeRateKey(serviceId);
+
+  // 1. Exact lowercase ID match
+  if (svcLower) {
+    const exact = plans.find((p) => p.id.trim().toLowerCase() === svcLower);
+    if (exact) return exact;
+  }
+
+  // 2. Hyphen / underscore / space insensitive match
+  if (svcNorm) {
+    const normalized = plans.find((p) => normalizeRateKey(p.id) === svcNorm);
+    if (normalized) return normalized;
+
+    // 3. Explicit alias group match (handles yt-watch <-> yt-views-60s, tt-views <-> tt-views-30s, ig-reels <-> ig-reels-30s, fb-views <-> fb-views-60s, etc.)
+    const matchingGroups = SERVICE_ID_ALIAS_GROUPS.filter((group) =>
+      group.some((alias) => normalizeRateKey(alias) === svcNorm)
+    );
+    for (const group of matchingGroups) {
+      for (const alias of group) {
+        const aliasNorm = normalizeRateKey(alias);
+        const found = plans.find((p) => normalizeRateKey(p.id) === aliasNorm);
+        if (found) return found;
+      }
+    }
+  }
+
+  // 4. Platform + task type match for older/legacy campaigns with non-standard serviceId
+  const targetPlatform = inferCanonicalPlatform(serviceId, platform, hints?.category);
+  const targetIntent = inferTaskIntent(serviceId, hints);
+
+  if (targetPlatform) {
+    const samePlatform = plans.filter(
+      (p) => inferCanonicalPlatform(p.id, p.platform) === targetPlatform
+    );
+    if (samePlatform.length > 0) {
+      const sameIntent = samePlatform.filter((p) => inferTaskIntent(p.id) === targetIntent);
+      const pool = sameIntent.length > 0 ? sameIntent : targetIntent === 'other' ? samePlatform : [];
+      if (pool.length === 1) return pool[0];
+      if (pool.length > 1) {
+        const dur = hints?.durationSeconds;
+        if (dur && dur >= 100) {
+          const hit = pool.find((p) => p.id.includes('120') || p.id.toLowerCase().includes('watchtime'));
+          if (hit) return hit;
+        } else if (dur && dur >= 50) {
+          const hit = pool.find((p) => p.id.includes('60'));
+          if (hit) return hit;
+        } else if (dur && dur <= 35) {
+          const hit = pool.find((p) => p.id.includes('30') || p.id.toLowerCase().includes('short'));
+          if (hit) return hit;
+        }
+        // Prefer canonical standard video watch plan (60s -> 30s -> first)
+        return (
+          pool.find((p) => p.id.includes('60')) ||
+          pool.find((p) => p.id.includes('30')) ||
+          pool[0]
+        );
+      }
+    }
+  }
+
+  // 5. Direct platform ID fallback
+  const platNorm = normalizeRateKey(platform);
+  if (platNorm) {
+    const byPlat = plans.find((p) => normalizeRateKey(p.id) === platNorm);
+    if (byPlat) return byPlat;
+  }
+
+  return undefined;
+}
+
 export function calculateEarnerTaskRewardPKR(params: {
   earnerRewardPKR?: number | null;
   liveUserRewardPKR?: number | null;

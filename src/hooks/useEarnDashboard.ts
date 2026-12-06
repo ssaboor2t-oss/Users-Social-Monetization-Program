@@ -18,6 +18,7 @@ import {
   MASTER_MIN_PACKAGE_UNLOCK_PKR,
   MASTER_MIN_WITHDRAWAL_PKR,
   MASTER_UNFOLLOW_FINE_PKR,
+  matchLivePricingPlan,
   normalizeTargetUrlsList,
   PaymentMethod,
   pickRandomTargetUrl,
@@ -560,32 +561,6 @@ export function useEarnDashboard(params: {
     []
   );
 
-  const findLivePricingPlan = useCallback(
-    (
-      plans: readonly adminApi.PricingPlanDto[],
-      serviceId?: string | null,
-      platform?: string | null
-    ): adminApi.PricingPlanDto | undefined => {
-      const svc = (serviceId || '').trim().toLowerCase();
-      if (svc) {
-        const exact = plans.find((p) => p.id.trim().toLowerCase() === svc);
-        if (exact) return exact;
-        const normSvc = svc.replace(/[\s_-]+/g, '');
-        const normalized = plans.find(
-          (p) => p.id.trim().toLowerCase().replace(/[\s_-]+/g, '') === normSvc
-        );
-        if (normalized) return normalized;
-      }
-      const plat = (platform || '').trim().toLowerCase();
-      if (plat) {
-        const byPlatId = plans.find((p) => p.id.trim().toLowerCase() === plat);
-        if (byPlatId) return byPlatId;
-      }
-      return undefined;
-    },
-    []
-  );
-
   const resolveLiveEarnerRewardForTask = useCallback(
     (params: {
       plans: readonly adminApi.PricingPlanDto[];
@@ -595,9 +570,25 @@ export function useEarnDashboard(params: {
       rewardMap: Record<DailyLimitGroup, number>;
       campaignFallbackReward?: number | null;
       isSplitComboPart?: boolean;
+      isVideoTask?: boolean;
+      isFollowOrSubscribeTask?: boolean;
+      category?: TaskCategory;
+      durationSeconds?: number;
+      title?: string;
     }): number => {
       const svcLower = (params.serviceId || '').trim().toLowerCase();
-      const matchedPlan = findLivePricingPlan(params.plans, params.serviceId, params.platform);
+      const matchedPlan = matchLivePricingPlan(
+        params.plans,
+        params.serviceId,
+        params.platform,
+        {
+          isVideoTask: params.isVideoTask,
+          isFollowOrSubscribeTask: params.isFollowOrSubscribeTask,
+          category: params.category,
+          durationSeconds: params.durationSeconds,
+          title: params.title,
+        }
+      );
       const matchedType = findCampaignTypeByServiceId(params.serviceId || '');
       const baseReward = calculateEarnerTaskRewardPKR({
         earnerRewardPKR: matchedPlan?.earnerRewardPKR,
@@ -615,7 +606,7 @@ export function useEarnDashboard(params: {
       }
       return baseReward;
     },
-    [COMBO_PART_COUNTS, findLivePricingPlan]
+    [COMBO_PART_COUNTS]
   );
 
   const syncLimitsFromPricingPlans = useCallback(
@@ -674,6 +665,11 @@ export function useEarnDashboard(params: {
           rewardMap: updatedReward,
           campaignFallbackReward: t.rewardPkr,
           isSplitComboPart,
+          isVideoTask: t.isVideoTask,
+          isFollowOrSubscribeTask: t.isFollowOrSubscribeTask,
+          category: t.category,
+          durationSeconds: t.durationSeconds,
+          title: t.title,
         });
         return {
           ...t,
@@ -760,6 +756,24 @@ export function useEarnDashboard(params: {
         const category = resolveTaskCategory(item.serviceId, item.platform);
         const limitGroup = mapServiceToLimitGroup(item.serviceId, category);
         const matchedType = findCampaignTypeByServiceId(item.serviceId);
+        const isVideoHint =
+          category === TaskCategory.YOUTUBE_VIDEO ||
+          supportsMultipleVideoLinks(item.serviceId) ||
+          svcLower.includes('view') ||
+          svcLower.includes('watch') ||
+          svcLower.includes('reel') ||
+          svcLower.includes('short');
+        const isFollowHint =
+          category === TaskCategory.YOUTUBE_SUBSCRIBE ||
+          category === TaskCategory.WHATSAPP ||
+          svcLower.includes('follow') ||
+          svcLower.includes('sub');
+        const durationHint =
+          svcLower.includes('120')
+            ? 120
+            : svcLower.includes('60') || category === TaskCategory.FACEBOOK
+              ? 60
+              : 30;
         const reward = resolveLiveEarnerRewardForTask({
           plans: pricingPlansRef.current,
           serviceId: item.serviceId,
@@ -768,6 +782,11 @@ export function useEarnDashboard(params: {
           rewardMap: w.dailyRewardMap,
           campaignFallbackReward: item.userRewardPKR,
           isSplitComboPart: false,
+          isVideoTask: isVideoHint,
+          isFollowOrSubscribeTask: isFollowHint,
+          category,
+          durationSeconds: durationHint,
+          title: item.title,
         });
         const isGift =
           item.isGiftCampaign ||
@@ -1261,6 +1280,14 @@ export function useEarnDashboard(params: {
                 rewardMap: w.dailyRewardMap,
                 campaignFallbackReward: apiReward,
                 isSplitComboPart: false,
+                isVideoTask:
+                  category === TaskCategory.YOUTUBE_VIDEO || supportsMultipleVideoLinks(svcId),
+                isFollowOrSubscribeTask:
+                  category === TaskCategory.YOUTUBE_SUBSCRIBE ||
+                  svcId.toLowerCase().includes('follow') ||
+                  svcId.toLowerCase().includes('sub'),
+                category,
+                title: safeStr(c.title),
               });
               const payMethod = safeStr(c.paymentMethod);
               const isGift =
@@ -1828,6 +1855,11 @@ export function useEarnDashboard(params: {
         rewardMap: walletRef.current.dailyRewardMap,
         campaignFallbackReward: task.rewardPkr,
         isSplitComboPart: isSplitComboSubmit,
+        isVideoTask: task.isVideoTask,
+        isFollowOrSubscribeTask: task.isFollowOrSubscribeTask,
+        category: task.category,
+        durationSeconds: task.durationSeconds,
+        title: task.title,
       });
 
       let submittedOk = false;
@@ -2160,6 +2192,7 @@ export function useEarnDashboard(params: {
       if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
         void fsService
           .createPayoutRequestInFirestore({
+            id: payoutId,
             amountPKR: amount,
             paymentMethod: methodLabel,
             accountTitle: cleanAccTitle,

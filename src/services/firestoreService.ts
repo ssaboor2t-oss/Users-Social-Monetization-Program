@@ -1713,39 +1713,58 @@ export async function updateUserKycProfileInFirestore(params: {
 
 export async function fetchUserPayoutsOnce(ownerUid: string): Promise<FsPayout[]> {
   if (!isCloudUserVerified(ownerUid)) return [];
-  const path = 'payouts';
-  try {
-    const q = query(collection(db, path), where('ownerUid', '==', ownerUid), limit(25));
-    const snapshot = await getDocs(q);
-    return snapshot.docs
-      .map((d) => {
-        const raw = d.data();
-        return {
-          id: d.id,
-          ownerUid: safeStr(raw.ownerUid),
-          userName: safeStr(raw.userName),
-          userEmail: safeStr(raw.userEmail),
-          amountPKR: safeNum(raw.amountPKR, 0),
-          currency: safeStr(raw.currency, 'PKR'),
-          paymentMethod: safeStr(raw.paymentMethod),
-          accountTitle: safeStr(raw.accountTitle),
-          accountNumber: safeStr(raw.accountNumber),
-          status: safeStr(raw.status, 'Pending'),
-          userNotice: typeof raw.userNotice === 'string' ? raw.userNotice : undefined,
-          createdAt: (raw.createdAt as Timestamp | null) ?? null,
-          updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
-        };
-      })
-      .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
-  } catch (error) {
-    if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
-      handleFirestoreError(error, OperationType.LIST, path, false);
-    }
-    return [];
+  const byId = new Map<string, FsPayout>();
+
+  const mapRawPayout = (id: string, raw: Record<string, unknown>): FsPayout => ({
+    id,
+    ownerUid: safeStr(raw.ownerUid || raw.uid || raw.userId),
+    userName: safeStr(raw.userName || raw.name),
+    userEmail: safeStr(raw.userEmail || raw.email),
+    amountPKR: safeNum(raw.amountPKR, 0),
+    currency: safeStr(raw.currency, 'PKR'),
+    paymentMethod: safeStr(raw.paymentMethod || raw.method),
+    accountTitle: safeStr(raw.accountTitle),
+    accountNumber: safeStr(raw.accountNumber),
+    status: safeStr(raw.status, 'Pending'),
+    userNotice: typeof raw.userNotice === 'string' ? raw.userNotice : undefined,
+    createdAt: (raw.createdAt as Timestamp | null) ?? null,
+    updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
+  });
+
+  const [payoutsRes, withdrawalsRes] = await Promise.allSettled([
+    getDocs(query(collection(db, 'payouts'), where('ownerUid', '==', ownerUid), limit(25))),
+    getDocs(query(collection(db, 'withdrawals'), where('uid', '==', ownerUid), limit(25))),
+  ]);
+
+  if (payoutsRes.status === 'fulfilled') {
+    payoutsRes.value.docs.forEach((d) => byId.set(d.id, mapRawPayout(d.id, d.data())));
+  } else if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(payoutsRes.reason)) {
+    handleFirestoreError(payoutsRes.reason, OperationType.LIST, 'payouts', false);
   }
+
+  if (withdrawalsRes.status === 'fulfilled') {
+    withdrawalsRes.value.docs.forEach((d) => {
+      const mapped = mapRawPayout(d.id, d.data());
+      const existing = byId.get(d.id);
+      // Prefer whichever doc has the newer updatedAt timestamp (so Admin updates in either collection win)
+      if (!existing || (mapped.updatedAt?.seconds ?? 0) >= (existing.updatedAt?.seconds ?? 0)) {
+        byId.set(d.id, mapped);
+      }
+    });
+  } else if (
+    auth.currentUser?.uid === ownerUid &&
+    !isPermissionDeniedError(withdrawalsRes.reason)
+  ) {
+    handleFirestoreError(withdrawalsRes.reason, OperationType.LIST, 'withdrawals', false);
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
+  );
 }
 
 export async function createPayoutRequestInFirestore(params: {
+  id?: string;
   amountPKR: number;
   paymentMethod: string;
   accountTitle: string;
@@ -1757,28 +1776,74 @@ export async function createPayoutRequestInFirestore(params: {
   if (params.amountPKR < 100) {
     throw new Error('Minimum withdrawal Rs. 100 PKR hai');
   }
-  const payoutId = `pay_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-  const docRef = doc(db, 'payouts', payoutId);
-  try {
-    await setDoc(docRef, {
+  const cleanId = (params.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const payoutId = cleanId || `pay_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const cleanName = (params.userName || params.accountTitle).slice(0, 120);
+  const cleanEmail = (params.userEmail || auth.currentUser?.email || 'earner@gmail.com')
+    .trim()
+    .toLowerCase()
+    .slice(0, 160);
+  const cleanMethod = params.paymentMethod.slice(0, 80);
+  const cleanTitle = params.accountTitle.slice(0, 120);
+  const cleanNumber = params.accountNumber.slice(0, 80);
+
+  const withdrawalRef = doc(db, 'withdrawals', payoutId);
+  const payoutRef = doc(db, 'payouts', payoutId);
+
+  const [withdrawalRes, payoutRes] = await Promise.allSettled([
+    setDoc(withdrawalRef, {
+      uid,
+      userId: uid,
       ownerUid: uid,
-      userName: (params.userName || params.accountTitle).slice(0, 120),
-      userEmail: (params.userEmail || 'earner@gmail.com').slice(0, 160),
+      email: cleanEmail,
+      name: cleanName,
+      userEmail: cleanEmail,
+      userName: cleanName,
       amountPKR: params.amountPKR,
       currency: 'PKR',
-      paymentMethod: params.paymentMethod.slice(0, 80),
-      accountTitle: params.accountTitle.slice(0, 120),
-      accountNumber: params.accountNumber.slice(0, 80),
+      method: cleanMethod,
+      paymentMethod: cleanMethod,
+      accountTitle: cleanTitle,
+      accountNumber: cleanNumber,
+      status: 'PENDING',
+      userNotice: 'Received in 24 Hours',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+    setDoc(payoutRef, {
+      ownerUid: uid,
+      userName: cleanName,
+      userEmail: cleanEmail,
+      amountPKR: params.amountPKR,
+      currency: 'PKR',
+      paymentMethod: cleanMethod,
+      accountTitle: cleanTitle,
+      accountNumber: cleanNumber,
       status: 'Pending',
       userNotice: 'Received in 24 Hours',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    }),
+  ]);
+
+  if (withdrawalRes.status === 'fulfilled' || payoutRes.status === 'fulfilled') {
+    if (withdrawalRes.status === 'rejected' && !isPermissionDeniedError(withdrawalRes.reason)) {
+      handleFirestoreError(
+        withdrawalRes.reason,
+        OperationType.CREATE,
+        `withdrawals/${payoutId}`,
+        false
+      );
+    }
+    if (payoutRes.status === 'rejected' && !isPermissionDeniedError(payoutRes.reason)) {
+      handleFirestoreError(payoutRes.reason, OperationType.CREATE, `payouts/${payoutId}`, false);
+    }
     return payoutId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `payouts/${payoutId}`);
-    throw error;
   }
+
+  const primaryError = withdrawalRes.reason ?? payoutRes.reason;
+  handleFirestoreError(primaryError, OperationType.CREATE, `withdrawals/${payoutId}`);
+  throw primaryError;
 }
 
 const RELEASE_LINKS_CACHE_KEY = 'boss_social_release_links_cache_v2';

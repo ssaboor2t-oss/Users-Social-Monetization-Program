@@ -20,6 +20,7 @@ import {
   TASK_CATEGORY_META,
   TaskCategory,
   calculateEarnerTaskRewardPKR,
+  matchLivePricingPlan,
   supportsMultipleVideoLinks,
 } from '../types/models';
 import {
@@ -32,6 +33,7 @@ import {
 
 export interface LivePricingRateEntry {
   id: string;
+  platform?: string;
   earnerRewardPKR?: number;
   userRewardPKR?: number;
   rewardPKR?: number;
@@ -191,17 +193,18 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   const displayRewardPkr = useMemo(() => {
     if (!pricingMap || !task) return task.rewardPkr;
     const svcKey = (task.serviceId || '').trim().toLowerCase();
-    const platKey = (task.platform || '').trim().toLowerCase();
-    const liveRate =
-      (svcKey ? pricingMap[svcKey] : undefined) ||
-      (svcKey
-        ? Object.values(pricingMap).find(
-            (p) =>
-              p.id.trim().toLowerCase().replace(/[\s_-]+/g, '') ===
-              svcKey.replace(/[\s_-]+/g, '')
-          )
-        : undefined) ||
-      (platKey ? pricingMap[platKey] : undefined);
+    const liveRate = matchLivePricingPlan(
+      Object.values(pricingMap),
+      task.serviceId,
+      task.platform,
+      {
+        isVideoTask: checkIsVideoViewTask(task),
+        isFollowOrSubscribeTask: task.isFollowOrSubscribeTask,
+        category: task.category,
+        durationSeconds: task.durationSeconds,
+        title: task.title,
+      }
+    );
     if (!liveRate) return task.rewardPkr;
     const base = calculateEarnerTaskRewardPKR({
       earnerRewardPKR: liveRate.earnerRewardPKR,
