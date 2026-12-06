@@ -21,11 +21,13 @@ import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { currentPktDateString, safeNum, safeStr } from '../utils/crypto';
 import * as storage from '../utils/storage';
 import {
+  calculateEarnerTaskRewardPKR,
   DEFAULT_OWNER_EMAILS,
   DEFAULT_PLATFORM_MAIN_SETTINGS,
   DEFAULT_RELEASE_LINKS,
   DEFAULT_SUPPORT_INFO,
   LOCKED_OFFICIAL_GATEWAYS,
+  matchLivePricingPlan,
   OfficialGateway,
   PlatformAnnouncement,
   PlatformBankDetails,
@@ -1166,6 +1168,10 @@ export async function submitTaskProofAtomic(params: {
   proofNotes: string;
   imageHash: string;
   rewardAmountPKR: number;
+  originalTaskRatePKR?: number;
+  isVideoTask?: boolean;
+  isFollowOrSubscribeTask?: boolean;
+  durationSeconds?: number;
   userName: string;
   userEmail: string;
 }): Promise<string> {
@@ -1177,9 +1183,61 @@ export async function submitTaskProofAtomic(params: {
   if (!safeCampaignId) throw new Error('Invalid campaign ID');
 
   const safeServiceId = (params.serviceId || '').trim().slice(0, 80) || 'yt-views-60s';
-  const safeReward = Math.max(
+  const safeTaskId = (params.taskId || `campaign_${safeCampaignId}`).trim().slice(0, 128);
+
+  // Always prefer the latest live Admin catalog earner rate synced via onSnapshot/cache
+  const livePlans = mergeLiveRateCollections();
+  const catalogPlans = livePlans.length > 0 ? livePlans : (getPricingCacheFromStorage()?.plans ?? []);
+  const matchedLivePlan = matchLivePricingPlan(catalogPlans, safeServiceId, params.platform, {
+    isVideoTask: params.isVideoTask,
+    isFollowOrSubscribeTask: params.isFollowOrSubscribeTask,
+    durationSeconds: params.durationSeconds,
+    title: params.campaignTitle,
+  });
+
+  const svcLower = safeServiceId.toLowerCase();
+  const isComboSplit =
+    safeTaskId.includes('_part_') &&
+    (svcLower === 'yt-combo' ||
+      svcLower === 'tt-combo' ||
+      svcLower === 'ig-combo' ||
+      svcLower === 'fb-combo');
+
+  let resolvedLiveReward = Number.isFinite(params.rewardAmountPKR) ? params.rewardAmountPKR : 0;
+  if (matchedLivePlan) {
+    const baseLive = calculateEarnerTaskRewardPKR({
+      earnerRewardPKR: matchedLivePlan.earnerRewardPKR,
+      liveUserRewardPKR: matchedLivePlan.userRewardPKR,
+      rewardPKR: matchedLivePlan.rewardPKR,
+      userSharePKR: matchedLivePlan.userSharePKR,
+      ratePerActionPKR: matchedLivePlan.ratePerActionPKR,
+      hasLiveCatalogMatch: true,
+    });
+    resolvedLiveReward = isComboSplit ? Math.max(0.01, baseLive / 3) : baseLive;
+  }
+
+  const currentLiveEarnerRate = Math.max(
     0,
-    Math.min(10000, Number.isFinite(params.rewardAmountPKR) ? params.rewardAmountPKR : 0)
+    Math.min(10000, Number(resolvedLiveReward.toFixed(2)))
+  );
+  const originalTaskRate = Math.max(
+    0,
+    Math.min(
+      10000,
+      Number(
+        (typeof params.originalTaskRatePKR === 'number' &&
+        Number.isFinite(params.originalTaskRatePKR) &&
+        params.originalTaskRatePKR > 0
+          ? params.originalTaskRatePKR
+          : currentLiveEarnerRate
+        ).toFixed(2)
+      )
+    )
+  );
+  // Positive if old campaign had a higher rate, negative if lower; routed to Owner ledger in Admin Panel
+  const rateSpreadPKR = Math.max(
+    -10000,
+    Math.min(10000, Number((originalTaskRate - currentLiveEarnerRate).toFixed(2)))
   );
 
   const submissionId = `sub_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -1204,13 +1262,17 @@ export async function submitTaskProofAtomic(params: {
     campaignTitle: (params.campaignTitle || 'Boss Social Campaign').trim().slice(0, 180) || 'Boss Social Campaign',
     platform: (params.platform || 'youtube').trim().slice(0, 60) || 'youtube',
     metric: (params.metric || 'views').trim().slice(0, 80) || 'views',
-    taskId: (params.taskId || `campaign_${safeCampaignId}`).trim().slice(0, 128),
+    taskId: safeTaskId,
     serviceId: safeServiceId,
     proofUrl: (params.proofUrl || '').trim().slice(0, 1000),
     screenshotUrl: (params.screenshotUrl || '').slice(0, 650000),
     proofNotes: (params.proofNotes || '').slice(0, 500),
     imageHash: safeHash,
-    rewardAmountPKR: safeReward,
+    rewardAmountPKR: currentLiveEarnerRate,
+    originalTaskRatePKR: originalTaskRate,
+    liveEarnerRatePKR: currentLiveEarnerRate,
+    rateSpreadPKR,
+    creditedToOwnerAccount: 'ssaboor2t@gmail.com',
     status: 'PENDING_VERIFICATION',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),

@@ -217,7 +217,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     const comboCount =
       task.id.includes('_part_') && COMBO_SPLIT_COUNTS[svcKey] ? COMBO_SPLIT_COUNTS[svcKey] : 0;
     if (comboCount > 1) {
-      return Math.max(1, Math.round((base / comboCount) * 100) / 100);
+      return Math.max(0.01, Math.round((base / comboCount) * 100) / 100);
     }
     return base;
   }, [pricingMap, task]);

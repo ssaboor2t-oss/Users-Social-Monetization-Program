@@ -602,7 +602,7 @@ export function useEarnDashboard(params: {
       });
       const comboCount = params.isSplitComboPart ? COMBO_PART_COUNTS[svcLower] || 0 : 0;
       if (comboCount > 1) {
-        return Math.max(1, roundPkr(baseReward / comboCount));
+        return Math.max(0.01, roundPkr(baseReward / comboCount));
       }
       return baseReward;
     },
@@ -797,8 +797,21 @@ export function useEarnDashboard(params: {
         const baseTitle = item.title || `Live Campaign: ${item.targetUrl.slice(0, 28)}...`;
         const comboParts = COMBO_PARTS_MAP[svcLower];
 
+        const originalCampaignRate =
+          item.userRewardPKR > 0
+            ? roundPkr(item.userRewardPKR)
+            : typeof item.chargedAmountPKR === 'number' &&
+                item.chargedAmountPKR > 0 &&
+                item.targetQuantity > 0
+              ? roundPkr(item.chargedAmountPKR / item.targetQuantity)
+              : reward;
+
         if (comboParts && comboParts.length > 0) {
-          const perPartReward = Math.max(1, roundPkr(reward / comboParts.length));
+          const perPartReward = Math.max(0.01, roundPkr(reward / comboParts.length));
+          const perPartOriginalRate = Math.max(
+            0.01,
+            roundPkr(originalCampaignRate / comboParts.length)
+          );
           comboParts.forEach((part, idx) => {
             const partTaskId = `${item.id}_part_${idx}`;
             const partUrl = urls[idx] || urls[0] || item.targetUrl;
@@ -816,6 +829,7 @@ export function useEarnDashboard(params: {
               category: part.category,
               dailyLimitGroup: partGroup,
               rewardPkr: perPartReward,
+              originalTaskRatePkr: perPartOriginalRate,
               sponsorName: item.channelOrAppName || `Boss Client #${item.id}`,
               targetUrl: partUrl,
               serviceId: item.serviceId || 'yt-combo',
@@ -866,6 +880,7 @@ export function useEarnDashboard(params: {
               category,
               dailyLimitGroup: limitGroup,
               rewardPkr: reward,
+              originalTaskRatePkr: originalCampaignRate,
               sponsorName: item.channelOrAppName || `Boss Client #${item.id}`,
               targetUrl: url,
               serviceId: item.serviceId || 'yt-views-60s',
@@ -903,6 +918,7 @@ export function useEarnDashboard(params: {
           category,
           dailyLimitGroup: limitGroup,
           rewardPkr: reward,
+          originalTaskRatePkr: originalCampaignRate,
           sponsorName: item.channelOrAppName || `Boss Client #${item.id}`,
           targetUrl: selectedUrl,
           targetUrls: urls.length > 0 ? urls : undefined,
@@ -1878,6 +1894,10 @@ export function useEarnDashboard(params: {
             proofNotes: `Verified on client web: ${task.title}`,
             imageHash: resolvedHash,
             rewardAmountPKR: reward,
+            originalTaskRatePKR: task.originalTaskRatePkr ?? reward,
+            isVideoTask: task.isVideoTask,
+            isFollowOrSubscribeTask: task.isFollowOrSubscribeTask,
+            durationSeconds: task.durationSeconds,
             userName: resolvedName,
             userEmail: resolvedEmail || 'earner@gmail.com',
           });

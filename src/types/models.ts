@@ -633,6 +633,7 @@ export interface EarningTask {
   category: TaskCategory;
   dailyLimitGroup: DailyLimitGroup;
   rewardPkr: number;
+  originalTaskRatePkr?: number;
   sponsorName: string;
   targetUrl: string;
   targetUrls?: string[];
@@ -1248,16 +1249,23 @@ export function calculateEarnerTaskRewardPKR(params: {
   const groupFallback = pos(params.fallbackGroupRewardPKR);
 
   // Live Admin pricing catalog ALWAYS overrides stale campaign reward values.
+  // When Admin specifies an explicit live earner reward, return that exact rate without clamping.
+  if (liveExplicitReward > 0) {
+    return Math.max(0.01, Math.round(liveExplicitReward * 100) / 100);
+  }
+
   const resolved =
-    liveExplicitReward > 0
-      ? liveExplicitReward
-      : params.hasLiveCatalogMatch && fiftyPercentShare > 0
-        ? fiftyPercentShare
-        : campaignFallbackReward > 0
-          ? campaignFallbackReward
-          : fiftyPercentShare > 0
-            ? fiftyPercentShare
-            : groupFallback;
+    params.hasLiveCatalogMatch && fiftyPercentShare > 0
+      ? fiftyPercentShare
+      : campaignFallbackReward > 0
+        ? campaignFallbackReward
+        : fiftyPercentShare > 0
+          ? fiftyPercentShare
+          : groupFallback;
+
+  if (params.hasLiveCatalogMatch && fiftyPercentShare > 0) {
+    return Math.max(0.01, Math.round(resolved * 100) / 100);
+  }
 
   return Math.max(MASTER_MIN_CLIP_REWARD_PKR, Math.round(resolved * 100) / 100);
 }

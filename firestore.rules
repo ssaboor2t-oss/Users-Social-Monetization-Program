@@ -171,7 +171,11 @@ service cloud.firestore {
              (!('taskId' in data) || (data.taskId is string && data.taskId.size() <= 128)) &&
              (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 1000)) &&
              (!('screenshotUrl' in data) || (data.screenshotUrl is string && data.screenshotUrl.size() <= 700000)) &&
-             (!('proofNotes' in data) || (data.proofNotes is string && data.proofNotes.size() <= 500));
+             (!('proofNotes' in data) || (data.proofNotes is string && data.proofNotes.size() <= 500)) &&
+             (!('originalTaskRatePKR' in data) || (data.originalTaskRatePKR is number && data.originalTaskRatePKR >= 0 && data.originalTaskRatePKR <= 10000)) &&
+             (!('liveEarnerRatePKR' in data) || (data.liveEarnerRatePKR is number && data.liveEarnerRatePKR >= 0 && data.liveEarnerRatePKR <= 10000)) &&
+             (!('rateSpreadPKR' in data) || (data.rateSpreadPKR is number && data.rateSpreadPKR >= -10000 && data.rateSpreadPKR <= 10000)) &&
+             (!('creditedToOwnerAccount' in data) || (data.creditedToOwnerAccount is string && data.creditedToOwnerAccount.size() <= 160));
     }
 
     function isValidUserAccount(data) {
@@ -661,7 +665,9 @@ service cloud.firestore {
                          'userId', 'uid', 'ownerUid', 'submissionKey', 'userName', 'userEmail',
                          'campaignId', 'campaignTitle', 'platform', 'metric',
                          'taskId', 'serviceId', 'proofUrl', 'screenshotUrl',
-                         'proofNotes', 'imageHash', 'sha256Hash', 'rewardAmountPKR', 'status',
+                         'proofNotes', 'imageHash', 'sha256Hash', 'rewardAmountPKR',
+                         'originalTaskRatePKR', 'liveEarnerRatePKR', 'rateSpreadPKR',
+                         'creditedToOwnerAccount', 'status',
                          'createdAt', 'updatedAt'
                        ]) &&
                        isValidTaskSubmission(incoming());
