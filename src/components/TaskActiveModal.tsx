@@ -192,34 +192,52 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
 }) => {
   const displayRewardPkr = useMemo(() => {
     if (!pricingMap || !task) return task.rewardPkr;
+    const allPlans = Object.values(pricingMap);
     const svcKey = (task.serviceId || '').trim().toLowerCase();
-    const liveRate = matchLivePricingPlan(
-      Object.values(pricingMap),
-      task.serviceId,
-      task.platform,
-      {
+    const isLegacyComboId = Boolean(COMBO_SPLIT_COUNTS[svcKey]);
+    const parentComboKey = (task.parentComboServiceId || (isLegacyComboId ? svcKey : ''))
+      .trim()
+      .toLowerCase();
+
+    // 1. Always try the sub-task's own individual serviceId first (never divide by 3)
+    if (!isLegacyComboId) {
+      const individualRate = matchLivePricingPlan(allPlans, task.serviceId, task.platform, {
         isVideoTask: checkIsVideoViewTask(task),
         isFollowOrSubscribeTask: task.isFollowOrSubscribeTask,
         category: task.category,
         durationSeconds: task.durationSeconds,
         title: task.title,
+      });
+      if (individualRate) {
+        return calculateEarnerTaskRewardPKR({
+          earnerRewardPKR: individualRate.earnerRewardPKR,
+          liveUserRewardPKR: individualRate.userRewardPKR,
+          rewardPKR: individualRate.rewardPKR,
+          userSharePKR: individualRate.userSharePKR,
+          ratePerActionPKR: individualRate.ratePerActionPKR,
+          hasLiveCatalogMatch: true,
+        });
       }
-    );
-    if (!liveRate) return task.rewardPkr;
-    const base = calculateEarnerTaskRewardPKR({
-      earnerRewardPKR: liveRate.earnerRewardPKR,
-      liveUserRewardPKR: liveRate.userRewardPKR,
-      rewardPKR: liveRate.rewardPKR,
-      userSharePKR: liveRate.userSharePKR,
-      ratePerActionPKR: liveRate.ratePerActionPKR,
-      hasLiveCatalogMatch: true,
-    });
-    const comboCount =
-      task.id.includes('_part_') && COMBO_SPLIT_COUNTS[svcKey] ? COMBO_SPLIT_COUNTS[svcKey] : 0;
-    if (comboCount > 1) {
-      return Math.max(0.01, Math.round((base / comboCount) * 100) / 100);
     }
-    return base;
+
+    // 2. Fallback to parent combo equal division ONLY when individual sub-task rate is not configured
+    if (parentComboKey && task.id.includes('_part_')) {
+      const parentRate = matchLivePricingPlan(allPlans, parentComboKey, task.platform);
+      if (parentRate) {
+        const comboBase = calculateEarnerTaskRewardPKR({
+          earnerRewardPKR: parentRate.earnerRewardPKR,
+          liveUserRewardPKR: parentRate.userRewardPKR,
+          rewardPKR: parentRate.rewardPKR,
+          userSharePKR: parentRate.userSharePKR,
+          ratePerActionPKR: parentRate.ratePerActionPKR,
+          hasLiveCatalogMatch: true,
+        });
+        const comboCount = COMBO_SPLIT_COUNTS[parentComboKey] || 3;
+        return Math.max(0.01, Math.round((comboBase / comboCount) * 100) / 100);
+      }
+    }
+
+    return task.rewardPkr;
   }, [pricingMap, task]);
 
   const isVideoTask = useMemo(() => checkIsVideoViewTask(task), [task]);

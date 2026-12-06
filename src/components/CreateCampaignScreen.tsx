@@ -30,6 +30,7 @@ import {
   MAX_MULTI_VIDEO_LINKS,
   OfficialGateway,
   RECOMMENDED_MIN_VIDEO_LINKS,
+  sanitizeServiceLabel,
   SERVICE_PLATFORM_LABELS,
   ServicePlatformGroup,
   supportsMultipleVideoLinks,
@@ -226,8 +227,8 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
             const sampleStrike = calculateStrikeThroughTotal(sampleTotal);
 
             const isStarter200Popular = service.id === 'YT_VIEWS_60S';
-            const isWatchtime4000hPopular = service.id === 'YT_VIEWS_120S';
-            const isPopular = isStarter200Popular || isWatchtime4000hPopular;
+            const isLongWatchPopular = service.id === 'YT_VIEWS_120S';
+            const isPopular = isStarter200Popular || isLongWatchPopular;
 
             return (
               <button
@@ -244,7 +245,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
               >
                 {isPopular && (
                   <div className="absolute top-0 right-0 bg-gradient-to-r from-amber-400 via-orange-400 to-amber-300 text-[#020617] text-[9px] font-black tracking-wide px-2.5 py-1 rounded-bl-xl shadow-md">
-                    🔥 MOST POPULAR{isStarter200Popular ? ' · Rs. 200+ Starter' : ' · 4,000h Pack'}
+                    🔥 MOST POPULAR{isStarter200Popular ? ' • Rs. 200+ Starter' : ' • High Retention'}
                   </div>
                 )}
 
@@ -254,14 +255,18 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                       className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md"
                       style={{ backgroundColor: `${service.brandColor}24`, color: service.brandColor }}
                     >
-                      {SERVICE_PLATFORM_LABELS[service.platformGroup]}
+                      {sanitizeServiceLabel(SERVICE_PLATFORM_LABELS[service.platformGroup])}
                     </span>
                     <span className="text-[10px] font-mono text-slate-400 line-through tabular-nums">
                       {formatPkr(sampleStrike)}
                     </span>
                   </div>
-                  <h3 className="text-sm font-extrabold text-white mt-2 leading-snug">{service.title}</h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">{service.subtitle}</p>
+                  <h3 className="text-sm font-extrabold text-white mt-2 leading-snug">
+                    {sanitizeServiceLabel(service.title)}
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">
+                    {sanitizeServiceLabel(service.subtitle)}
+                  </p>
                 </div>
 
                 <div className="pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-1 text-xs">
@@ -285,7 +290,9 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
         {/* Left: Target URL & Quantity Controls */}
         <section className="lg:col-span-7 rounded-3xl bg-[#0B1221]/95 backdrop-blur-md border border-white/[0.08] p-5 space-y-4 shadow-xl">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-extrabold text-white">Configure Order: {selectedType.title}</h3>
+            <h3 className="text-sm font-extrabold text-white">
+              Configure Order: {sanitizeServiceLabel(selectedType.title)}
+            </h3>
             <span className="text-[11px] font-mono text-emerald-400 font-bold">
               Min {activePlanConfig.minQuantity} • Max {activePlanConfig.maxQuantity.toLocaleString()}
             </span>

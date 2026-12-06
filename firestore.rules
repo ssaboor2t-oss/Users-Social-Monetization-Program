@@ -195,6 +195,8 @@ service cloud.firestore {
              (!('authMethod' in data) || (data.authMethod is string && data.authMethod.size() <= 40)) &&
              (!('emailVerified' in data) || data.emailVerified is bool) &&
              (!('isSuspended' in data) || data.isSuspended is bool) &&
+             (!('balancePKR' in data) || (data.balancePKR is number && data.balancePKR >= 0)) &&
+             (!('lastWithdrawalId' in data) || (data.lastWithdrawalId is string && data.lastWithdrawalId.size() <= 128)) &&
              (!('pendingEarningsPKR' in data) || (data.pendingEarningsPKR is number && data.pendingEarningsPKR >= 0)) &&
              (!('pendingTasksCount' in data) || (data.pendingTasksCount is int && data.pendingTasksCount >= 0)) &&
              (!('todayCompletedTasks' in data) || (data.todayCompletedTasks is int && data.todayCompletedTasks >= 0)) &&
@@ -213,6 +215,7 @@ service cloud.firestore {
              data.balancePKR is number && data.balancePKR >= 0 &&
              data.pendingEarningsPKR is number && data.pendingEarningsPKR >= 0 &&
              data.totalEarnedPKR is number && data.totalEarnedPKR >= 0 &&
+             (!('lastWithdrawalId' in data) || (data.lastWithdrawalId is string && data.lastWithdrawalId.size() <= 128)) &&
              (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128)) &&
              (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
              (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
@@ -245,10 +248,14 @@ service cloud.firestore {
              data.paymentMethod is string && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 80 &&
              data.accountTitle is string && data.accountTitle.size() >= 2 && data.accountTitle.size() <= 120 &&
              data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 80 &&
-             data.status in ['Pending', 'Paid', 'Rejected'] &&
-             (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
-             (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
-             (!('userNotice' in data) || (data.userNotice is string && data.userNotice.size() <= 300));
+              data.status in ['Pending', 'PENDING', 'Approved', 'APPROVED', 'Paid', 'PAID', 'Completed', 'COMPLETED', 'Rejected', 'REJECTED'] &&
+              (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
+              (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128)) &&
+              (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+              (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+              (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+              (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+              (!('userNotice' in data) || (data.userNotice is string && data.userNotice.size() <= 300));
     }
 
     function isValidWithdrawal(data) {
@@ -258,7 +265,7 @@ service cloud.firestore {
              data.method is string && data.method.size() >= 2 && data.method.size() <= 80 &&
              data.accountTitle is string && data.accountTitle.size() >= 2 && data.accountTitle.size() <= 120 &&
              data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 80 &&
-             data.status in ['PENDING', 'Pending', 'APPROVED', 'Approved', 'PAID', 'Paid', 'REJECTED', 'Rejected'] &&
+             data.status in ['PENDING', 'Pending', 'APPROVED', 'Approved', 'PAID', 'Paid', 'COMPLETED', 'Completed', 'REJECTED', 'Rejected'] &&
              (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid == data.uid)) &&
              (!('currency' in data) || data.currency == 'PKR') &&
              (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 80)) &&
@@ -266,6 +273,7 @@ service cloud.firestore {
              (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
              (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+             (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
              (!('userNotice' in data) || (data.userNotice is string && data.userNotice.size() <= 300));
     }
 
@@ -303,6 +311,8 @@ service cloud.firestore {
              (!('authProvider' in data) || (data.authProvider is string && data.authProvider.size() <= 40)) &&
              (!('authMethod' in data) || (data.authMethod is string && data.authMethod.size() <= 40)) &&
              (!('emailVerified' in data) || data.emailVerified is bool) &&
+             (!('balancePKR' in data) || (data.balancePKR is number && data.balancePKR >= 0)) &&
+             (!('lastWithdrawalId' in data) || (data.lastWithdrawalId is string && data.lastWithdrawalId.size() <= 128)) &&
              (!('pendingEarningsPKR' in data) || (data.pendingEarningsPKR is number && data.pendingEarningsPKR >= 0)) &&
              (!('pendingTasksCount' in data) || (data.pendingTasksCount is int && data.pendingTasksCount >= 0)) &&
              (!('todayCompletedTasks' in data) || (data.todayCompletedTasks is int && data.todayCompletedTasks >= 0)) &&
@@ -315,6 +325,30 @@ service cloud.firestore {
              (!('lastActiveAt' in data) || isValidTimestampOrString(data.lastActiveAt));
     }
 
+    function isSelfDocId(docId) {
+      return isSignedIn() && (docId == request.auth.uid || docId == ('usr_' + request.auth.uid));
+    }
+
+    function isAtomicWithdrawalBalanceDecrement() {
+      return isSignedIn() &&
+             'balancePKR' in existing() &&
+             'balancePKR' in incoming() &&
+             existing().balancePKR is number &&
+             incoming().balancePKR is number &&
+             incoming().balancePKR >= 0 &&
+             incoming().balancePKR < existing().balancePKR &&
+             (existing().balancePKR - incoming().balancePKR) >= 100 &&
+             (existing().balancePKR - incoming().balancePKR) <= 1000000 &&
+             'lastWithdrawalId' in incoming() &&
+             incoming().lastWithdrawalId is string &&
+             isValidId(incoming().lastWithdrawalId) &&
+             existsAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)) &&
+             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.uid == request.auth.uid &&
+             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.amountPKR >= (existing().balancePKR - incoming().balancePKR) - 0.02 &&
+             getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastWithdrawalId)).data.amountPKR <= (existing().balancePKR - incoming().balancePKR) + 0.02 &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['balancePKR', 'lastWithdrawalId', 'updatedAt']);
+    }
+
     // --- COLLECTION RULES ---
 
     match /admins/{uid} {
@@ -323,19 +357,22 @@ service cloud.firestore {
     }
 
     match /userAccounts/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) &&
-                    (request.auth.uid == uid || isAdmin());
+      allow read, write: if isAdmin();
+      allow get: if isSelfDocId(uid) && isValidId(uid);
       allow list: if isSignedIn() &&
-                     (existing().ownerUid == request.auth.uid || existing().email == request.auth.token.email || isAdmin());
-      allow create: if isSignedIn() &&
+                     (existing().get('ownerUid', '') == request.auth.uid ||
+                      existing().get('uid', '') == request.auth.uid ||
+                      existing().get('email', '') == request.auth.token.email ||
+                      existing().get('email', '') == request.auth.token.email.lower());
+      allow create: if isSelfDocId(uid) &&
                        isValidId(uid) &&
-                       request.auth.uid == uid &&
                        incoming().ownerUid == request.auth.uid &&
                        (!('userId' in incoming()) || incoming().userId == request.auth.uid) &&
                        (!('uid' in incoming()) || incoming().uid == request.auth.uid) &&
                        (!('role' in incoming()) || incoming().role == 'user') &&
                        (!('status' in incoming()) || incoming().status == 'active') &&
                        (!('isSuspended' in incoming()) || incoming().isSuspended == false) &&
+                       (!('balancePKR' in incoming()) || incoming().balancePKR == 0) &&
                        (!('pendingEarningsPKR' in incoming()) || incoming().pendingEarningsPKR == 0) &&
                        (!('pendingTasksCount' in incoming()) || incoming().pendingTasksCount == 0) &&
                        (!('createdAt' in incoming()) || (incoming().createdAt is timestamp && incoming().createdAt <= request.time)) &&
@@ -345,24 +382,25 @@ service cloud.firestore {
                          'uid', 'userId', 'ownerUid', 'email', 'name', 'photoURL',
                          'role', 'status', 'platform', 'deviceId', 'isOnline',
                          'accountType', 'authProvider', 'authMethod',
-                         'emailVerified', 'isSuspended',
+                         'emailVerified', 'isSuspended', 'balancePKR',
                          'pendingEarningsPKR', 'pendingTasksCount', 'todayCompletedTasks',
                          'completedCampaignIds', 'lastLoginAt', 'lastActiveAt', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserAccount(incoming());
-      allow update: if isValidId(uid) &&
+      allow update: if isSelfDocId(uid) &&
+                       isValidId(uid) &&
                        isValidUserAccount(incoming()) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       (!('userId' in existing()) || incoming().userId == existing().userId) &&
+                       (!('role' in existing()) || incoming().role == existing().role) &&
+                       (!('status' in existing()) || incoming().status == existing().status) &&
+                       (!('isSuspended' in existing()) || incoming().isSuspended == existing().isSuspended) &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
-                         isAdmin() ||
+                         isAtomicWithdrawalBalanceDecrement() ||
                          (
-                           isSignedIn() &&
-                           request.auth.uid == uid &&
-                           incoming().ownerUid == existing().ownerUid &&
-                           (!('userId' in existing()) || incoming().userId == existing().userId) &&
-                           (!('role' in existing()) || incoming().role == existing().role) &&
-                           (!('status' in existing()) || incoming().status == existing().status) &&
-                           (!('isSuspended' in existing()) || incoming().isSuspended == existing().isSuspended) &&
-                           (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                           (!('balancePKR' in incoming()) || incoming().balancePKR == existing().get('balancePKR', 0)) &&
                            (!('pendingEarningsPKR' in incoming()) || (
                              incoming().pendingEarningsPKR >= existing().get('pendingEarningsPKR', 0) &&
                              incoming().pendingEarningsPKR <= existing().get('pendingEarningsPKR', 0) + 500
@@ -374,7 +412,6 @@ service cloud.firestore {
                            (!('completedCampaignIds' in incoming()) || (
                              incoming().completedCampaignIds.size() >= existing().get('completedCampaignIds', []).size()
                            )) &&
-                           incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'uid', 'name', 'email', 'photoURL', 'platform', 'deviceId', 'isOnline',
                              'accountType', 'authProvider', 'authMethod',
@@ -387,18 +424,20 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) &&
-                    (request.auth.uid == uid || isAdmin());
+      allow read, write: if isAdmin();
+      allow get: if isSelfDocId(uid) && isValidId(uid);
       allow list: if isSignedIn() &&
-                     (existing().email == request.auth.token.email || existing().uid == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() &&
+                     (existing().get('email', '') == request.auth.token.email ||
+                      existing().get('email', '') == request.auth.token.email.lower() ||
+                      existing().get('uid', '') == request.auth.uid);
+      allow create: if isSelfDocId(uid) &&
                        isValidId(uid) &&
-                       request.auth.uid == uid &&
                        incoming().uid == request.auth.uid &&
                        (!('userId' in incoming()) || incoming().userId == request.auth.uid) &&
                        (!('ownerUid' in incoming()) || incoming().ownerUid == request.auth.uid) &&
                        incoming().role == 'user' &&
                        incoming().status == 'active' &&
+                       (!('balancePKR' in incoming()) || incoming().balancePKR == 0) &&
                        (!('pendingEarningsPKR' in incoming()) || incoming().pendingEarningsPKR == 0) &&
                        (!('pendingTasksCount' in incoming()) || incoming().pendingTasksCount == 0) &&
                        (!('createdAt' in incoming()) || (incoming().createdAt is timestamp && incoming().createdAt <= request.time)) &&
@@ -407,24 +446,25 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'uid', 'userId', 'ownerUid', 'email', 'name', 'photoURL', 'role', 'status',
                          'platform', 'deviceId', 'isOnline',
-                         'accountType', 'authProvider', 'authMethod', 'emailVerified',
+                         'accountType', 'authProvider', 'authMethod', 'emailVerified', 'balancePKR',
                          'pendingEarningsPKR', 'pendingTasksCount', 'todayCompletedTasks',
                          'completedCampaignIds', 'lastLoginAt', 'lastActiveAt', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserDoc(incoming());
-      allow update: if isValidId(uid) &&
+      allow update: if isSelfDocId(uid) &&
+                       isValidId(uid) &&
                        isValidUserDoc(incoming()) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().uid == existing().uid &&
+                       incoming().email == existing().email &&
+                       incoming().role == existing().role &&
+                       incoming().status == existing().status &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
                        (
-                         isAdmin() ||
+                         isAtomicWithdrawalBalanceDecrement() ||
                          (
-                           isSignedIn() &&
-                           request.auth.uid == uid &&
-                           incoming().uid == request.auth.uid &&
-                           incoming().uid == existing().uid &&
-                           incoming().email == existing().email &&
-                           incoming().role == existing().role &&
-                           incoming().status == existing().status &&
-                           (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                           (!('balancePKR' in incoming()) || incoming().balancePKR == existing().get('balancePKR', 0)) &&
                            (!('pendingEarningsPKR' in incoming()) || (
                              incoming().pendingEarningsPKR >= existing().get('pendingEarningsPKR', 0) &&
                              incoming().pendingEarningsPKR <= existing().get('pendingEarningsPKR', 0) + 500
@@ -436,7 +476,6 @@ service cloud.firestore {
                            (!('completedCampaignIds' in incoming()) || (
                              incoming().completedCampaignIds.size() >= existing().get('completedCampaignIds', []).size()
                            )) &&
-                           (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'userId', 'ownerUid', 'name', 'photoURL', 'platform', 'deviceId', 'isOnline',
                              'accountType', 'authProvider', 'authMethod', 'emailVerified',
@@ -680,13 +719,11 @@ service cloud.firestore {
     }
 
     match /userWallets/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) &&
-                    (request.auth.uid == uid || isAdmin());
-      allow list: if isSignedIn() &&
-                     (existing().ownerUid == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() &&
+      allow read, write: if isAdmin();
+      allow get: if isSelfDocId(uid) && isValidId(uid);
+      allow list: if isSignedIn() && existing().get('ownerUid', '') == request.auth.uid;
+      allow create: if isSelfDocId(uid) &&
                        isValidId(uid) &&
-                       request.auth.uid == uid &&
                        incoming().ownerUid == request.auth.uid &&
                        incoming().balancePKR == 0 &&
                        incoming().pendingEarningsPKR == 0 &&
@@ -716,10 +753,12 @@ service cloud.firestore {
                        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
-                         isAdmin() ||
                          (
-                           isSignedIn() &&
-                           request.auth.uid == uid &&
+                           isSelfDocId(uid) &&
+                           isAtomicWithdrawalBalanceDecrement()
+                         ) ||
+                         (
+                           isSelfDocId(uid) &&
                            incoming().balancePKR == existing().balancePKR &&
                            incoming().totalEarnedPKR == existing().totalEarnedPKR &&
                            incoming().pendingEarningsPKR >= existing().pendingEarningsPKR &&
@@ -754,13 +793,11 @@ service cloud.firestore {
     }
 
     match /wallets/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) &&
-                    (request.auth.uid == uid || isAdmin());
-      allow list: if isSignedIn() &&
-                     (existing().ownerUid == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() &&
+      allow read, write: if isAdmin();
+      allow get: if isSelfDocId(uid) && isValidId(uid);
+      allow list: if isSignedIn() && existing().get('ownerUid', '') == request.auth.uid;
+      allow create: if isSelfDocId(uid) &&
                        isValidId(uid) &&
-                       request.auth.uid == uid &&
                        incoming().ownerUid == request.auth.uid &&
                        incoming().balancePKR == 0 &&
                        incoming().pendingEarningsPKR == 0 &&
@@ -782,16 +819,15 @@ service cloud.firestore {
                          'totalFinesDeductedPKR', 'hasPurchasedMin200Package', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserWallet(incoming());
-      allow update: if isValidId(uid) &&
+      allow update: if isSelfDocId(uid) &&
+                       isValidId(uid) &&
                        isValidUserWallet(incoming()) &&
                        incoming().ownerUid == existing().ownerUid &&
                        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
-                         isAdmin() ||
+                         isAtomicWithdrawalBalanceDecrement() ||
                          (
-                           isSignedIn() &&
-                           request.auth.uid == uid &&
                            incoming().balancePKR == existing().balancePKR &&
                            incoming().totalEarnedPKR == existing().totalEarnedPKR &&
                            incoming().pendingEarningsPKR >= existing().pendingEarningsPKR &&
@@ -812,16 +848,27 @@ service cloud.firestore {
     }
 
     match /payouts/{payoutId} {
+      allow read, write: if isAdmin();
       allow get: if isSignedIn() && isValidId(payoutId) &&
-                    (existing().ownerUid == request.auth.uid || isAdmin());
+                    (existing().get('ownerUid', '') == request.auth.uid ||
+                     existing().get('uid', '') == request.auth.uid ||
+                     existing().get('userId', '') == request.auth.uid ||
+                     existing().get('userEmail', '') == request.auth.token.email.lower() ||
+                     existing().get('email', '') == request.auth.token.email.lower());
       allow list: if isSignedIn() &&
-                     (existing().ownerUid == request.auth.uid || isAdmin());
+                     (existing().get('ownerUid', '') == request.auth.uid ||
+                      existing().get('uid', '') == request.auth.uid ||
+                      existing().get('userId', '') == request.auth.uid ||
+                      existing().get('userEmail', '') == request.auth.token.email.lower() ||
+                      existing().get('email', '') == request.auth.token.email.lower());
       allow create: if isSignedIn() &&
                        isValidId(payoutId) &&
                        incoming().ownerUid == request.auth.uid &&
+                       (!('uid' in incoming()) || incoming().uid == request.auth.uid) &&
+                       (!('userId' in incoming()) || incoming().userId == request.auth.uid) &&
                        incoming().amountPKR is number && incoming().amountPKR >= 100 &&
                        incoming().currency == 'PKR' &&
-                       incoming().status == 'Pending' &&
+                       incoming().status in ['Pending', 'PENDING'] &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        incoming().keys().hasAll([
@@ -829,29 +876,28 @@ service cloud.firestore {
                          'accountTitle', 'accountNumber', 'status', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'ownerUid', 'userName', 'userEmail', 'amountPKR', 'currency',
-                         'paymentMethod', 'accountTitle', 'accountNumber', 'status',
-                         'userNotice', 'createdAt', 'updatedAt'
+                         'ownerUid', 'uid', 'userId', 'userName', 'userEmail', 'email',
+                         'amountPKR', 'currency', 'paymentMethod', 'accountTitle',
+                         'accountNumber', 'status', 'userNotice', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidPayout(incoming());
-      allow update: if isAdmin() &&
-                       isValidId(payoutId) &&
-                       incoming().ownerUid == existing().ownerUid &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       isValidPayout(incoming());
-      allow delete: if false;
+      allow update, delete: if false;
     }
 
     match /withdrawals/{withdrawalId} {
+      allow read, write: if isAdmin();
       allow get: if isSignedIn() && isValidId(withdrawalId) &&
-                    (existing().uid == request.auth.uid ||
-                     existing().userId == request.auth.uid ||
-                     isAdmin());
+                    (existing().get('uid', '') == request.auth.uid ||
+                     existing().get('userId', '') == request.auth.uid ||
+                     existing().get('ownerUid', '') == request.auth.uid ||
+                     existing().get('email', '') == request.auth.token.email.lower() ||
+                     existing().get('userEmail', '') == request.auth.token.email.lower());
       allow list: if isSignedIn() &&
-                     (existing().uid == request.auth.uid ||
-                      existing().userId == request.auth.uid ||
-                      isAdmin());
+                     (existing().get('uid', '') == request.auth.uid ||
+                      existing().get('userId', '') == request.auth.uid ||
+                      existing().get('ownerUid', '') == request.auth.uid ||
+                      existing().get('email', '') == request.auth.token.email.lower() ||
+                      existing().get('userEmail', '') == request.auth.token.email.lower());
       allow create: if isSignedIn() &&
                        isValidId(withdrawalId) &&
                        incoming().uid == request.auth.uid &&
@@ -871,14 +917,7 @@ service cloud.firestore {
                          'status', 'userNotice', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidWithdrawal(incoming());
-      allow update: if isAdmin() &&
-                       isValidId(withdrawalId) &&
-                       incoming().uid == existing().uid &&
-                       incoming().userId == existing().userId &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-                       (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
-                       isValidWithdrawal(incoming());
-      allow delete: if false;
+      allow update, delete: if false;
     }
 
     match /referralCodes/{code} {

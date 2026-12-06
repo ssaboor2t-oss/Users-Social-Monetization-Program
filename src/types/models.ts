@@ -54,7 +54,7 @@ export enum ServicePlatformGroup {
 
 export const SERVICE_PLATFORM_LABELS: Record<ServicePlatformGroup, string> = {
   [ServicePlatformGroup.ALL]: 'All (20)',
-  [ServicePlatformGroup.YOUTUBE]: 'YouTube (4,000h / Subs)',
+  [ServicePlatformGroup.YOUTUBE]: 'YOUTUBE',
   [ServicePlatformGroup.TIKTOK]: 'TikTok',
   [ServicePlatformGroup.INSTAGRAM]: 'Instagram',
   [ServicePlatformGroup.FACEBOOK]: 'Facebook',
@@ -65,6 +65,26 @@ export const SERVICE_PLATFORM_LABELS: Record<ServicePlatformGroup, string> = {
   [ServicePlatformGroup.GOOGLE_SEARCH_CTR]: 'Search CTR',
   [ServicePlatformGroup.BANNER_ADS]: 'Banner Ads',
 };
+
+/**
+ * Strips any legacy "4,000h" / "4000h" / "(4,000h / Subs)" wording from static or
+ * live Admin catalog titles, subtitles, badges, campaigns, and announcements.
+ */
+export function sanitizeServiceLabel(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/YouTube\s*\(\s*4,?000\s*h\s*\/\s*Subs\s*\)/gi, 'YOUTUBE')
+    .replace(/\(\s*4,?000\s*h\s*\/\s*Subs\s*\)/gi, '')
+    .replace(/120s\s+deep\s+watch\s+sessions\s+for\s+4,?000\s*h\s+monetization/gi, '120s deep watch retention sessions')
+    .replace(/for\s+4,?000\s*h\s+monetization/gi, 'for deep watch retention')
+    .replace(/4,?000\s*h\s*Watchtime\s*Views/gi, 'Long Watch Views')
+    .replace(/4,?000\s*h\s*Watchtime/gi, 'Long Watch Views')
+    .replace(/4,?000\s*h\s*Pack/gi, 'High Retention')
+    .replace(/\b4,?000\s*h(?:ours?)?\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.)])/g, '$1')
+    .trim();
+}
 
 export function mapPlatformGroupToApiString(group: ServicePlatformGroup): string {
   switch (group) {
@@ -153,8 +173,8 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'YT_VIEWS_120S',
     serviceId: 'yt-views-120s',
     platformGroup: ServicePlatformGroup.YOUTUBE,
-    title: 'YouTube 4,000h Watchtime Views (120s)',
-    subtitle: '120s deep watch sessions for 4,000h monetization',
+    title: 'YouTube Long Watch Views (120s)',
+    subtitle: '120s deep watch retention sessions',
     unitLabel: 'Views',
     basePricePkr: 0.90,
     defaultQuantity: 500,
@@ -572,7 +592,7 @@ export const DAILY_LIMIT_GROUP_META: Record<
   [DailyLimitGroup.PLAY_STORE_PACK]: { label: 'Play Store 15 Testers', maxPerDay: 1, maxDailyEarningsPkr: 125 },
   [DailyLimitGroup.NORMAL_APP]: { label: 'App Installs', maxPerDay: 2, maxDailyEarningsPkr: 100 },
   [DailyLimitGroup.YT_SUBS]: { label: 'YT Subscribers', maxPerDay: 10, maxDailyEarningsPkr: 150 },
-  [DailyLimitGroup.YT_120S_VIEW]: { label: 'YouTube 4,000h Watchtime', maxPerDay: 10, maxDailyEarningsPkr: 100 },
+  [DailyLimitGroup.YT_120S_VIEW]: { label: 'YouTube Long Watch Views', maxPerDay: 10, maxDailyEarningsPkr: 100 },
   [DailyLimitGroup.TIKTOK_FOLLOW]: { label: 'TikTok Follow', maxPerDay: 10, maxDailyEarningsPkr: 100 },
   [DailyLimitGroup.TIKTOK_60S_VIEW]: { label: 'TikTok Clip Watch', maxPerDay: 20, maxDailyEarningsPkr: 100 },
   [DailyLimitGroup.IG_FOLLOW]: { label: 'IG Follow', maxPerDay: 10, maxDailyEarningsPkr: 100 },
@@ -638,6 +658,8 @@ export interface EarningTask {
   targetUrl: string;
   targetUrls?: string[];
   serviceId: string;
+  parentComboServiceId?: string;
+  dailyLimitOverride?: number;
   packageName?: string | null;
   isCompleted: boolean;
   isPendingVerification: boolean;
@@ -750,6 +772,7 @@ export interface WithdrawalRequest {
   transactionRef?: string | null;
   payoutDeadlineIso?: string | null;
   userNotice?: string | null;
+  rejectionReason?: string | null;
 }
 
 export interface ReferralMember {
@@ -926,6 +949,7 @@ const SERVICE_ID_ALIAS_GROUPS: readonly (readonly string[])[] = [
   // YouTube 30s / Shorts / Video Views
   [
     'yt-views-30s',
+    'yt-watch-30s',
     'yt-shorts',
     'yt-short-views',
     'yt-shorts-views',
@@ -1025,12 +1049,16 @@ const SERVICE_ID_ALIAS_GROUPS: readonly (readonly string[])[] = [
   [
     'fb-followers',
     'fb-follow',
-    'fb-likes',
     'fb-page-likes',
     'facebook-followers',
     'facebook-follow',
     'facebook-page-likes',
   ],
+  // Individual Like Services (kept distinct so combo like sub-tasks use their own rate)
+  ['yt-likes', 'yt-like', 'youtube-likes', 'youtube-like'],
+  ['tt-likes', 'tt-like', 'tiktok-likes', 'tiktok-like'],
+  ['ig-likes', 'ig-like', 'instagram-likes', 'instagram-like'],
+  ['fb-likes', 'fb-like', 'facebook-likes', 'facebook-like'],
   // Facebook Combo
   ['fb-combo', 'facebook-combo'],
   // WhatsApp Channel
@@ -1112,8 +1140,22 @@ function inferTaskIntent(
     category?: TaskCategory;
     title?: string;
   }
-): 'combo' | 'follow' | 'video' | 'other' {
-  const s = `${serviceId || ''} ${hints?.title || ''}`.toLowerCase();
+): 'combo' | 'follow' | 'like' | 'video' | 'other' {
+  const svc = (serviceId || '').toLowerCase().trim();
+  const s = `${svc} ${hints?.title || ''}`.toLowerCase();
+  if (svc.includes('combo') || svc.includes('bundle')) return 'combo';
+  if (svc.includes('like') && !svc.includes('page')) return 'like';
+  if (svc.includes('sub') || svc.includes('follow') || svc.includes('page')) return 'follow';
+  if (
+    svc.includes('view') ||
+    svc.includes('watch') ||
+    svc.includes('reel') ||
+    svc.includes('short') ||
+    svc.includes('video') ||
+    svc.includes('play')
+  ) {
+    return 'video';
+  }
   if (s.includes('combo') || s.includes('bundle')) return 'combo';
   if (
     hints?.isFollowOrSubscribeTask ||
@@ -1124,6 +1166,7 @@ function inferTaskIntent(
   ) {
     return 'follow';
   }
+  if (s.includes('like') && !hints?.isVideoTask) return 'like';
   if (
     hints?.isVideoTask ||
     hints?.category === TaskCategory.YOUTUBE_VIDEO ||

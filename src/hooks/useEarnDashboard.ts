@@ -380,11 +380,11 @@ function mapApiPayout(dto: adminApi.PayoutDto, nowMillis = Date.now()): Withdraw
 }
 
 function mapFsPayout(fp: fsService.FsPayout): WithdrawalRequest {
-  const s = (fp.status || '').toLowerCase();
+  const s = (fp.status || '').toLowerCase().trim();
   const status =
-    s === 'paid' || s === 'approved'
+    s === 'paid' || s === 'approved' || s === 'completed'
       ? WithdrawalStatus.APPROVED
-      : s === 'rejected' || s === 'cancelled'
+      : s === 'rejected' || s === 'cancelled' || s === 'declined' || s === 'failed'
         ? WithdrawalStatus.CANCELLED
         : WithdrawalStatus.PROCESSING;
   const createdMs = fp.createdAt ? fp.createdAt.toDate().getTime() : Date.now();
@@ -401,6 +401,7 @@ function mapFsPayout(fp: fsService.FsPayout): WithdrawalRequest {
     status,
     remainingSeconds: remaining,
     userNotice: fp.userNotice ?? null,
+    rejectionReason: fp.rejectionReason ?? null,
   };
 }
 
@@ -565,6 +566,7 @@ export function useEarnDashboard(params: {
     (params: {
       plans: readonly adminApi.PricingPlanDto[];
       serviceId?: string | null;
+      parentComboServiceId?: string | null;
       platform?: string | null;
       limitGroup: DailyLimitGroup;
       rewardMap: Record<DailyLimitGroup, number>;
@@ -577,18 +579,74 @@ export function useEarnDashboard(params: {
       title?: string;
     }): number => {
       const svcLower = (params.serviceId || '').trim().toLowerCase();
-      const matchedPlan = matchLivePricingPlan(
-        params.plans,
-        params.serviceId,
-        params.platform,
-        {
-          isVideoTask: params.isVideoTask,
-          isFollowOrSubscribeTask: params.isFollowOrSubscribeTask,
-          category: params.category,
-          durationSeconds: params.durationSeconds,
-          title: params.title,
+      const parentComboKey = (
+        params.parentComboServiceId ||
+        (COMBO_PART_COUNTS[svcLower] ? svcLower : '')
+      )
+        .trim()
+        .toLowerCase();
+      const isLegacyComboId = Boolean(COMBO_PART_COUNTS[svcLower]);
+
+      if (!isLegacyComboId) {
+        const matchedPlan = matchLivePricingPlan(
+          params.plans,
+          params.serviceId,
+          params.platform,
+          {
+            isVideoTask: params.isVideoTask,
+            isFollowOrSubscribeTask: params.isFollowOrSubscribeTask,
+            category: params.category,
+            durationSeconds: params.durationSeconds,
+            title: params.title,
+          }
+        );
+        if (matchedPlan) {
+          const matchedType = findCampaignTypeByServiceId(params.serviceId || '');
+          return calculateEarnerTaskRewardPKR({
+            earnerRewardPKR: matchedPlan.earnerRewardPKR,
+            liveUserRewardPKR: matchedPlan.userRewardPKR,
+            rewardPKR: matchedPlan.rewardPKR,
+            userSharePKR: matchedPlan.userSharePKR,
+            ratePerActionPKR: matchedPlan.ratePerActionPKR ?? matchedType?.basePricePkr,
+            fallbackGroupRewardPKR: params.rewardMap[params.limitGroup],
+            hasLiveCatalogMatch: true,
+          });
         }
-      );
+      }
+
+      if (params.isSplitComboPart && parentComboKey && COMBO_PART_COUNTS[parentComboKey]) {
+        const comboPlan = matchLivePricingPlan(params.plans, parentComboKey, params.platform);
+        const comboType = findCampaignTypeByServiceId(parentComboKey);
+        if (comboPlan) {
+          const comboBase = calculateEarnerTaskRewardPKR({
+            earnerRewardPKR: comboPlan.earnerRewardPKR,
+            liveUserRewardPKR: comboPlan.userRewardPKR,
+            rewardPKR: comboPlan.rewardPKR,
+            userSharePKR: comboPlan.userSharePKR,
+            ratePerActionPKR: comboPlan.ratePerActionPKR ?? comboType?.basePricePkr,
+            fallbackGroupRewardPKR: params.rewardMap[params.limitGroup],
+            hasLiveCatalogMatch: true,
+          });
+          return Math.max(0.01, roundPkr(comboBase / COMBO_PART_COUNTS[parentComboKey]));
+        }
+        if (
+          typeof params.campaignFallbackReward === 'number' &&
+          Number.isFinite(params.campaignFallbackReward) &&
+          params.campaignFallbackReward > 0
+        ) {
+          return Math.max(0.01, roundPkr(params.campaignFallbackReward));
+        }
+      }
+
+      const matchedPlan = isLegacyComboId
+        ? matchLivePricingPlan(params.plans, params.serviceId, params.platform, {
+            isVideoTask: params.isVideoTask,
+            isFollowOrSubscribeTask: params.isFollowOrSubscribeTask,
+            category: params.category,
+            durationSeconds: params.durationSeconds,
+            title: params.title,
+          })
+        : undefined;
       const matchedType = findCampaignTypeByServiceId(params.serviceId || '');
       const baseReward = calculateEarnerTaskRewardPKR({
         earnerRewardPKR: matchedPlan?.earnerRewardPKR,
@@ -607,6 +665,26 @@ export function useEarnDashboard(params: {
       return baseReward;
     },
     [COMBO_PART_COUNTS]
+  );
+
+  const resolveLiveDailyLimitOverride = useCallback(
+    (
+      plans: readonly adminApi.PricingPlanDto[],
+      serviceId?: string | null,
+      platform?: string | null,
+      hints?: {
+        isVideoTask?: boolean;
+        isFollowOrSubscribeTask?: boolean;
+        category?: TaskCategory;
+        durationSeconds?: number;
+        title?: string;
+      }
+    ): number | undefined => {
+      const matched = matchLivePricingPlan(plans, serviceId, platform, hints);
+      const liveLimit = matched?.dailyLimitPerUser ?? matched?.dailyLimit ?? 0;
+      return liveLimit > 0 ? liveLimit : undefined;
+    },
+    []
   );
 
   const syncLimitsFromPricingPlans = useCallback(
@@ -656,10 +734,12 @@ export function useEarnDashboard(params: {
       const remapTaskWithLiveRate = (t: EarningTask): EarningTask => {
         const svcLower = (t.serviceId || '').trim().toLowerCase();
         const isSplitComboPart =
-          t.id.includes('_part_') && Boolean(COMBO_PART_COUNTS[svcLower]);
+          t.id.includes('_part_') &&
+          Boolean(t.parentComboServiceId || COMBO_PART_COUNTS[svcLower]);
         const nextReward = resolveLiveEarnerRewardForTask({
           plans,
           serviceId: t.serviceId,
+          parentComboServiceId: t.parentComboServiceId,
           platform: t.platform,
           limitGroup: t.dailyLimitGroup,
           rewardMap: updatedReward,
@@ -671,9 +751,19 @@ export function useEarnDashboard(params: {
           durationSeconds: t.durationSeconds,
           title: t.title,
         });
+        const nextDailyLimitOverride = isSplitComboPart
+          ? resolveLiveDailyLimitOverride(plans, t.serviceId, t.platform, {
+              isVideoTask: t.isVideoTask,
+              isFollowOrSubscribeTask: t.isFollowOrSubscribeTask,
+              category: t.category,
+              durationSeconds: t.durationSeconds,
+              title: t.title,
+            })
+          : t.dailyLimitOverride;
         return {
           ...t,
           rewardPkr: nextReward,
+          dailyLimitOverride: nextDailyLimitOverride,
           payoutBreakdownNote: null,
         };
       };
@@ -681,7 +771,7 @@ export function useEarnDashboard(params: {
       setTasks((prevTasks) => prevTasks.map(remapTaskWithLiveRate));
       setActiveTask((prevActive) => (prevActive ? remapTaskWithLiveRate(prevActive) : null));
     },
-    [COMBO_PART_COUNTS, resolveLiveEarnerRewardForTask]
+    [COMBO_PART_COUNTS, resolveLiveDailyLimitOverride, resolveLiveEarnerRewardForTask]
   );
 
   const applyActiveFeedCampaigns = useCallback((feedItems: fsService.FsActiveFeedCampaign[]) => {
@@ -715,6 +805,7 @@ export function useEarnDashboard(params: {
     const COMBO_PARTS_MAP: Record<
       string,
       Array<{
+        serviceId: string;
         label: string;
         category: TaskCategory;
         isVideo: boolean;
@@ -723,24 +814,24 @@ export function useEarnDashboard(params: {
       }>
     > = {
       'yt-combo': [
-        { label: 'Subscribe Channel', category: TaskCategory.YOUTUBE_SUBSCRIBE, isVideo: false, isFollow: true, durationSeconds: 30 },
-        { label: 'Watch Video (60s)', category: TaskCategory.YOUTUBE_VIDEO, isVideo: true, isFollow: false, durationSeconds: 60 },
-        { label: 'Like & Engage', category: TaskCategory.YOUTUBE_VIDEO, isVideo: false, isFollow: false, durationSeconds: 30 },
+        { serviceId: 'yt-subs', label: 'Subscribe Channel', category: TaskCategory.YOUTUBE_SUBSCRIBE, isVideo: false, isFollow: true, durationSeconds: 30 },
+        { serviceId: 'yt-views-60s', label: 'Watch Video (60s)', category: TaskCategory.YOUTUBE_VIDEO, isVideo: true, isFollow: false, durationSeconds: 60 },
+        { serviceId: 'yt-likes', label: 'Like & Engage', category: TaskCategory.YOUTUBE_VIDEO, isVideo: false, isFollow: false, durationSeconds: 30 },
       ],
       'tt-combo': [
-        { label: 'Follow TikTok', category: TaskCategory.TIKTOK, isVideo: false, isFollow: true, durationSeconds: 30 },
-        { label: 'Watch TikTok Video', category: TaskCategory.TIKTOK, isVideo: true, isFollow: false, durationSeconds: 30 },
-        { label: 'Like TikTok Video', category: TaskCategory.TIKTOK, isVideo: false, isFollow: false, durationSeconds: 30 },
+        { serviceId: 'tt-followers', label: 'Follow TikTok', category: TaskCategory.TIKTOK, isVideo: false, isFollow: true, durationSeconds: 30 },
+        { serviceId: 'tt-views-30s', label: 'Watch TikTok Video', category: TaskCategory.TIKTOK, isVideo: true, isFollow: false, durationSeconds: 30 },
+        { serviceId: 'tt-likes', label: 'Like TikTok Video', category: TaskCategory.TIKTOK, isVideo: false, isFollow: false, durationSeconds: 30 },
       ],
       'ig-combo': [
-        { label: 'Follow Instagram', category: TaskCategory.INSTAGRAM, isVideo: false, isFollow: true, durationSeconds: 30 },
-        { label: 'Watch Reel', category: TaskCategory.INSTAGRAM, isVideo: true, isFollow: false, durationSeconds: 30 },
-        { label: 'Like Post / Reel', category: TaskCategory.INSTAGRAM, isVideo: false, isFollow: false, durationSeconds: 30 },
+        { serviceId: 'ig-followers', label: 'Follow Instagram', category: TaskCategory.INSTAGRAM, isVideo: false, isFollow: true, durationSeconds: 30 },
+        { serviceId: 'ig-reels-30s', label: 'Watch Reel', category: TaskCategory.INSTAGRAM, isVideo: true, isFollow: false, durationSeconds: 30 },
+        { serviceId: 'ig-likes', label: 'Like Post / Reel', category: TaskCategory.INSTAGRAM, isVideo: false, isFollow: false, durationSeconds: 30 },
       ],
       'fb-combo': [
-        { label: 'Follow / Like Page', category: TaskCategory.FACEBOOK, isVideo: false, isFollow: true, durationSeconds: 30 },
-        { label: 'Watch Video (60s)', category: TaskCategory.FACEBOOK, isVideo: true, isFollow: false, durationSeconds: 60 },
-        { label: 'Like & Share Post', category: TaskCategory.FACEBOOK, isVideo: false, isFollow: false, durationSeconds: 30 },
+        { serviceId: 'fb-followers', label: 'Follow / Like Page', category: TaskCategory.FACEBOOK, isVideo: false, isFollow: true, durationSeconds: 30 },
+        { serviceId: 'fb-views-60s', label: 'Watch Video (60s)', category: TaskCategory.FACEBOOK, isVideo: true, isFollow: false, durationSeconds: 60 },
+        { serviceId: 'fb-likes', label: 'Like & Share Post', category: TaskCategory.FACEBOOK, isVideo: false, isFollow: false, durationSeconds: 30 },
       ],
     };
 
@@ -807,7 +898,7 @@ export function useEarnDashboard(params: {
               : reward;
 
         if (comboParts && comboParts.length > 0) {
-          const perPartReward = Math.max(0.01, roundPkr(reward / comboParts.length));
+          const fallbackPerPartReward = Math.max(0.01, roundPkr(reward / comboParts.length));
           const perPartOriginalRate = Math.max(
             0.01,
             roundPkr(originalCampaignRate / comboParts.length)
@@ -815,7 +906,34 @@ export function useEarnDashboard(params: {
           comboParts.forEach((part, idx) => {
             const partTaskId = `${item.id}_part_${idx}`;
             const partUrl = urls[idx] || urls[0] || item.targetUrl;
-            const partGroup = mapServiceToLimitGroup(item.serviceId, part.category);
+            const partGroup = mapServiceToLimitGroup(part.serviceId, part.category);
+            const partReward = resolveLiveEarnerRewardForTask({
+              plans: pricingPlansRef.current,
+              serviceId: part.serviceId,
+              parentComboServiceId: svcLower,
+              platform: item.platform,
+              limitGroup: partGroup,
+              rewardMap: w.dailyRewardMap,
+              campaignFallbackReward: fallbackPerPartReward,
+              isSplitComboPart: true,
+              isVideoTask: part.isVideo,
+              isFollowOrSubscribeTask: part.isFollow,
+              category: part.category,
+              durationSeconds: part.durationSeconds,
+              title: part.label,
+            });
+            const partDailyLimit = resolveLiveDailyLimitOverride(
+              pricingPlansRef.current,
+              part.serviceId,
+              item.platform,
+              {
+                isVideoTask: part.isVideo,
+                isFollowOrSubscribeTask: part.isFollow,
+                category: part.category,
+                durationSeconds: part.durationSeconds,
+                title: part.label,
+              }
+            );
             mappedTasks.push({
               id: partTaskId,
               campaignId: item.id,
@@ -828,11 +946,13 @@ export function useEarnDashboard(params: {
               description: `Combo Task ${idx + 1}/${comboParts.length} (${part.label}): Complete action honestly & attach original proof.`,
               category: part.category,
               dailyLimitGroup: partGroup,
-              rewardPkr: perPartReward,
+              dailyLimitOverride: partDailyLimit,
+              rewardPkr: partReward,
               originalTaskRatePkr: perPartOriginalRate,
               sponsorName: item.channelOrAppName || `Boss Client #${item.id}`,
               targetUrl: partUrl,
-              serviceId: item.serviceId || 'yt-combo',
+              serviceId: part.serviceId,
+              parentComboServiceId: svcLower,
               packageName: null,
               isCompleted: submittedTaskIdsRef.current.has(partTaskId),
               isPendingVerification: false,
@@ -1058,14 +1178,10 @@ export function useEarnDashboard(params: {
       }
       if (!force && fetchedPayoutsUidRef.current === userId) return;
       fetchedPayoutsUidRef.current = userId;
-      const fsPayouts = await fsService.fetchUserPayoutsOnce(userId);
+      const fsPayouts = await fsService.fetchUserPayoutsOnce(userId, userEmailRef.current);
       const mapped = fsPayouts.map(mapFsPayout);
       const activeBanner =
-        mapped.find(
-          (p) =>
-            p.status === WithdrawalStatus.PROCESSING ||
-            (p.status === WithdrawalStatus.APPROVED && p.remainingSeconds > 0)
-        ) || null;
+        mapped.find((p) => p.status === WithdrawalStatus.PROCESSING) || null;
       setWalletState((current) => ({
         ...current,
         withdrawalHistory: mapped,
@@ -1171,6 +1287,19 @@ export function useEarnDashboard(params: {
     unsubs.push(
       fsService.observeUserCompletedTaskIds(userId, userEmail, (ids) => {
         mergeCompletedIds(ids);
+      })
+    );
+
+    unsubs.push(
+      fsService.observeUserWithdrawals(userId, userEmail, (fsPayouts) => {
+        const mapped = fsPayouts.map(mapFsPayout);
+        const activeBanner =
+          mapped.find((p) => p.status === WithdrawalStatus.PROCESSING) || null;
+        setWalletState((current) => ({
+          ...current,
+          withdrawalHistory: mapped,
+          pendingWithdrawal: activeBanner,
+        }));
       })
     );
 
@@ -1600,7 +1729,8 @@ export function useEarnDashboard(params: {
         return;
       }
       const used = walletRef.current.dailyTaskCounts[task.dailyLimitGroup] ?? 0;
-      const max = walletRef.current.dailyLimitMaxMap[task.dailyLimitGroup];
+      const max =
+        task.dailyLimitOverride ?? walletRef.current.dailyLimitMaxMap[task.dailyLimitGroup];
       if (used >= max) {
         setToastMessage(
           `Daily Limit Reached: ${DAILY_LIMIT_GROUP_META[task.dailyLimitGroup].label} ki aaj ki limit (${max}/day) poori ho chuki hai!`
@@ -1767,7 +1897,8 @@ export function useEarnDashboard(params: {
       }
 
       const used = walletRef.current.dailyTaskCounts[task.dailyLimitGroup] ?? 0;
-      const max = walletRef.current.dailyLimitMaxMap[task.dailyLimitGroup];
+      const max =
+        task.dailyLimitOverride ?? walletRef.current.dailyLimitMaxMap[task.dailyLimitGroup];
       if (used >= max) {
         const err = `Daily limit poori ho chuki hai: ${DAILY_LIMIT_GROUP_META[task.dailyLimitGroup].label} (${max}/day)`;
         setVerificationError(err);
@@ -1862,10 +1993,12 @@ export function useEarnDashboard(params: {
       const campaignMetric = resolveTaskMetric(task);
       const svcLowerForSubmit = (task.serviceId || '').trim().toLowerCase();
       const isSplitComboSubmit =
-        task.id.includes('_part_') && Boolean(COMBO_PART_COUNTS[svcLowerForSubmit]);
+        task.id.includes('_part_') &&
+        Boolean(task.parentComboServiceId || COMBO_PART_COUNTS[svcLowerForSubmit]);
       const reward = resolveLiveEarnerRewardForTask({
         plans: pricingPlansRef.current,
         serviceId: task.serviceId,
+        parentComboServiceId: task.parentComboServiceId,
         platform: task.platform,
         limitGroup: task.dailyLimitGroup,
         rewardMap: walletRef.current.dailyRewardMap,
@@ -1889,6 +2022,7 @@ export function useEarnDashboard(params: {
             metric: campaignMetric,
             taskId: task.id,
             serviceId: task.serviceId,
+            parentComboServiceId: task.parentComboServiceId,
             proofUrl: task.targetUrl,
             screenshotUrl: proofData,
             proofNotes: `Verified on client web: ${task.title}`,
@@ -2057,7 +2191,9 @@ export function useEarnDashboard(params: {
             return;
           }
           const nextUsed = walletRef.current.dailyTaskCounts[nextTask.dailyLimitGroup] ?? 0;
-          const nextMax = walletRef.current.dailyLimitMaxMap[nextTask.dailyLimitGroup];
+          const nextMax =
+            nextTask.dailyLimitOverride ??
+            walletRef.current.dailyLimitMaxMap[nextTask.dailyLimitGroup];
           if (nextUsed >= nextMax) {
             setToastMessage(
               `Daily Limit Reached: ${DAILY_LIMIT_GROUP_META[nextTask.dailyLimitGroup].label} (${nextMax}/day)`
@@ -2210,8 +2346,8 @@ export function useEarnDashboard(params: {
       const resolvedEmail = userEmail || storage.getUser()?.identifier || 'earner@gmail.com';
 
       if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
-        void fsService
-          .createPayoutRequestInFirestore({
+        try {
+          await fsService.createPayoutRequestInFirestore({
             id: payoutId,
             amountPKR: amount,
             paymentMethod: methodLabel,
@@ -2219,11 +2355,24 @@ export function useEarnDashboard(params: {
             accountNumber: cleanAccNum,
             userName: resolvedName,
             userEmail: resolvedEmail,
-          })
-          .then(() => {
-            void refreshUserPayouts(true);
-          })
-          .catch(() => {});
+          });
+          void refreshUserPayouts(true);
+        } catch (err) {
+          // Roll back optimistic deduction if Firestore atomic batch failed
+          setWalletState((current) => {
+            const remainingHistory = current.withdrawalHistory.filter((item) => item.id !== req.id);
+            return {
+              ...current,
+              balancePkr: roundPkr(current.balancePkr + amount),
+              withdrawalHistory: remainingHistory,
+              pendingWithdrawal:
+                remainingHistory.find((p) => p.status === WithdrawalStatus.PROCESSING) || null,
+            };
+          });
+          const msg = err instanceof Error ? err.message : 'Withdrawal failed. Dobara koshish karein.';
+          setToastMessage(`Withdrawal failed: ${msg}`);
+        }
+        return;
       }
 
       try {
@@ -2248,7 +2397,7 @@ export function useEarnDashboard(params: {
           ),
         }));
       } catch {
-        // local state & Firestore already saved
+        // fallback state kept
       }
     },
     [userId, userName, userEmail, isFirebaseUser, supportInfo, refreshUserPayouts]

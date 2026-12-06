@@ -859,7 +859,12 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
             (() => {
               const focusTask = filteredTasks[0];
               const focusUsed = walletState.dailyTaskCounts[focusTask.dailyLimitGroup] ?? 0;
-              const focusMax = Math.max(1, walletState.dailyLimitMaxMap[focusTask.dailyLimitGroup] ?? 10);
+              const focusMax = Math.max(
+                1,
+                focusTask.dailyLimitOverride ??
+                  walletState.dailyLimitMaxMap[focusTask.dailyLimitGroup] ??
+                  10
+              );
               const focusLimitReached = focusUsed >= focusMax;
               const focusBadge = getPlatformBadgeClass(focusTask.category);
               return (
@@ -920,7 +925,12 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
             <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
               {filteredTasks.map((task) => {
                 const used = walletState.dailyTaskCounts[task.dailyLimitGroup] ?? 0;
-                const max = Math.max(1, walletState.dailyLimitMaxMap[task.dailyLimitGroup] ?? 10);
+                const max = Math.max(
+                  1,
+                  task.dailyLimitOverride ??
+                    walletState.dailyLimitMaxMap[task.dailyLimitGroup] ??
+                    10
+                );
                 const limitReached = used >= max;
                 const platformBadge = getPlatformBadgeClass(task.category);
                 const pct = Math.min(100, Math.max(0, (used / max) * 100));
@@ -1036,36 +1046,52 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
         <section className="rounded-3xl bg-[#0B1221]/95 border border-white/[0.08] p-4 sm:p-5 space-y-3 shadow-xl">
           <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
             <History className="w-4 h-4 text-emerald-400" />
-            Payout History ({walletState.withdrawalHistory.length})
+            Withdrawal History ({walletState.withdrawalHistory.length})
           </h3>
           <div className="space-y-2">
             {walletState.withdrawalHistory.map((w) => {
-              const isProcessing =
-                w.status === WithdrawalStatus.PROCESSING ||
-                (w.status === WithdrawalStatus.APPROVED && w.remainingSeconds > 0);
+              const isProcessing = w.status === WithdrawalStatus.PROCESSING;
+              const isPaid = w.status === WithdrawalStatus.APPROVED;
               return (
                 <div
                   key={w.id}
                   className="rounded-2xl bg-[#020617]/80 border border-white/[0.07] p-3.5 flex flex-wrap items-center justify-between gap-3"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
                       <p className="text-xs font-extrabold text-white truncate">
                         {w.bankName || PAYMENT_METHOD_META[w.method].displayName} • {w.accountNumber}
                       </p>
                       {isProcessing && (
                         <span className="px-2 py-0.5 rounded bg-amber-400/15 border border-amber-400/40 text-amber-300 text-[9px] font-black flex items-center gap-1">
                           <Clock className="w-3 h-3 animate-spin" />
-                          24H TIMER
+                          PENDING • 24H TIMER
                         </span>
                       )}
                     </div>
                     <p className="text-[11px] text-slate-400 mt-0.5">
                       {w.accountTitle} •{' '}
-                      <span className="text-emerald-400 font-medium">
-                        {w.userNotice || WITHDRAWAL_STATUS_TITLE[w.status]}
+                      <span
+                        className={`font-medium ${
+                          isPaid
+                            ? 'text-emerald-400'
+                            : isProcessing
+                              ? 'text-amber-300'
+                              : 'text-red-400'
+                        }`}
+                      >
+                        {isPaid
+                          ? 'Paid / Completed'
+                          : isProcessing
+                            ? w.userNotice || WITHDRAWAL_STATUS_TITLE[w.status]
+                            : 'Rejected (Balance Refunded)'}
                       </span>
                     </p>
+                    {!isProcessing && !isPaid && w.rejectionReason && (
+                      <p className="text-[11px] text-red-300/90 bg-red-500/10 border border-red-500/25 rounded-lg px-2.5 py-1 mt-1.5">
+                        Reason: {w.rejectionReason}
+                      </p>
+                    )}
                   </div>
                   <div className="text-right shrink-0">
                     <p className="text-sm font-extrabold font-mono text-white tabular-nums">
@@ -1078,12 +1104,12 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                     ) : (
                       <span
                         className={`inline-block mt-0.5 px-2.5 py-0.5 rounded text-[10px] font-extrabold ${
-                          w.status === WithdrawalStatus.APPROVED
+                          isPaid
                             ? 'bg-emerald-400/20 text-emerald-400 border border-emerald-400/40'
                             : 'bg-red-400/20 text-red-400 border border-red-400/40'
                         }`}
                       >
-                        {w.status === WithdrawalStatus.APPROVED ? 'Paid' : 'Rejected'}
+                        {isPaid ? 'Paid / Completed' : 'Rejected (Balance Refunded)'}
                       </span>
                     )}
                   </div>

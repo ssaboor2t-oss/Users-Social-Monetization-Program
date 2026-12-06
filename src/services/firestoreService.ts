@@ -34,6 +34,7 @@ import {
   PlatformFeatureFlags,
   PlatformMainSettings,
   ReleaseLinksConfig,
+  sanitizeServiceLabel,
 } from '../types/models';
 
 export interface FsPricingPlan {
@@ -186,6 +187,7 @@ export interface FsPayout {
   accountNumber: string;
   status: string;
   userNotice?: string;
+  rejectionReason?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -339,7 +341,7 @@ function mapRawToPricingPlan(id: string, raw: Record<string, unknown>): FsPricin
   return {
     id,
     platform: safeStr(raw.platform, 'youtube'),
-    name: safeStr(raw.name, id),
+    name: sanitizeServiceLabel(safeStr(raw.name, id)),
     unit: safeStr(raw.unit),
     unitMultiplier: typeof raw.unitMultiplier === 'number' ? raw.unitMultiplier : undefined,
     ratePerActionPKR: safeNum(raw.ratePerActionPKR ?? raw.rate ?? raw.pricePKR ?? raw.basePricePKR, 0),
@@ -419,7 +421,13 @@ function getPricingCacheFromStorage(): { plans: FsPricingPlan[]; timestamp: numb
     const parsed = JSON.parse(raw);
     if (parsed && Array.isArray(parsed.plans) && typeof parsed.timestamp === 'number') {
       if (Date.now() - parsed.timestamp < PRICING_CACHE_TTL_MS) {
-        return parsed;
+        return {
+          timestamp: parsed.timestamp,
+          plans: (parsed.plans as FsPricingPlan[]).map((p) => ({
+            ...p,
+            name: sanitizeServiceLabel(p.name || p.id),
+          })),
+        };
       }
     }
   } catch {
@@ -611,7 +619,7 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
           id: d.id,
           ownerUid: safeStr(raw.ownerUid || raw.creatorUid) || undefined,
           clientEmail: safeStr(raw.clientEmail || raw.creatorEmail).toLowerCase() || undefined,
-          title: safeStr(raw.title),
+          title: sanitizeServiceLabel(safeStr(raw.title)),
           channelOrAppName: safeStr(raw.channelOrAppName),
           targetUrl: primaryUrl,
           targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
@@ -669,7 +677,7 @@ export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampai
         return {
           id: d.id,
           ownerUid: safeStr(raw.ownerUid),
-          title: safeStr(raw.title),
+          title: sanitizeServiceLabel(safeStr(raw.title)),
           channelOrAppName: safeStr(raw.channelOrAppName),
           targetUrl: primaryUrl,
           targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
@@ -1169,6 +1177,7 @@ export async function submitTaskProofAtomic(params: {
   imageHash: string;
   rewardAmountPKR: number;
   originalTaskRatePKR?: number;
+  parentComboServiceId?: string;
   isVideoTask?: boolean;
   isFollowOrSubscribeTask?: boolean;
   durationSeconds?: number;
@@ -1188,32 +1197,49 @@ export async function submitTaskProofAtomic(params: {
   // Always prefer the latest live Admin catalog earner rate synced via onSnapshot/cache
   const livePlans = mergeLiveRateCollections();
   const catalogPlans = livePlans.length > 0 ? livePlans : (getPricingCacheFromStorage()?.plans ?? []);
-  const matchedLivePlan = matchLivePricingPlan(catalogPlans, safeServiceId, params.platform, {
-    isVideoTask: params.isVideoTask,
-    isFollowOrSubscribeTask: params.isFollowOrSubscribeTask,
-    durationSeconds: params.durationSeconds,
-    title: params.campaignTitle,
-  });
-
   const svcLower = safeServiceId.toLowerCase();
-  const isComboSplit =
-    safeTaskId.includes('_part_') &&
-    (svcLower === 'yt-combo' ||
-      svcLower === 'tt-combo' ||
-      svcLower === 'ig-combo' ||
-      svcLower === 'fb-combo');
+  const isComboId = (id: string) =>
+    id === 'yt-combo' || id === 'tt-combo' || id === 'ig-combo' || id === 'fb-combo';
+  const isLegacyComboId = isComboId(svcLower);
+  const parentComboKey = (params.parentComboServiceId || (isLegacyComboId ? svcLower : ''))
+    .trim()
+    .toLowerCase();
 
   let resolvedLiveReward = Number.isFinite(params.rewardAmountPKR) ? params.rewardAmountPKR : 0;
-  if (matchedLivePlan) {
-    const baseLive = calculateEarnerTaskRewardPKR({
-      earnerRewardPKR: matchedLivePlan.earnerRewardPKR,
-      liveUserRewardPKR: matchedLivePlan.userRewardPKR,
-      rewardPKR: matchedLivePlan.rewardPKR,
-      userSharePKR: matchedLivePlan.userSharePKR,
-      ratePerActionPKR: matchedLivePlan.ratePerActionPKR,
+
+  // 1. Try individual sub-task / service rate first (never divide by 3)
+  const matchedIndividualPlan = !isLegacyComboId
+    ? matchLivePricingPlan(catalogPlans, safeServiceId, params.platform, {
+        isVideoTask: params.isVideoTask,
+        isFollowOrSubscribeTask: params.isFollowOrSubscribeTask,
+        durationSeconds: params.durationSeconds,
+        title: params.campaignTitle,
+      })
+    : undefined;
+
+  if (matchedIndividualPlan) {
+    resolvedLiveReward = calculateEarnerTaskRewardPKR({
+      earnerRewardPKR: matchedIndividualPlan.earnerRewardPKR,
+      liveUserRewardPKR: matchedIndividualPlan.userRewardPKR,
+      rewardPKR: matchedIndividualPlan.rewardPKR,
+      userSharePKR: matchedIndividualPlan.userSharePKR,
+      ratePerActionPKR: matchedIndividualPlan.ratePerActionPKR,
       hasLiveCatalogMatch: true,
     });
-    resolvedLiveReward = isComboSplit ? Math.max(0.01, baseLive / 3) : baseLive;
+  } else if (parentComboKey && safeTaskId.includes('_part_')) {
+    // 2. Fallback to parent combo / 3 ONLY when individual sub-task rate is not configured
+    const matchedParentPlan = matchLivePricingPlan(catalogPlans, parentComboKey, params.platform);
+    if (matchedParentPlan) {
+      const baseCombo = calculateEarnerTaskRewardPKR({
+        earnerRewardPKR: matchedParentPlan.earnerRewardPKR,
+        liveUserRewardPKR: matchedParentPlan.userRewardPKR,
+        rewardPKR: matchedParentPlan.rewardPKR,
+        userSharePKR: matchedParentPlan.userSharePKR,
+        ratePerActionPKR: matchedParentPlan.ratePerActionPKR,
+        hasLiveCatalogMatch: true,
+      });
+      resolvedLiveReward = Math.max(0.01, baseCombo / 3);
+    }
   }
 
   const currentLiveEarnerRate = Math.max(
@@ -1773,11 +1799,11 @@ export async function updateUserKycProfileInFirestore(params: {
   }
 }
 
-export async function fetchUserPayoutsOnce(ownerUid: string): Promise<FsPayout[]> {
-  if (!isCloudUserVerified(ownerUid)) return [];
-  const byId = new Map<string, FsPayout>();
-
-  const mapRawPayout = (id: string, raw: Record<string, unknown>): FsPayout => ({
+function mapRawPayoutDoc(id: string, raw: Record<string, unknown>): FsPayout {
+  const rawReason = safeStr(
+    raw.rejectionReason || raw.rejectReason || raw.reason || raw.adminNote || ''
+  );
+  return {
     id,
     ownerUid: safeStr(raw.ownerUid || raw.uid || raw.userId),
     userName: safeStr(raw.userName || raw.name),
@@ -1789,40 +1815,170 @@ export async function fetchUserPayoutsOnce(ownerUid: string): Promise<FsPayout[]
     accountNumber: safeStr(raw.accountNumber),
     status: safeStr(raw.status, 'Pending'),
     userNotice: typeof raw.userNotice === 'string' ? raw.userNotice : undefined,
+    rejectionReason: rawReason || undefined,
     createdAt: (raw.createdAt as Timestamp | null) ?? null,
     updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
-  });
+  };
+}
 
-  const [payoutsRes, withdrawalsRes] = await Promise.allSettled([
-    getDocs(query(collection(db, 'payouts'), where('ownerUid', '==', ownerUid), limit(25))),
-    getDocs(query(collection(db, 'withdrawals'), where('uid', '==', ownerUid), limit(25))),
-  ]);
-
-  if (payoutsRes.status === 'fulfilled') {
-    payoutsRes.value.docs.forEach((d) => byId.set(d.id, mapRawPayout(d.id, d.data())));
-  } else if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(payoutsRes.reason)) {
-    handleFirestoreError(payoutsRes.reason, OperationType.LIST, 'payouts', false);
+function payoutStatusRank(status: string): number {
+  const s = (status || '').toLowerCase().trim();
+  if (s === 'paid' || s === 'completed' || s === 'approved' || s === 'rejected' || s === 'cancelled') {
+    return 2;
   }
+  return 1;
+}
 
-  if (withdrawalsRes.status === 'fulfilled') {
-    withdrawalsRes.value.docs.forEach((d) => {
-      const mapped = mapRawPayout(d.id, d.data());
-      const existing = byId.get(d.id);
-      // Prefer whichever doc has the newer updatedAt timestamp (so Admin updates in either collection win)
-      if (!existing || (mapped.updatedAt?.seconds ?? 0) >= (existing.updatedAt?.seconds ?? 0)) {
-        byId.set(d.id, mapped);
-      }
+function mergePayoutRecord(byId: Map<string, FsPayout>, candidate: FsPayout): void {
+  const existing = byId.get(candidate.id);
+  if (!existing) {
+    byId.set(candidate.id, candidate);
+    return;
+  }
+  const candUpdated = candidate.updatedAt?.seconds ?? 0;
+  const existUpdated = existing.updatedAt?.seconds ?? 0;
+  const candRank = payoutStatusRank(candidate.status);
+  const existRank = payoutStatusRank(existing.status);
+  if (candRank > existRank || (candRank === existRank && candUpdated >= existUpdated)) {
+    byId.set(candidate.id, {
+      ...existing,
+      ...candidate,
+      rejectionReason: candidate.rejectionReason || existing.rejectionReason,
+      userNotice: candidate.userNotice || existing.userNotice,
+      createdAt: candidate.createdAt || existing.createdAt,
     });
-  } else if (
-    auth.currentUser?.uid === ownerUid &&
-    !isPermissionDeniedError(withdrawalsRes.reason)
-  ) {
-    handleFirestoreError(withdrawalsRes.reason, OperationType.LIST, 'withdrawals', false);
+  } else if (!existing.rejectionReason && candidate.rejectionReason) {
+    byId.set(candidate.id, { ...existing, rejectionReason: candidate.rejectionReason });
   }
+}
+
+export async function fetchUserPayoutsOnce(
+  ownerUid: string,
+  userEmail?: string | null
+): Promise<FsPayout[]> {
+  if (!isCloudUserVerified(ownerUid)) return [];
+  const byId = new Map<string, FsPayout>();
+  const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
+
+  const queries = [
+    getDocs(query(collection(db, 'payouts'), where('ownerUid', '==', ownerUid), limit(30))),
+    getDocs(query(collection(db, 'payouts'), where('userId', '==', ownerUid), limit(30))),
+    getDocs(query(collection(db, 'withdrawals'), where('uid', '==', ownerUid), limit(30))),
+    getDocs(query(collection(db, 'withdrawals'), where('userId', '==', ownerUid), limit(30))),
+  ];
+  if (cleanEmail) {
+    queries.push(
+      getDocs(query(collection(db, 'withdrawals'), where('email', '==', cleanEmail), limit(30))),
+      getDocs(query(collection(db, 'payouts'), where('userEmail', '==', cleanEmail), limit(30)))
+    );
+  }
+
+  const results = await Promise.allSettled(queries);
+  results.forEach((res) => {
+    if (res.status === 'fulfilled') {
+      res.value.docs.forEach((d) => mergePayoutRecord(byId, mapRawPayoutDoc(d.id, d.data())));
+    }
+  });
 
   return Array.from(byId.values()).sort(
     (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
   );
+}
+
+/**
+ * Real-time onSnapshot subscription merging BOTH `withdrawals` and `payouts`
+ * filtered by `uid`, `userId`, `ownerUid`, and `email` / `userEmail`.
+ */
+export function observeUserWithdrawals(
+  ownerUid: string,
+  userEmail: string | null | undefined,
+  onData: (payouts: FsPayout[]) => void
+): Unsubscribe {
+  if (!isCloudUserVerified(ownerUid)) return () => {};
+  const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
+  const bucketMaps = new Map<string, Map<string, FsPayout>>();
+
+  const emitMerged = () => {
+    const combined = new Map<string, FsPayout>();
+    bucketMaps.forEach((bucket) => {
+      bucket.forEach((rec) => mergePayoutRecord(combined, rec));
+    });
+    const sorted = Array.from(combined.values()).sort(
+      (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
+    );
+    onData(sorted);
+  };
+
+  const attach = (
+    key: string,
+    q: ReturnType<typeof query>,
+    pathLabel: string
+  ): Unsubscribe => {
+    return onSnapshot(
+      q,
+      (snap) => {
+        const next = new Map<string, FsPayout>();
+        snap.docs.forEach((d) =>
+          next.set(d.id, mapRawPayoutDoc(d.id, d.data() as Record<string, unknown>))
+        );
+        bucketMaps.set(key, next);
+        emitMerged();
+      },
+      (error) => {
+        if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
+          handleFirestoreError(error, OperationType.LIST, pathLabel, false);
+        }
+      }
+    );
+  };
+
+  const unsubs: Unsubscribe[] = [
+    attach(
+      'w_uid',
+      query(collection(db, 'withdrawals'), where('uid', '==', ownerUid), limit(40)),
+      'withdrawals'
+    ),
+    attach(
+      'w_userId',
+      query(collection(db, 'withdrawals'), where('userId', '==', ownerUid), limit(40)),
+      'withdrawals'
+    ),
+    attach(
+      'p_ownerUid',
+      query(collection(db, 'payouts'), where('ownerUid', '==', ownerUid), limit(40)),
+      'payouts'
+    ),
+    attach(
+      'p_userId',
+      query(collection(db, 'payouts'), where('userId', '==', ownerUid), limit(40)),
+      'payouts'
+    ),
+  ];
+
+  if (cleanEmail) {
+    unsubs.push(
+      attach(
+        'w_email',
+        query(collection(db, 'withdrawals'), where('email', '==', cleanEmail), limit(40)),
+        'withdrawals'
+      ),
+      attach(
+        'p_userEmail',
+        query(collection(db, 'payouts'), where('userEmail', '==', cleanEmail), limit(40)),
+        'payouts'
+      )
+    );
+  }
+
+  return () => {
+    unsubs.forEach((u) => {
+      try {
+        u();
+      } catch {
+        // ignore
+      }
+    });
+  };
 }
 
 export async function createPayoutRequestInFirestore(params: {
@@ -1835,7 +1991,8 @@ export async function createPayoutRequestInFirestore(params: {
   userEmail: string;
 }): Promise<string> {
   const uid = requireVerifiedUid();
-  if (params.amountPKR < 100) {
+  const safeAmount = Math.round(params.amountPKR * 100) / 100;
+  if (!Number.isFinite(safeAmount) || safeAmount < 100) {
     throw new Error('Minimum withdrawal Rs. 100 PKR hai');
   }
   const cleanId = (params.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
@@ -1849,63 +2006,123 @@ export async function createPayoutRequestInFirestore(params: {
   const cleanTitle = params.accountTitle.slice(0, 120);
   const cleanNumber = params.accountNumber.slice(0, 80);
 
+  const userWalletRef = doc(db, 'userWallets', uid);
+  const walletRef = doc(db, 'wallets', uid);
+  const userRef = doc(db, 'users', uid);
+  const userAccountRef = doc(db, 'userAccounts', uid);
+  const legacyUserAccountRef = doc(db, 'userAccounts', `usr_${uid}`);
+
+  const [uwSnap, wSnap, uSnap, uaSnap, luaSnap] = await Promise.allSettled([
+    getDoc(userWalletRef),
+    getDoc(walletRef),
+    getDoc(userRef),
+    getDoc(userAccountRef),
+    getDoc(legacyUserAccountRef),
+  ]);
+
+  if (uwSnap.status === 'fulfilled' && uwSnap.value.exists()) {
+    const liveBalance = safeNum(uwSnap.value.data()?.balancePKR, 0);
+    if (liveBalance + 0.001 < safeAmount) {
+      throw new Error('Wallet mein kaafi balance nahi hai.');
+    }
+  }
+
   const withdrawalRef = doc(db, 'withdrawals', payoutId);
   const payoutRef = doc(db, 'payouts', payoutId);
 
-  const [withdrawalRes, payoutRes] = await Promise.allSettled([
-    setDoc(withdrawalRef, {
-      uid,
-      userId: uid,
-      ownerUid: uid,
-      email: cleanEmail,
-      name: cleanName,
-      userEmail: cleanEmail,
-      userName: cleanName,
-      amountPKR: params.amountPKR,
-      currency: 'PKR',
-      method: cleanMethod,
-      paymentMethod: cleanMethod,
-      accountTitle: cleanTitle,
-      accountNumber: cleanNumber,
-      status: 'PENDING',
-      userNotice: 'Received in 24 Hours',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }),
-    setDoc(payoutRef, {
-      ownerUid: uid,
-      userName: cleanName,
-      userEmail: cleanEmail,
-      amountPKR: params.amountPKR,
-      currency: 'PKR',
-      paymentMethod: cleanMethod,
-      accountTitle: cleanTitle,
-      accountNumber: cleanNumber,
-      status: 'Pending',
-      userNotice: 'Received in 24 Hours',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }),
-  ]);
+  const batch = writeBatch(db);
+  batch.set(withdrawalRef, {
+    uid,
+    userId: uid,
+    ownerUid: uid,
+    email: cleanEmail,
+    name: cleanName,
+    userEmail: cleanEmail,
+    userName: cleanName,
+    amountPKR: safeAmount,
+    currency: 'PKR',
+    method: cleanMethod,
+    paymentMethod: cleanMethod,
+    accountTitle: cleanTitle,
+    accountNumber: cleanNumber,
+    status: 'PENDING',
+    userNotice: 'Received in 24 Hours',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(payoutRef, {
+    ownerUid: uid,
+    uid,
+    userId: uid,
+    userName: cleanName,
+    userEmail: cleanEmail,
+    email: cleanEmail,
+    amountPKR: safeAmount,
+    currency: 'PKR',
+    paymentMethod: cleanMethod,
+    accountTitle: cleanTitle,
+    accountNumber: cleanNumber,
+    status: 'Pending',
+    userNotice: 'Received in 24 Hours',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
 
-  if (withdrawalRes.status === 'fulfilled' || payoutRes.status === 'fulfilled') {
-    if (withdrawalRes.status === 'rejected' && !isPermissionDeniedError(withdrawalRes.reason)) {
-      handleFirestoreError(
-        withdrawalRes.reason,
-        OperationType.CREATE,
-        `withdrawals/${payoutId}`,
-        false
-      );
-    }
-    if (payoutRes.status === 'rejected' && !isPermissionDeniedError(payoutRes.reason)) {
-      handleFirestoreError(payoutRes.reason, OperationType.CREATE, `payouts/${payoutId}`, false);
-    }
-    return payoutId;
+  // Atomically deduct balancePKR across all existing balance docs so onSnapshot NEVER reverts balance
+  const deductPayload = {
+    balancePKR: increment(-safeAmount),
+    lastWithdrawalId: payoutId,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (
+    uwSnap.status === 'fulfilled' &&
+    uwSnap.value.exists() &&
+    typeof uwSnap.value.data()?.balancePKR === 'number' &&
+    uwSnap.value.data()!.balancePKR >= safeAmount
+  ) {
+    batch.update(userWalletRef, deductPayload);
+  }
+  if (
+    wSnap.status === 'fulfilled' &&
+    wSnap.value.exists() &&
+    typeof wSnap.value.data()?.balancePKR === 'number' &&
+    wSnap.value.data()!.balancePKR >= safeAmount
+  ) {
+    batch.update(walletRef, deductPayload);
+  }
+  if (
+    uSnap.status === 'fulfilled' &&
+    uSnap.value.exists() &&
+    typeof uSnap.value.data()?.balancePKR === 'number' &&
+    uSnap.value.data()!.balancePKR >= safeAmount
+  ) {
+    batch.update(userRef, deductPayload);
+  }
+  if (
+    uaSnap.status === 'fulfilled' &&
+    uaSnap.value.exists() &&
+    typeof uaSnap.value.data()?.balancePKR === 'number' &&
+    uaSnap.value.data()!.balancePKR >= safeAmount
+  ) {
+    batch.update(userAccountRef, deductPayload);
+  }
+  if (
+    luaSnap.status === 'fulfilled' &&
+    luaSnap.value.exists() &&
+    typeof luaSnap.value.data()?.balancePKR === 'number' &&
+    luaSnap.value.data()!.balancePKR >= safeAmount
+  ) {
+    batch.update(legacyUserAccountRef, deductPayload);
   }
 
-  const primaryError = withdrawalRes.reason ?? payoutRes.reason;
-  handleFirestoreError(primaryError, OperationType.CREATE, `withdrawals/${payoutId}`);
-  throw primaryError;
+  try {
+    await batch.commit();
+    return payoutId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `withdrawals/${payoutId}`);
+    throw error;
+  }
 }
 
 const RELEASE_LINKS_CACHE_KEY = 'boss_social_release_links_cache_v2';
@@ -2194,7 +2411,7 @@ export function observePlatformMainSettings(
     let announcement: PlatformAnnouncement | null = null;
     const rawAnn = (mainData.announcement || null) as Record<string, unknown> | null;
     if (rawAnn && typeof rawAnn === 'object') {
-      const msg = safeStr(rawAnn.message);
+      const msg = sanitizeServiceLabel(safeStr(rawAnn.message));
       const isActive = Boolean(rawAnn.active);
       if (isActive && msg) {
         const styleRaw = safeStr(rawAnn.style, 'info').toLowerCase();
@@ -2204,7 +2421,7 @@ export function observePlatformMainSettings(
             : 'info';
         announcement = {
           active: true,
-          title: safeStr(rawAnn.title),
+          title: sanitizeServiceLabel(safeStr(rawAnn.title)),
           message: msg,
           style,
         };
