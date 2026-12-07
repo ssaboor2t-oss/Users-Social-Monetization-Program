@@ -70,6 +70,7 @@ function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceL
     category: normalizeEscrowCategory(raw.category),
     title: safeStr(raw.title, 'Untitled Listing'),
     specs: safeStr(raw.specs),
+    isPhysical: Boolean(raw.isPhysical),
     askingPricePKR: asking,
     sellerFeePKR: safeNum(raw.sellerFeePKR, breakdown.sellerFeePKR),
     sellerNetPayoutPKR: safeNum(raw.sellerNetPayoutPKR, breakdown.sellerNetPayoutPKR),
@@ -113,6 +114,13 @@ function mapDocToDeal(id: string, raw: Record<string, unknown>): EscrowDeal {
     title: safeStr(raw.title, 'Escrow Deal'),
     deliveryTerms: safeStr(raw.deliveryTerms),
     previewUrl: safeStr(raw.previewUrl) || undefined,
+    isPhysical: Boolean(raw.isPhysical),
+    buyerCity: safeStr(raw.buyerCity) || undefined,
+    buyerAddress: safeStr(raw.buyerAddress) || undefined,
+    buyerPhone: safeStr(raw.buyerPhone) || undefined,
+    courierName: safeStr(raw.courierName) || undefined,
+    trackingId: safeStr(raw.trackingId) || undefined,
+    courierSlipImage: safeStr(raw.courierSlipImage) || undefined,
     buyerUid: safeStr(raw.buyerUid),
     buyerName: safeStr(raw.buyerName, 'Buyer'),
     buyerEmail: safeStr(raw.buyerEmail).toLowerCase(),
@@ -247,6 +255,7 @@ export async function createMarketplaceListing(params: {
   category: Exclude<EscrowCategory, EscrowCategory.ALL>;
   title: string;
   specs: string;
+  isPhysical: boolean;
   askingPricePKR: number;
   previewUrl?: string;
   description: string;
@@ -274,6 +283,7 @@ export async function createMarketplaceListing(params: {
     category: params.category,
     title: params.title.trim().slice(0, 140),
     specs: params.specs.trim().slice(0, 240),
+    isPhysical: Boolean(params.isPhysical),
     askingPricePKR: breakdown.askingPricePKR,
     sellerFeePKR: breakdown.sellerFeePKR,
     sellerNetPayoutPKR: breakdown.sellerNetPayoutPKR,
@@ -948,4 +958,82 @@ export async function sendEscrowChatMessage(params: {
   }
 
   await setDoc(doc(db, 'escrowDeals', params.dealId, 'messages', msgId), payload);
+}
+
+export async function submitSellerReview(params: {
+  dealId: string;
+  sellerUid: string;
+  sellerEmail: string;
+  rating: number;
+  comment: string;
+  buyerName: string;
+  buyerEmail: string;
+}): Promise<void> {
+  const buyerUid = requireSignedInUid();
+  const rating = Math.min(5, Math.max(1, Math.round(params.rating)));
+  const reviewRef = doc(db, 'sellerReviews', params.dealId);
+  await setDoc(reviewRef, {
+    sellerUid: params.sellerUid,
+    sellerEmail: params.sellerEmail.trim().toLowerCase(),
+    buyerUid,
+    buyerName: params.buyerName.trim().slice(0, 120),
+    buyerEmail: params.buyerEmail.trim().toLowerCase(),
+    rating,
+    comment: params.comment.trim().slice(0, 500),
+    createdAt: serverTimestamp(),
+  });
+}
+
+export function observeSellerReviews(
+  sellerUid: string | undefined,
+  onReviews: (reviews: Array<{ id: string; rating: number; comment: string; buyerName: string; createdAtMillis: number }>) => void
+): Unsubscribe {
+  if (!sellerUid) {
+    onReviews([]);
+    return () => {};
+  }
+  return onSnapshot(
+    query(collection(db, 'sellerReviews'), where('sellerUid', '==', sellerUid), limit(50)),
+    (snap) => {
+      const list = snap.docs.map((d) => {
+        const raw = d.data();
+        return {
+          id: d.id,
+          rating: safeNum(raw.rating, 5),
+          comment: safeStr(raw.comment),
+          buyerName: safeStr(raw.buyerName, 'Buyer'),
+          createdAtMillis: tsToMillis(raw.createdAt),
+        };
+      });
+      onReviews(list);
+    },
+    () => onReviews([])
+  );
+}
+
+export function observeUserNotifications(
+  userUid: string | null | undefined,
+  onNotifications: (notifications: Array<{ id: string; title: string; body: string; read: boolean; createdAtMillis: number }>) => void
+): Unsubscribe {
+  if (!userUid) {
+    onNotifications([]);
+    return () => {};
+  }
+  return onSnapshot(
+    query(collection(db, 'notifications'), where('userId', '==', userUid), limit(30)),
+    (snap) => {
+      const list = snap.docs.map((d) => {
+        const raw = d.data();
+        return {
+          id: d.id,
+          title: safeStr(raw.title, 'Notification'),
+          body: safeStr(raw.body),
+          read: Boolean(raw.read),
+          createdAtMillis: tsToMillis(raw.createdAt),
+        };
+      }).sort((a, b) => b.createdAtMillis - a.createdAtMillis);
+      onNotifications(list);
+    },
+    () => onNotifications([])
+  );
 }

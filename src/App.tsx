@@ -4,6 +4,7 @@ import {
   BadgeCheck,
   Briefcase,
   CheckCircle2,
+  Gift,
   Handshake,
   Headphones,
   Info,
@@ -17,10 +18,12 @@ import { useAuth } from './context/AuthContext';
 import {
   AuthType,
   BackendAuthSession,
+  computeGoldenCardStatus,
   DEFAULT_RELEASE_LINKS,
   KycRegistrationData,
   ReleaseLinksConfig,
   UserProfile,
+  WalletDeposit,
   isWalletWithdrawUnlocked,
 } from './types/models';
 import { APP_VERSION } from './version';
@@ -29,6 +32,7 @@ import { formatPkr } from './utils/crypto';
 import * as storage from './utils/storage';
 import * as adminApi from './services/adminApi';
 import * as fsService from './services/firestoreService';
+import { observeUserWalletDeposits } from './services/auctionService';
 import { useEarnDashboard } from './hooks/useEarnDashboard';
 import { useClientCampaigns } from './hooks/useClientCampaigns';
 import { EarnDashboard } from './components/EarnDashboard';
@@ -50,6 +54,14 @@ const SupportHubScreen = lazy(() =>
 const SecurityLockModal = lazy(() =>
   import('./components/SecurityLockModal').then((m) => ({ default: m.SecurityLockModal }))
 );
+const WinGiftsAuctionScreen = lazy(() =>
+  import('./components/WinGiftsAuctionScreen').then((m) => ({
+    default: m.WinGiftsAuctionScreen,
+  }))
+);
+const WalletDepositModal = lazy(() =>
+  import('./components/WalletDepositModal').then((m) => ({ default: m.WalletDepositModal }))
+);
 
 const LazyScreenFallback: React.FC<{ fullScreen?: boolean }> = ({ fullScreen = false }) => (
   <div
@@ -63,7 +75,7 @@ const LazyScreenFallback: React.FC<{ fullScreen?: boolean }> = ({ fullScreen = f
   </div>
 );
 
-type AppTab = 'EARN' | 'PROMOTE' | 'ESCROW' | 'TEAM' | 'WALLET_SUPPORT';
+type AppTab = 'EARN' | 'PROMOTE' | 'AUCTIONS' | 'ESCROW' | 'TEAM' | 'WALLET_SUPPORT';
 
 interface ActiveSession {
   uid: string;
@@ -123,6 +135,8 @@ export const App: React.FC = () => {
 
   const [pendingKycData, setPendingKycData] = useState<KycRegistrationData | null>(null);
   const [currentTab, setCurrentTab] = useState<AppTab>('EARN');
+  const [showDepositModal, setShowDepositModal] = useState(false);
+  const [userWalletDeposits, setUserWalletDeposits] = useState<WalletDeposit[]>([]);
   const [showSecurityModal, setShowSecurityModal] = useState(false);
   const [showInfoModal, setShowInfoModal] = useState(false);
   const [uiToast, setUiToast] = useState<string | null>(null);
@@ -347,7 +361,8 @@ export const App: React.FC = () => {
     userEmail: activeSession?.email ?? null,
     deviceId,
     isFirebaseUser: Boolean(activeSession?.isFirebaseUser),
-    activeSection: currentTab === 'ESCROW' ? 'WALLET_SUPPORT' : currentTab,
+    activeSection:
+      currentTab === 'ESCROW' || currentTab === 'AUCTIONS' ? 'WALLET_SUPPORT' : currentTab,
   });
 
   const normalizedSessionEmail = (activeSession?.email || '').trim().toLowerCase();
@@ -359,6 +374,21 @@ export const App: React.FC = () => {
 
   const effectiveFreeMonetization = earn.freeMonetizationEnabled || isOwner;
 
+  const goldenCardStatus = useMemo(
+    () =>
+      computeGoldenCardStatus({
+        referredUsersCount:
+          earn.walletState.referralStatus.referredUsersCount ??
+          earn.walletState.referralStatus.totalInvited,
+        referredBuyersCount: earn.walletState.referralStatus.referredBuyersCount ?? 0,
+        goldenCardTier: earn.walletState.referralStatus.goldenCardTier,
+        goldenCardDiscountPct: earn.walletState.referralStatus.goldenCardDiscountPct,
+        goldenCardShoppingLimitPKR: earn.walletState.referralStatus.goldenCardShoppingLimitPKR,
+        goldenCardUsedShoppingPKR: earn.walletState.referralStatus.goldenCardUsedShoppingPKR,
+      }),
+    [earn.walletState.referralStatus]
+  );
+
   const promote = useClientCampaigns({
     userId: effectiveUserId,
     userName: activeSession?.displayName ?? null,
@@ -369,7 +399,20 @@ export const App: React.FC = () => {
     externalIsSuspended: earn.walletState.isSuspended,
     freeMonetizationEnabled: effectiveFreeMonetization,
     freePackageLimit: isOwner ? undefined : earn.freePackageLimit,
+    walletBalancePkr: earn.walletState.balancePkr,
+    allowEarningsPromotion: earn.platformSettings.allowEarningsPromotion,
+    goldenCardStatus,
+    returnVoucherBalancePkr: earn.walletState.returnVoucherBalancePKR,
+    voucherMaxDiscountPct: earn.platformSettings.voucherMaxDiscountPct,
   });
+
+  useEffect(() => {
+    if (!activeSession?.isFirebaseUser || !effectiveUserId) {
+      setUserWalletDeposits([]);
+      return;
+    }
+    return observeUserWalletDeposits(effectiveUserId, setUserWalletDeposits);
+  }, [activeSession?.isFirebaseUser, effectiveUserId]);
 
   const {
     syncWithClientCampaigns,
@@ -646,6 +689,15 @@ export const App: React.FC = () => {
       enabled: earn.platformSettings.featureFlags.packages !== false,
     },
     {
+      id: 'AUCTIONS',
+      label: 'Win Gifts',
+      Icon: Gift,
+      keys: ['auctions', 'boli', 'win_gifts', 'wingifts', 'gifts'],
+      enabled:
+        earn.platformSettings.auctionsEnabled !== false &&
+        earn.platformSettings.featureFlags.auctions !== false,
+    },
+    {
       id: 'ESCROW',
       label: 'Buy & Sell',
       Icon: Handshake,
@@ -656,7 +708,7 @@ export const App: React.FC = () => {
     },
     {
       id: 'TEAM',
-      label: 'My Team',
+      label: 'Referrals',
       Icon: Users,
       keys: ['team', 'referrals', 'my_team'],
       enabled: earn.platformSettings.featureFlags.referrals !== false,
@@ -671,14 +723,10 @@ export const App: React.FC = () => {
   ];
 
   const hiddenSet = new Set(earn.platformSettings.hiddenSections.map((s) => s.toLowerCase()));
-  const visibleList = earn.platformSettings.visibleSections.map((s) => s.toLowerCase());
   const navItems = allNavItems.filter((item) => {
     if (isOwner) return true;
     if (!item.enabled) return false;
     if (item.keys.some((k) => hiddenSet.has(k))) return false;
-    if (visibleList.length > 0 && item.id !== 'WALLET_SUPPORT') {
-      return item.keys.some((k) => visibleList.includes(k));
-    }
     return true;
   });
 
@@ -731,7 +779,13 @@ export const App: React.FC = () => {
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{id === 'ESCROW' ? 'Buy & Sell (Escrow)' : label}</span>
+                  <span>
+                    {id === 'ESCROW'
+                      ? 'Buy & Sell (Escrow)'
+                      : id === 'AUCTIONS'
+                        ? 'Win Gifts (Boli)'
+                        : label}
+                  </span>
                 </button>
               );
             })}
@@ -878,6 +932,13 @@ export const App: React.FC = () => {
             onVerifyAndCompleteTask={earn.verifyAndCompleteTask}
             onApplyUnfollowPenalty={earn.applyUnfollowPenalty}
             onOpenWithdrawalSheet={earn.openWithdrawalSheet}
+            onOpenDepositModal={() => setShowDepositModal(true)}
+            walletDeposits={userWalletDeposits}
+            voucherMaxDiscountPct={earn.platformSettings.voucherMaxDiscountPct}
+            promo10kBonusEnabled={earn.platformSettings.promo10kBonusEnabled}
+            promo10kThresholdPKR={earn.platformSettings.promo10kThresholdPKR}
+            promo10kRewardPKR={earn.platformSettings.promo10kRewardPKR}
+            promo10kExpiresAt={earn.platformSettings.promo10kExpiresAt}
             onInitiateWithdrawal={earn.initiateWithdrawal}
             onNavigateToPromote={() => setCurrentTab('PROMOTE')}
             onNotify={showToast}
@@ -914,6 +975,15 @@ export const App: React.FC = () => {
               taxPrice={promote.taxPrice}
               boostFee={promote.boostFee}
               totalPrice={promote.totalPrice}
+              goldenCardStatus={goldenCardStatus}
+              goldenCardDiscount={promote.goldenCardDiscount}
+              returnVoucherBalancePkr={earn.walletState.returnVoucherBalancePKR}
+              voucherMaxDiscountPct={earn.platformSettings.voucherMaxDiscountPct}
+              voucherDiscount={promote.voucherDiscount}
+              applyReturnVoucher={promote.applyReturnVoucher}
+              onToggleReturnVoucher={promote.setApplyReturnVoucher}
+              walletBalancePkr={earn.walletState.balancePkr}
+              allowEarningsPromotion={earn.platformSettings.allowEarningsPromotion}
               showPaymentDialog={promote.showPaymentDialog}
               onOpenPaymentModal={promote.openPaymentModal}
               onClosePaymentModal={promote.closePaymentModal}
@@ -925,6 +995,30 @@ export const App: React.FC = () => {
               freeMonetizationEnabled={effectiveFreeMonetization}
               freePackageLimit={isOwner ? undefined : earn.freePackageLimit}
               hiddenServices={earn.platformSettings.hiddenServices}
+              onNotify={showToast}
+            />
+          </Suspense>
+        )}
+
+        {currentTab === 'AUCTIONS' &&
+          (isOwner ||
+            (earn.platformSettings.auctionsEnabled !== false &&
+              earn.platformSettings.featureFlags.auctions !== false &&
+              !hiddenSet.has('auctions') &&
+              !hiddenSet.has('boli') &&
+              !hiddenSet.has('win_gifts'))) && (
+          <Suspense fallback={<LazyScreenFallback />}>
+            <WinGiftsAuctionScreen
+              currentUid={activeSession.uid}
+              currentUserName={activeSession.displayName}
+              currentUserEmail={activeSession.email}
+              isFirebaseUser={activeSession.isFirebaseUser}
+              isSuspended={isSuspended}
+              walletBalancePkr={earn.walletState.balancePkr}
+              returnVoucherBalancePkr={earn.walletState.returnVoucherBalancePKR}
+              voucherMaxDiscountPct={earn.platformSettings.voucherMaxDiscountPct}
+              onOpenAddFunds={() => setShowDepositModal(true)}
+              onNavigateToPromote={() => setCurrentTab('PROMOTE')}
               onNotify={showToast}
             />
           </Suspense>
@@ -991,6 +1085,19 @@ export const App: React.FC = () => {
               />
             </Suspense>
           </div>
+        )}
+        {showDepositModal && (
+          <Suspense fallback={<LazyScreenFallback />}>
+            <WalletDepositModal
+              bankDetails={earn.platformSettings.bankDetails}
+              gateways={earn.platformSettings.gateways}
+              userName={activeSession.displayName}
+              userEmail={activeSession.email}
+              isFirebaseUser={activeSession.isFirebaseUser}
+              onDismiss={() => setShowDepositModal(false)}
+              onNotify={showToast}
+            />
+          </Suspense>
         )}
       </main>
 

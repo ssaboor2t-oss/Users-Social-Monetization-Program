@@ -589,6 +589,12 @@ export interface ClientCampaign {
   receiptUri: string | null;
   status: CampaignStatus;
   createdAtMillis: number;
+  originalTotalPkr?: number;
+  goldenCardDiscountPct?: number;
+  goldenCardDiscountPkr?: number;
+  goldenCardQuotaUsedPkr?: number;
+  voucherDiscountPkr?: number;
+  paidViaWallet?: boolean;
 }
 
 export function isAdminGiftCampaignDisplay(c: ClientCampaign): boolean {
@@ -672,7 +678,7 @@ export const TASK_CATEGORY_META: Record<
   { titleEn: string; titleUr: string; brandColor: string }
 > = {
   [TaskCategory.ALL]: { titleEn: 'All Tasks', titleUr: 'تمام ٹاسکس', brandColor: '#34D399' },
-  [TaskCategory.YOUTUBE_VIDEO]: { titleEn: 'YT 4K Watchtime', titleUr: 'یوٹیوب واچ ٹائم', brandColor: '#EF4444' },
+  [TaskCategory.YOUTUBE_VIDEO]: { titleEn: 'YT Long Watch', titleUr: 'یوٹیوب واچ ٹائم', brandColor: '#EF4444' },
   [TaskCategory.YOUTUBE_SUBSCRIBE]: { titleEn: 'YT Subscribe', titleUr: 'چینل سبسکرائب', brandColor: '#DC2626' },
   [TaskCategory.TIKTOK]: { titleEn: 'TikTok', titleUr: 'ٹک ٹاک', brandColor: '#06B6D4' },
   [TaskCategory.INSTAGRAM]: { titleEn: 'Instagram', titleUr: 'انسٹاگرام', brandColor: '#E1306C' },
@@ -830,6 +836,126 @@ export interface ReferralMember {
   joinedAtMillis: number;
 }
 
+export type GoldenCardTier = 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
+
+export interface GoldenCardStatus {
+  tier: GoldenCardTier;
+  discountPct: 0 | 5 | 8;
+  shoppingLimitPKR: number;
+  usedShoppingPKR: number;
+  remainingQuotaPKR: number;
+  referredUsersCount: number;
+  referredBuyersCount: number;
+}
+
+export interface GoldenCardDiscountBreakdown {
+  originalTotalPKR: number;
+  eligibleAmountPKR: number;
+  discountPct: 0 | 5 | 8;
+  discountPKR: number;
+  finalPayablePKR: number;
+  quotaConsumedPKR: number;
+  tier: GoldenCardTier;
+  remainingQuotaAfterPKR: number;
+}
+
+export function computeGoldenCardStatus(input?: {
+  referredUsersCount?: number;
+  referredBuyersCount?: number;
+  goldenCardTier?: string;
+  goldenCardDiscountPct?: number;
+  goldenCardShoppingLimitPKR?: number;
+  goldenCardUsedShoppingPKR?: number;
+} | null): GoldenCardStatus {
+  const users = Math.max(0, Math.floor(Number(input?.referredUsersCount ?? 0) || 0));
+  const buyers = Math.max(0, Math.floor(Number(input?.referredBuyersCount ?? 0) || 0));
+  const used = Math.max(0, Number(input?.goldenCardUsedShoppingPKR ?? 0) || 0);
+
+  let autoTier: GoldenCardTier = 'NONE';
+  if (users >= 100 && buyers >= 30) {
+    autoTier = 'VIP_GOLD_8';
+  } else if (users >= 50 && buyers >= 10) {
+    autoTier = 'GOLD_5';
+  }
+
+  const rawTier = String(input?.goldenCardTier ?? '').trim().toUpperCase();
+  const serverTier: GoldenCardTier =
+    rawTier === 'VIP_GOLD_8' ? 'VIP_GOLD_8' : rawTier === 'GOLD_5' ? 'GOLD_5' : 'NONE';
+
+  const rank = (t: GoldenCardTier) => (t === 'VIP_GOLD_8' ? 2 : t === 'GOLD_5' ? 1 : 0);
+  const tier: GoldenCardTier = rank(serverTier) >= rank(autoTier) ? serverTier : autoTier;
+
+  const defaultPct: 0 | 5 | 8 = tier === 'VIP_GOLD_8' ? 8 : tier === 'GOLD_5' ? 5 : 0;
+  const rawServerPct = Number(input?.goldenCardDiscountPct ?? 0);
+  const discountPct: 0 | 5 | 8 =
+    rawServerPct === 8 && tier === 'VIP_GOLD_8'
+      ? 8
+      : rawServerPct === 5 && tier !== 'NONE'
+        ? Math.max(defaultPct, 5) as 0 | 5 | 8
+        : defaultPct;
+
+  const defaultLimit = tier === 'VIP_GOLD_8' ? 100000 : tier === 'GOLD_5' ? 50000 : 0;
+  const serverLimit = Number(input?.goldenCardShoppingLimitPKR ?? 0);
+  const shoppingLimitPKR =
+    tier === 'NONE'
+      ? 0
+      : Number.isFinite(serverLimit) && serverLimit >= defaultLimit
+        ? Math.round(serverLimit)
+        : defaultLimit;
+
+  const clampedUsed = Math.min(shoppingLimitPKR, Math.round(used * 100) / 100);
+  const remainingQuotaPKR = Math.max(0, Math.round((shoppingLimitPKR - clampedUsed) * 100) / 100);
+
+  return {
+    tier,
+    discountPct,
+    shoppingLimitPKR,
+    usedShoppingPKR: clampedUsed,
+    remainingQuotaPKR,
+    referredUsersCount: users,
+    referredBuyersCount: buyers,
+  };
+}
+
+export function calculateGoldenCardDiscount(
+  orderTotalPKR: number,
+  card?: GoldenCardStatus | null
+): GoldenCardDiscountBreakdown {
+  const safeTotal = Math.max(0, Math.round((Number(orderTotalPKR) || 0) * 100) / 100);
+  if (!card || card.tier === 'NONE' || card.discountPct <= 0 || card.remainingQuotaPKR <= 0 || safeTotal <= 0) {
+    return {
+      originalTotalPKR: safeTotal,
+      eligibleAmountPKR: 0,
+      discountPct: 0,
+      discountPKR: 0,
+      finalPayablePKR: safeTotal,
+      quotaConsumedPKR: 0,
+      tier: card?.tier ?? 'NONE',
+      remainingQuotaAfterPKR: card?.remainingQuotaPKR ?? 0,
+    };
+  }
+
+  const eligibleAmountPKR = Math.min(safeTotal, card.remainingQuotaPKR);
+  const discountPKR = Math.round(eligibleAmountPKR * (card.discountPct / 100) * 100) / 100;
+  const finalPayablePKR = Math.max(0, Math.round((safeTotal - discountPKR) * 100) / 100);
+  const quotaConsumedPKR = Math.round(eligibleAmountPKR * 100) / 100;
+  const remainingQuotaAfterPKR = Math.max(
+    0,
+    Math.round((card.remainingQuotaPKR - quotaConsumedPKR) * 100) / 100
+  );
+
+  return {
+    originalTotalPKR: safeTotal,
+    eligibleAmountPKR,
+    discountPct: card.discountPct,
+    discountPKR,
+    finalPayablePKR,
+    quotaConsumedPKR,
+    tier: card.tier,
+    remainingQuotaAfterPKR,
+  };
+}
+
 export interface ReferralStatus {
   referralCode: string;
   isMandatory: boolean;
@@ -839,6 +965,12 @@ export interface ReferralStatus {
   lifetimeCommissionPkr: number;
   lifetimeCommissionPercent: number;
   invitedFriends: ReferralMember[];
+  referredUsersCount?: number;
+  referredBuyersCount?: number;
+  goldenCardTier?: GoldenCardTier;
+  goldenCardDiscountPct?: 0 | 5 | 8;
+  goldenCardShoppingLimitPKR?: number;
+  goldenCardUsedShoppingPKR?: number;
 }
 
 export interface UserWalletState {
@@ -861,6 +993,8 @@ export interface UserWalletState {
   unfollowPenaltyCount: number;
   totalFinesDeductedPkr: number;
   isSuspended: boolean;
+  returnVoucherBalancePKR: number;
+  promo10kBonusClaimed: boolean;
 }
 
 export interface SponsoredBannerAd {
@@ -1418,6 +1552,7 @@ export interface PlatformFeatureFlags {
   referrals: boolean;
   dailyBonus: boolean;
   escrow: boolean;
+  auctions: boolean;
 }
 
 export interface PlatformBankDetails {
@@ -1441,6 +1576,13 @@ export interface PlatformMainSettings {
   escrowEnabled: boolean;
   escrowBuyerFeePct: number;
   escrowSellerFeePct: number;
+  allowEarningsPromotion: boolean;
+  auctionsEnabled: boolean;
+  voucherMaxDiscountPct: number;
+  promo10kBonusEnabled: boolean;
+  promo10kThresholdPKR: number;
+  promo10kRewardPKR: number;
+  promo10kExpiresAt: string;
 }
 
 export const DEFAULT_FEATURE_FLAGS: PlatformFeatureFlags = {
@@ -1452,6 +1594,7 @@ export const DEFAULT_FEATURE_FLAGS: PlatformFeatureFlags = {
   referrals: true,
   dailyBonus: true,
   escrow: true,
+  auctions: true,
 };
 
 export const DEFAULT_PLATFORM_MAIN_SETTINGS: PlatformMainSettings = {
@@ -1468,6 +1611,13 @@ export const DEFAULT_PLATFORM_MAIN_SETTINGS: PlatformMainSettings = {
   escrowEnabled: true,
   escrowBuyerFeePct: 5,
   escrowSellerFeePct: 5,
+  allowEarningsPromotion: false,
+  auctionsEnabled: true,
+  voucherMaxDiscountPct: 30,
+  promo10kBonusEnabled: true,
+  promo10kThresholdPKR: 10000,
+  promo10kRewardPKR: 500,
+  promo10kExpiresAt: '2027-02-07T23:59:59Z',
 };
 
 // --- UNIVERSAL P2P ESCROW MARKETPLACE ("Buy & Sell Anything Safely") ---
@@ -1564,6 +1714,7 @@ export interface MarketplaceListing {
   category: Exclude<EscrowCategory, EscrowCategory.ALL>;
   title: string;
   specs: string;
+  isPhysical: boolean;
   askingPricePKR: number;
   sellerFeePKR: number;
   sellerNetPayoutPKR: number;
@@ -1595,6 +1746,13 @@ export interface EscrowDeal {
   title: string;
   deliveryTerms: string;
   previewUrl?: string;
+  isPhysical: boolean;
+  buyerCity?: string;
+  buyerAddress?: string;
+  buyerPhone?: string;
+  courierName?: string;
+  trackingId?: string;
+  courierSlipImage?: string;
   buyerUid: string;
   buyerName: string;
   buyerEmail: string;
@@ -1637,6 +1795,18 @@ export interface EscrowDeal {
   completedAtMillis?: number;
 }
 
+export interface SellerReview {
+  id: string; // dealId
+  sellerUid: string;
+  sellerEmail: string;
+  buyerUid: string;
+  buyerName: string;
+  buyerEmail: string;
+  rating: number; // 1 to 5
+  comment: string;
+  createdAtMillis: number;
+}
+
 export interface EscrowChatMessage {
   id: string;
   dealId: string;
@@ -1651,3 +1821,166 @@ export interface EscrowChatMessage {
 
 
 
+
+// --- WALLET TOP-UP DEPOSITS (walletDeposits) ---
+
+export type WalletDepositStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface WalletDeposit {
+  id: string;
+  userId: string;
+  ownerUid: string;
+  userName: string;
+  userEmail: string;
+  amountPKR: number;
+  paymentMethod: string;
+  bankName?: string;
+  transactionId: string;
+  normalizedTid?: string;
+  senderAccountTitle?: string;
+  senderAccountNumber?: string;
+  screenshotUrl?: string;
+  status: WalletDepositStatus;
+  rejectionReason?: string;
+  createdAtMillis: number;
+}
+
+// --- 3-MODE LIVE AUCTIONS ("Win Gifts / Boli") & UNIVERSAL RETURN VOUCHERS ---
+
+export type AuctionMode = 'REVERSE_COUNT' | 'SNIPER_2H' | 'WEEKLY_MEGA';
+export type AuctionStatus = 'LIVE' | 'UPCOMING' | 'ENDED' | 'CANCELLED';
+
+export const DEFAULT_AUCTION_BID_FEE_PKR: Record<AuctionMode, number> = {
+  REVERSE_COUNT: 100,
+  SNIPER_2H: 50,
+  WEEKLY_MEGA: 200,
+};
+
+export const AUCTION_MODE_META: Record<
+  AuctionMode,
+  {
+    label: string;
+    shortLabel: string;
+    defaultFeePKR: number;
+    badgeClass: string;
+    ruleRomanUrdu: string;
+  }
+> = {
+  REVERSE_COUNT: {
+    label: 'Mode 1: Lowest Unique Reverse Bid',
+    shortLabel: 'Reverse Unique',
+    defaultFeePKR: 100,
+    badgeClass: 'bg-cyan-400/15 text-cyan-300 border-cyan-400/40',
+    ruleRomanUrdu:
+      'Target bid count poora hone par close hoti hai — sab se chhota UNIQUE (akela) poora number jeet jata hai!',
+  },
+  SNIPER_2H: {
+    label: 'Mode 2: 2-Hour Sniper Auction',
+    shortLabel: '2H Sniper',
+    defaultFeePKR: 50,
+    badgeClass: 'bg-amber-400/15 text-amber-300 border-amber-400/40',
+    ruleRomanUrdu:
+      '2 ghante ka live timer — aakhri 60 seconds mein koi bhi bid lage to timer +1 minute barh jata hai!',
+  },
+  WEEKLY_MEGA: {
+    label: 'Mode 3: Weekly Mega Auction',
+    shortLabel: 'Weekly Mega',
+    defaultFeePKR: 200,
+    badgeClass: 'bg-purple-400/15 text-purple-300 border-purple-400/40',
+    ruleRomanUrdu:
+      '7 din ka grand prize timer + bid cap — bade inamaat ke liye haftawar mega boli!',
+  },
+};
+
+export interface AuctionItem {
+  id: string;
+  title: string;
+  description: string;
+  prizeName: string;
+  prizeValuePKR: number;
+  imageUrl?: string;
+  mode: AuctionMode;
+  status: AuctionStatus;
+  entryFeePKR: number;
+  bidFeePKR: number;
+  minBidNumber: number;
+  maxBidNumber: number;
+  totalBids: number;
+  targetBidCount?: number;
+  endsAtMillis?: number;
+  lastBidderName?: string;
+  lastBidderUid?: string;
+  lastBidAmount?: number;
+  winnerName?: string;
+  winnerUid?: string;
+  winningBidAmount?: number;
+  vouchersDistributed?: boolean;
+  createdAtMillis: number;
+}
+
+export interface AuctionBid {
+  id: string;
+  auctionId: string;
+  auctionTitle: string;
+  mode: AuctionMode;
+  userId: string;
+  ownerUid: string;
+  userName: string;
+  userEmail: string;
+  bidAmount: number;
+  bidFeePKR: number;
+  entryFeePKR: number;
+  status: 'ACTIVE' | 'WON' | 'LOST_REFUNDED_VOUCHER' | 'CANCELLED';
+  createdAtMillis: number;
+}
+
+export interface ReturnVoucherDiscountBreakdown {
+  baseAmountPKR: number;
+  availableVoucherPKR: number;
+  maxDiscountPct: number;
+  maxAllowedDiscountPKR: number;
+  appliedDiscountPKR: number;
+  finalPayablePKR: number;
+  remainingVoucherAfterPKR: number;
+}
+
+export function calculateReturnVoucherDiscount(
+  baseAmountPKR: number,
+  availableVoucherPKR: number,
+  maxDiscountPct = 30,
+  enabled = true
+): ReturnVoucherDiscountBreakdown {
+  const safeBase = Math.max(0, Math.round((Number(baseAmountPKR) || 0) * 100) / 100);
+  const safeVoucher = Math.max(0, Math.round((Number(availableVoucherPKR) || 0) * 100) / 100);
+  const safePct = Math.min(100, Math.max(0, Number(maxDiscountPct) || 30));
+  const maxAllowedDiscountPKR = Math.round(safeBase * (safePct / 100) * 100) / 100;
+
+  if (!enabled || safeBase <= 0 || safeVoucher <= 0 || safePct <= 0) {
+    return {
+      baseAmountPKR: safeBase,
+      availableVoucherPKR: safeVoucher,
+      maxDiscountPct: safePct,
+      maxAllowedDiscountPKR,
+      appliedDiscountPKR: 0,
+      finalPayablePKR: safeBase,
+      remainingVoucherAfterPKR: safeVoucher,
+    };
+  }
+
+  const appliedDiscountPKR = Math.min(safeVoucher, maxAllowedDiscountPKR);
+  const finalPayablePKR = Math.max(0, Math.round((safeBase - appliedDiscountPKR) * 100) / 100);
+  const remainingVoucherAfterPKR = Math.max(
+    0,
+    Math.round((safeVoucher - appliedDiscountPKR) * 100) / 100
+  );
+
+  return {
+    baseAmountPKR: safeBase,
+    availableVoucherPKR: safeVoucher,
+    maxDiscountPct: safePct,
+    maxAllowedDiscountPKR,
+    appliedDiscountPKR,
+    finalPayablePKR,
+    remainingVoucherAfterPKR,
+  };
+}

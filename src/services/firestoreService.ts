@@ -110,6 +110,12 @@ export interface FsCampaign {
   isGiftCampaign: boolean;
   status: string;
   autoHidden: boolean;
+  originalTotalPKR?: number;
+  goldenCardDiscountPct?: number;
+  goldenCardDiscountPKR?: number;
+  goldenCardQuotaUsedPKR?: number;
+  voucherDiscountPKR?: number;
+  paidViaWallet?: boolean;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -160,6 +166,14 @@ export interface FsUserWallet {
   penaltyFinesPKR: number;
   totalFinesDeductedPKR: number;
   hasPurchasedMin200Package: boolean;
+  referredUsersCount: number;
+  referredBuyersCount: number;
+  goldenCardTier: 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
+  goldenCardDiscountPct: 0 | 5 | 8;
+  goldenCardShoppingLimitPKR: number;
+  goldenCardUsedShoppingPKR: number;
+  returnVoucherBalancePKR: number;
+  promo10kBonusClaimed: boolean;
 }
 
 export interface FsReferral {
@@ -770,6 +784,33 @@ export async function createCampaignInFirestore(
   if (campaign.paymentReceiptUrl && campaign.paymentReceiptUrl.length <= 1000) {
     payload.paymentReceiptUrl = campaign.paymentReceiptUrl;
   }
+  if (typeof campaign.originalTotalPKR === 'number' && campaign.originalTotalPKR >= 0) {
+    payload.originalTotalPKR = campaign.originalTotalPKR;
+  }
+  if (typeof campaign.goldenCardDiscountPct === 'number' && campaign.goldenCardDiscountPct > 0) {
+    payload.goldenCardDiscountPct = campaign.goldenCardDiscountPct;
+  }
+  if (typeof campaign.goldenCardDiscountPKR === 'number' && campaign.goldenCardDiscountPKR > 0) {
+    payload.goldenCardDiscountPKR = campaign.goldenCardDiscountPKR;
+  }
+  const quotaUsedPKR =
+    typeof campaign.goldenCardQuotaUsedPKR === 'number' && campaign.goldenCardQuotaUsedPKR > 0
+      ? Math.round(campaign.goldenCardQuotaUsedPKR * 100) / 100
+      : 0;
+  if (quotaUsedPKR > 0) {
+    payload.goldenCardQuotaUsedPKR = quotaUsedPKR;
+  }
+  const voucherUsedPKR =
+    typeof campaign.voucherDiscountPKR === 'number' && campaign.voucherDiscountPKR > 0
+      ? Math.round(campaign.voucherDiscountPKR * 100) / 100
+      : 0;
+  if (voucherUsedPKR > 0) {
+    payload.voucherDiscountPKR = voucherUsedPKR;
+  }
+  const isWalletPayment = Boolean(campaign.paidViaWallet) && campaign.totalPayablePKR > 0;
+  if (isWalletPayment) {
+    payload.paidViaWallet = true;
+  }
 
   const rawTid = (campaign.transactionId || '').trim();
   const normalizedTid = rawTid
@@ -777,6 +818,7 @@ export async function createCampaignInFirestore(
     .replace(/[^A-Z0-9_-]/g, '')
     .slice(0, 100);
   const isPaidWithTid =
+    !isWalletPayment &&
     campaign.totalPayablePKR > 0 &&
     rawTid.toUpperCase() !== 'FREE-MONETIZATION-GRANT' &&
     normalizedTid.length >= 4;
@@ -795,20 +837,92 @@ export async function createCampaignInFirestore(
         if (checkErr instanceof Error && checkErr.message.startsWith('Duplicate Transaction ID')) {
           throw checkErr;
         }
-        // Let atomic batch enforce uniqueness if pre-check could not read
       }
+    }
+
+    const needsBatch = isPaidWithTid || isWalletPayment || quotaUsedPKR > 0 || voucherUsedPKR > 0;
+    if (needsBatch) {
       const batch = writeBatch(db);
-      batch.set(tidRef, {
-        tid: normalizedTid,
-        rawTransactionId: rawTid.slice(0, 120),
-        source: 'campaign_order',
-        refId: safeDocId,
-        userId: uid,
-        userEmail: (campaign.clientEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160),
-        amountPKR: campaign.totalPayablePKR,
-        paymentMethod: campaign.paymentMethod.slice(0, 80),
-        createdAt: serverTimestamp(),
-      });
+
+      if (isPaidWithTid) {
+        const tidRef = doc(db, 'usedTransactionIds', normalizedTid);
+        batch.set(tidRef, {
+          tid: normalizedTid,
+          rawTransactionId: rawTid.slice(0, 120),
+          source: 'campaign_order',
+          refId: safeDocId,
+          userId: uid,
+          userEmail: (campaign.clientEmail || auth.currentUser?.email || '')
+            .trim()
+            .toLowerCase()
+            .slice(0, 160),
+          amountPKR: campaign.totalPayablePKR,
+          paymentMethod: campaign.paymentMethod.slice(0, 80),
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      if (isWalletPayment || quotaUsedPKR > 0 || voucherUsedPKR > 0) {
+        const walletRef = doc(db, 'userWallets', uid);
+        const walletSnap = await getDoc(walletRef);
+        const walletData = walletSnap.exists() ? walletSnap.data() : {};
+        const walletUpdate: Record<string, unknown> = {
+          lastCampaignId: safeDocId,
+          updatedAt: serverTimestamp(),
+        };
+
+        if (isWalletPayment) {
+          const deductAmount = Math.round(campaign.totalPayablePKR * 100) / 100;
+          const currentBal = safeNum(walletData?.balancePKR, 0);
+          if (currentBal + 0.001 < deductAmount) {
+            throw new Error(
+              `Insufficient wallet balance (Available: Rs. ${currentBal.toFixed(2)}, Required: Rs. ${deductAmount.toFixed(2)}).`
+            );
+          }
+          walletUpdate.balancePKR = Math.max(0, Math.round((currentBal - deductAmount) * 100) / 100);
+
+          const mirrorRefs = [
+            doc(db, 'wallets', uid),
+            doc(db, 'users', uid),
+            doc(db, 'userAccounts', uid),
+            doc(db, 'userAccounts', `usr_${uid}`),
+          ];
+          const mirrorSnaps = await Promise.all(
+            mirrorRefs.map((ref) => getDoc(ref).catch(() => null))
+          );
+          mirrorSnaps.forEach((snap, idx) => {
+            if (!snap || !snap.exists()) return;
+            const mBal = safeNum(snap.data()?.balancePKR, -1);
+            if (mBal >= deductAmount - 0.001) {
+              batch.update(mirrorRefs[idx], {
+                balancePKR: Math.max(0, Math.round((mBal - deductAmount) * 100) / 100),
+                lastCampaignId: safeDocId,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          });
+        }
+
+        if (quotaUsedPKR > 0) {
+          walletUpdate.goldenCardUsedShoppingPKR = increment(quotaUsedPKR);
+        }
+
+        if (voucherUsedPKR > 0) {
+          const currentVoucher = safeNum(walletData?.returnVoucherBalancePKR, 0);
+          if (currentVoucher + 0.001 < voucherUsedPKR) {
+            throw new Error(
+              `Insufficient Return Voucher balance (Available: Rs. ${currentVoucher.toFixed(2)}, Requested: Rs. ${voucherUsedPKR.toFixed(2)}).`
+            );
+          }
+          walletUpdate.returnVoucherBalancePKR = Math.max(
+            0,
+            Math.round((currentVoucher - voucherUsedPKR) * 100) / 100
+          );
+        }
+
+        batch.update(walletRef, walletUpdate);
+      }
+
       batch.set(docRef, payload);
       await batch.commit();
       return safeDocId;
@@ -1430,6 +1544,23 @@ export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWalle
           penaltyFinesPKR: safeNum(raw.penaltyFinesPKR, 0),
           totalFinesDeductedPKR: safeNum(raw.totalFinesDeductedPKR, 0),
           hasPurchasedMin200Package: Boolean(raw.hasPurchasedMin200Package),
+          referredUsersCount: Math.max(
+            0,
+            Math.floor(safeNum(raw.referredUsersCount, safeNum(raw.totalReferralsCount, 0)))
+          ),
+          referredBuyersCount: Math.max(0, Math.floor(safeNum(raw.referredBuyersCount, 0))),
+          goldenCardTier: (() => {
+            const t = safeStr(raw.goldenCardTier).toUpperCase();
+            return t === 'VIP_GOLD_8' ? 'VIP_GOLD_8' : t === 'GOLD_5' ? 'GOLD_5' : 'NONE';
+          })(),
+          goldenCardDiscountPct: (() => {
+            const p = safeNum(raw.goldenCardDiscountPct, 0);
+            return p === 8 ? 8 : p === 5 ? 5 : 0;
+          })(),
+          goldenCardShoppingLimitPKR: Math.max(0, safeNum(raw.goldenCardShoppingLimitPKR, 0)),
+          goldenCardUsedShoppingPKR: Math.max(0, safeNum(raw.goldenCardUsedShoppingPKR, 0)),
+          returnVoucherBalancePKR: Math.max(0, safeNum(raw.returnVoucherBalancePKR, 0)),
+          promo10kBonusClaimed: Boolean(raw.promo10kBonusClaimed),
         });
       },
       (error) => {
@@ -2562,6 +2693,10 @@ export function observePlatformMainSettings(
       referrals: rawFlags.referrals !== false,
       dailyBonus: rawFlags.dailyBonus !== false,
       escrow: escrowEnabled,
+      auctions:
+        mainData.auctionsEnabled !== false &&
+        liveRatesData.auctionsEnabled !== false &&
+        rawFlags.auctions !== false,
     };
 
     const hiddenSections = Array.from(
@@ -2600,6 +2735,38 @@ export function observePlatformMainSettings(
       ])
     );
 
+    const allowEarningsPromotion =
+      mainData.allowEarningsPromotion === true ||
+      liveRatesData.allowEarningsPromotion === true ||
+      rawFlags.allowEarningsPromotion === true;
+    const auctionsEnabled = featureFlags.auctions !== false;
+    const rawVoucherPct = Number(
+      mainData.voucherMaxDiscountPct ?? liveRatesData.voucherMaxDiscountPct ?? 30
+    );
+    const voucherMaxDiscountPct =
+      Number.isFinite(rawVoucherPct) && rawVoucherPct >= 0 && rawVoucherPct <= 100
+        ? Math.round(rawVoucherPct)
+        : 30;
+    const promo10kBonusEnabled =
+      mainData.promo10kBonusEnabled !== false && liveRatesData.promo10kBonusEnabled !== false;
+    const rawPromoThresh = Number(
+      mainData.promo10kThresholdPKR ?? liveRatesData.promo10kThresholdPKR ?? 10000
+    );
+    const promo10kThresholdPKR =
+      Number.isFinite(rawPromoThresh) && rawPromoThresh >= 100 ? Math.round(rawPromoThresh) : 10000;
+    const rawPromoReward = Number(
+      mainData.promo10kRewardPKR ?? liveRatesData.promo10kRewardPKR ?? 500
+    );
+    const promo10kRewardPKR =
+      Number.isFinite(rawPromoReward) && rawPromoReward >= 0 ? Math.round(rawPromoReward) : 500;
+    const rawPromoExp = mainData.promo10kExpiresAt ?? liveRatesData.promo10kExpiresAt;
+    const promo10kExpiresAt =
+      typeof rawPromoExp === 'string' && rawPromoExp.trim()
+        ? rawPromoExp.trim()
+        : rawPromoExp instanceof Timestamp
+          ? rawPromoExp.toDate().toISOString()
+          : '2027-02-07T23:59:59Z';
+
     onData({
       supportInfo,
       supportLink,
@@ -2614,6 +2781,13 @@ export function observePlatformMainSettings(
       escrowEnabled,
       escrowBuyerFeePct,
       escrowSellerFeePct,
+      allowEarningsPromotion,
+      auctionsEnabled,
+      voucherMaxDiscountPct,
+      promo10kBonusEnabled,
+      promo10kThresholdPKR,
+      promo10kRewardPKR,
+      promo10kExpiresAt,
     });
   };
 

@@ -339,6 +339,25 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
         </div>
 
         <div className="p-4 sm:p-5 space-y-3.5 overflow-y-auto">
+          <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-amber-400/25 bg-amber-500/[0.07] p-2.5 text-[10px]">
+            <div className="rounded-lg bg-black/25 px-2 py-1.5">
+              <span className="font-extrabold text-amber-300">1. Open / Watch</span>
+              <p className="text-slate-200 leading-tight mt-0.5">
+                {isVideoTask
+                  ? `${totalWatchSeconds}s video dekhein`
+                  : 'Link open kar ke task karein'}
+              </p>
+            </div>
+            <div className="rounded-lg bg-black/25 px-2 py-1.5">
+              <span className="font-extrabold text-amber-300">2. Screenshot</span>
+              <p className="text-slate-200 leading-tight mt-0.5">Clear proof photo upload karein</p>
+            </div>
+            <div className="rounded-lg bg-black/25 px-2 py-1.5">
+              <span className="font-extrabold text-emerald-300">3. Claim Reward</span>
+              <p className="text-slate-200 leading-tight mt-0.5">Submit par click kar ke kamayein</p>
+            </div>
+          </div>
+
           <p className="text-xs text-slate-300 leading-relaxed">{task.description}</p>
 
           {/* Step 1: Embedded In-App Video Player (for Video/View/Watchtime) OR External Link (for Non-Video) */}

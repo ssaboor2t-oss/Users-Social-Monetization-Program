@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  calculateGoldenCardDiscount,
+  calculateReturnVoucherDiscount,
   CAMPAIGN_TYPES,
   CampaignStatus,
   CampaignTypeConfig,
@@ -7,6 +9,7 @@ import {
   DEFAULT_TAX_PERCENT,
   findCampaignTypeByServiceId,
   FREE_MONETIZATION_TID,
+  GoldenCardStatus,
   isValidTrustpilotReviewUrl,
   mapPlatformGroupToApiString,
   MASTER_BOOST_FEE_PKR,
@@ -143,6 +146,11 @@ export function useClientCampaigns(params: {
   externalIsSuspended?: boolean;
   freeMonetizationEnabled?: boolean;
   freePackageLimit?: number;
+  walletBalancePkr?: number;
+  allowEarningsPromotion?: boolean;
+  goldenCardStatus?: GoldenCardStatus | null;
+  returnVoucherBalancePkr?: number;
+  voucherMaxDiscountPct?: number;
 }) {
   const {
     userId,
@@ -154,6 +162,11 @@ export function useClientCampaigns(params: {
     externalIsSuspended = false,
     freeMonetizationEnabled = false,
     freePackageLimit,
+    walletBalancePkr = 0,
+    allowEarningsPromotion = false,
+    goldenCardStatus = null,
+    returnVoucherBalancePkr = 0,
+    voucherMaxDiscountPct = 30,
   } = params;
 
   const [serverPricingPlans, setServerPricingPlans] = useState<adminApi.PricingPlanDto[]>([]);
@@ -170,6 +183,7 @@ export function useClientCampaigns(params: {
   const [targetCount, setTargetCount] = useState(CAMPAIGN_TYPES[1].minCount);
   const [targetCountString, setTargetCountString] = useState(String(CAMPAIGN_TYPES[1].minCount));
   const [isBoosted, setIsBoosted] = useState(false);
+  const [applyReturnVoucher, setApplyReturnVoucher] = useState(false);
   const isSuspended = Boolean(externalIsSuspended);
   const [showPaymentDialog, setShowPaymentDialog] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -229,6 +243,21 @@ export function useClientCampaigns(params: {
     () => roundPkr(subtotalPrice + taxPrice + boostFee),
     [subtotalPrice, taxPrice, boostFee]
   );
+  const goldenCardDiscount = useMemo(
+    () => calculateGoldenCardDiscount(totalPrice, goldenCardStatus),
+    [totalPrice, goldenCardStatus]
+  );
+  const voucherDiscount = useMemo(
+    () =>
+      calculateReturnVoucherDiscount(
+        goldenCardDiscount.finalPayablePKR,
+        returnVoucherBalancePkr,
+        voucherMaxDiscountPct,
+        applyReturnVoucher
+      ),
+    [goldenCardDiscount.finalPayablePKR, returnVoucherBalancePkr, voucherMaxDiscountPct, applyReturnVoucher]
+  );
+  const finalPayablePrice = voucherDiscount.finalPayablePKR;
 
   const refreshUserCampaigns = useCallback(
     async (force = false) => {
@@ -568,6 +597,7 @@ export function useClientCampaigns(params: {
       senderAccountTitle: string;
       receiptUri: string | null;
       isFreeGrant?: boolean;
+      isWalletPay?: boolean;
     }) => {
       if (isSuspended) {
         setToastMessage('Account suspended: Official WhatsApp Support se rabta karein.');
@@ -575,6 +605,11 @@ export function useClientCampaigns(params: {
       }
 
       const isFreeLaunch = Boolean(paramsSubmit.isFreeGrant) && freeMonetizationEnabled;
+      const isWalletPay = !isFreeLaunch && Boolean(paramsSubmit.isWalletPay);
+      if (isWalletPay && !allowEarningsPromotion) {
+        setToastMessage('Wallet se promotion filhaal Admin ne band ki hui hai.');
+        return;
+      }
       if (
         isFreeLaunch &&
         typeof freePackageLimit === 'number' &&
@@ -591,18 +626,54 @@ export function useClientCampaigns(params: {
         }
       }
 
+      const orderedQuantity = Math.max(targetCount, activePlanConfig.minQuantity);
+      const rawSubtotal = calculateBasePricePKR(orderedQuantity, activePlanConfig);
+      const taxPct = isFreeLaunch ? 0 : activePlanConfig.taxPercent;
+      const subtotal = isFreeLaunch ? 0 : rawSubtotal;
+      const tax = isFreeLaunch ? 0 : roundPkr(rawSubtotal * (taxPct / 100));
+      const boost = isFreeLaunch ? 0 : isBoosted ? MASTER_BOOST_FEE_PKR : 0;
+      const originalTotal = isFreeLaunch ? 0 : roundPkr(subtotal + tax + boost);
+      const discountCalc = isFreeLaunch
+        ? calculateGoldenCardDiscount(0, null)
+        : calculateGoldenCardDiscount(originalTotal, goldenCardStatus);
+      const voucherCalc = isFreeLaunch
+        ? calculateReturnVoucherDiscount(0, 0, voucherMaxDiscountPct, false)
+        : calculateReturnVoucherDiscount(
+            discountCalc.finalPayablePKR,
+            returnVoucherBalancePkr,
+            voucherMaxDiscountPct,
+            applyReturnVoucher
+          );
+      const total = isFreeLaunch ? 0 : voucherCalc.finalPayablePKR;
+
+      if (isWalletPay && total > walletBalancePkr + 0.001) {
+        setToastMessage(
+          `Wallet balance kam hai! Available: Rs. ${walletBalancePkr.toFixed(0)}, Required: Rs. ${total.toFixed(0)}.`
+        );
+        return;
+      }
+
+      const localDocId = `cmp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const resolvedTid = isFreeLaunch
         ? FREE_MONETIZATION_TID
-        : paramsSubmit.transactionId.trim();
+        : isWalletPay
+          ? `WALLET-${localDocId.slice(-10).toUpperCase()}`
+          : paramsSubmit.transactionId.trim();
       const resolvedPaymentMethod = isFreeLaunch
         ? 'Admin Free Grant'
-        : paramsSubmit.paymentMethod;
+        : isWalletPay
+          ? 'Boss Social Wallet'
+          : paramsSubmit.paymentMethod;
       const resolvedSenderTitle = isFreeLaunch
         ? (userName || userEmail || 'Free Monetization Member').trim()
-        : paramsSubmit.senderAccountTitle.trim() || 'Client Title';
+        : isWalletPay
+          ? (userName || userEmail || 'Wallet Member').trim()
+          : paramsSubmit.senderAccountTitle.trim() || 'Client Title';
       const resolvedSenderNumber = isFreeLaunch
         ? 'FREE-GRANT'
-        : paramsSubmit.senderAccountNumber.trim();
+        : isWalletPay
+          ? `WALLET:${(userId || 'user').slice(0, 16)}`
+          : paramsSubmit.senderAccountNumber.trim();
 
       if (!resolvedTid) {
         setToastMessage('Please enter Transaction ID (TID)');
@@ -612,15 +683,6 @@ export function useClientCampaigns(params: {
         setToastMessage('Please enter your Sender Mobile/Account Number');
         return;
       }
-
-      const orderedQuantity = Math.max(targetCount, activePlanConfig.minQuantity);
-      const rawSubtotal = calculateBasePricePKR(orderedQuantity, activePlanConfig);
-      const taxPct = isFreeLaunch ? 0 : activePlanConfig.taxPercent;
-      const subtotal = isFreeLaunch ? 0 : rawSubtotal;
-      const tax = isFreeLaunch ? 0 : roundPkr(rawSubtotal * (taxPct / 100));
-      const boost = isFreeLaunch ? 0 : isBoosted ? MASTER_BOOST_FEE_PKR : 0;
-      const total = isFreeLaunch ? 0 : roundPkr(subtotal + tax + boost);
-      const localDocId = `cmp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
       const cleanedTargetUrls = normalizeTargetUrlsList(
         isMulti ? targetUrls : [targetUrls[0] || ''],
@@ -660,6 +722,12 @@ export function useClientCampaigns(params: {
         receiptUri: isFreeLaunch ? null : paramsSubmit.receiptUri,
         status: CampaignStatus.PENDING_VERIFICATION,
         createdAtMillis: Date.now(),
+        originalTotalPkr: originalTotal,
+        goldenCardDiscountPct: discountCalc.discountPct,
+        goldenCardDiscountPkr: discountCalc.discountPKR,
+        goldenCardQuotaUsedPkr: discountCalc.quotaConsumedPKR,
+        voucherDiscountPkr: voucherCalc.appliedDiscountPKR,
+        paidViaWallet: isWalletPay,
       };
 
       setCampaigns((prev) => [newCampaign, ...prev]);
@@ -737,6 +805,14 @@ export function useClientCampaigns(params: {
               isGiftCampaign: isFreeLaunch,
               status: 'pending_approval',
               autoHidden: false,
+              originalTotalPKR: originalTotal,
+              goldenCardDiscountPct: discountCalc.discountPct > 0 ? discountCalc.discountPct : undefined,
+              goldenCardDiscountPKR: discountCalc.discountPKR > 0 ? discountCalc.discountPKR : undefined,
+              goldenCardQuotaUsedPKR:
+                discountCalc.quotaConsumedPKR > 0 ? discountCalc.quotaConsumedPKR : undefined,
+              voucherDiscountPKR:
+                voucherCalc.appliedDiscountPKR > 0 ? voucherCalc.appliedDiscountPKR : undefined,
+              paidViaWallet: isWalletPay || undefined,
             },
             localDocId
           );
@@ -744,6 +820,17 @@ export function useClientCampaigns(params: {
           void refreshUserCampaigns(true);
         } catch (err) {
           console.warn('Firestore pending campaign save warning:', err);
+          if (isWalletPay) {
+            pollingCancelRef.current = true;
+            setCampaigns((prev) => prev.filter((c) => c.id !== localDocId));
+            setAutoApprovalState({ kind: 'idle' });
+            setToastMessage(
+              err instanceof Error
+                ? err.message
+                : 'Wallet payment fail ho gayi. Balance check kar ke dobara try karein.'
+            );
+            return;
+          }
         }
       }
 
@@ -839,6 +926,12 @@ export function useClientCampaigns(params: {
       isSuspended,
       freeMonetizationEnabled,
       freePackageLimit,
+      allowEarningsPromotion,
+      walletBalancePkr,
+      goldenCardStatus,
+      returnVoucherBalancePkr,
+      voucherMaxDiscountPct,
+      applyReturnVoucher,
       campaigns,
       targetCount,
       activePlanConfig,
@@ -885,6 +978,11 @@ export function useClientCampaigns(params: {
     taxPrice,
     boostFee,
     totalPrice,
+    goldenCardDiscount,
+    voucherDiscount,
+    applyReturnVoucher,
+    setApplyReturnVoucher,
+    finalPayablePrice,
     serverQuote,
     showPaymentDialog,
     openPaymentModal,

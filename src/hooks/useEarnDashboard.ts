@@ -123,10 +123,18 @@ function buildDefaultWalletState(hasUserId: boolean, userId?: string | null): Us
       lifetimeCommissionPkr: 0,
       lifetimeCommissionPercent: 10,
       invitedFriends: [],
+      referredUsersCount: 0,
+      referredBuyersCount: 0,
+      goldenCardTier: 'NONE',
+      goldenCardDiscountPct: 0,
+      goldenCardShoppingLimitPKR: 0,
+      goldenCardUsedShoppingPKR: 0,
     },
     unfollowPenaltyCount: 0,
     totalFinesDeductedPkr: 0,
     isSuspended: false,
+    returnVoucherBalancePKR: 0,
+    promo10kBonusClaimed: false,
   };
 }
 
@@ -1320,6 +1328,8 @@ export function useEarnDashboard(params: {
                 : current.dailyTaskCounts,
             unfollowPenaltyCount: fsWallet.unfollowPenaltyCount,
             totalFinesDeductedPkr: fsWallet.totalFinesDeductedPKR,
+            returnVoucherBalancePKR: fsWallet.returnVoucherBalancePKR,
+            promo10kBonusClaimed: fsWallet.promo10kBonusClaimed,
             referralStatus: {
               ...current.referralStatus,
               referralCode: fsWallet.referralCode || current.referralStatus.referralCode,
@@ -1327,6 +1337,12 @@ export function useEarnDashboard(params: {
               qualifiedReferees: fsWallet.activeReferees,
               joiningBonusUnlockedPkr: fsWallet.referralBonusEarnedPKR,
               lifetimeCommissionPkr: fsWallet.referralCommissionPKR,
+              referredUsersCount: fsWallet.referredUsersCount,
+              referredBuyersCount: fsWallet.referredBuyersCount,
+              goldenCardTier: fsWallet.goldenCardTier,
+              goldenCardDiscountPct: fsWallet.goldenCardDiscountPct,
+              goldenCardShoppingLimitPKR: fsWallet.goldenCardShoppingLimitPKR,
+              goldenCardUsedShoppingPKR: fsWallet.goldenCardUsedShoppingPKR,
             },
           };
         });

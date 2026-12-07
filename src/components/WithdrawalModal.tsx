@@ -10,6 +10,12 @@ import { formatPkr, formatPkrFixed } from '../utils/crypto';
 
 export interface WithdrawalModalProps {
   availableBalance: number;
+  returnVoucherBalancePKR?: number;
+  promo10kBonusEnabled?: boolean;
+  promo10kThresholdPKR?: number;
+  promo10kRewardPKR?: number;
+  promo10kExpiresAt?: string;
+  promo10kBonusClaimed?: boolean;
   onDismiss: () => void;
   onConfirmWithdrawal: (
     amount: number,
@@ -30,6 +36,12 @@ const MODAL_PAYMENT_METHODS: PaymentMethod[] = [
 
 export const WithdrawalModal: React.FC<WithdrawalModalProps> = ({
   availableBalance,
+  returnVoucherBalancePKR = 0,
+  promo10kBonusEnabled = true,
+  promo10kThresholdPKR = 10000,
+  promo10kRewardPKR = 500,
+  promo10kExpiresAt = '2027-02-07T23:59:59Z',
+  promo10kBonusClaimed = false,
   onDismiss,
   onConfirmWithdrawal,
 }) => {
@@ -43,8 +55,17 @@ export const WithdrawalModal: React.FC<WithdrawalModalProps> = ({
   const [errorText, setErrorText] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const quickAmounts = [100, 250, 500].filter((a) => a <= availableBalance);
+  const quickAmounts = [100, 250, 500, 10000].filter((a) => a <= availableBalance);
   const isBankSelected = selectedMethod === PaymentMethod.PAKISTANI_BANK;
+  const parsedAmt = parseFloat(amountInput);
+  const promoExpiresMs = Date.parse(promo10kExpiresAt);
+  const isPromoActive =
+    promo10kBonusEnabled &&
+    !promo10kBonusClaimed &&
+    promo10kRewardPKR > 0 &&
+    (!Number.isFinite(promoExpiresMs) || promoExpiresMs > Date.now());
+  const qualifiesFor10kBonus =
+    isPromoActive && Number.isFinite(parsedAmt) && parsedAmt >= promo10kThresholdPKR;
 
   const handleSubmit = async () => {
     const amount = parseFloat(amountInput);
@@ -104,6 +125,37 @@ export const WithdrawalModal: React.FC<WithdrawalModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto">
+          {returnVoucherBalancePKR > 0 && (
+            <div className="rounded-xl bg-purple-500/10 border border-purple-400/35 px-3 py-2 text-[11px] text-purple-200 leading-snug">
+              🎟️ <strong className="text-purple-100">Return Voucher Credit:</strong>{' '}
+              {formatPkr(returnVoucherBalancePKR)} is{' '}
+              <strong className="text-white">non-withdrawable</strong> (shopping discount only) and
+              is excluded from your cash balance above.
+            </div>
+          )}
+
+          {qualifiesFor10kBonus ? (
+            <div className="rounded-xl bg-gradient-to-r from-amber-400/20 via-yellow-300/15 to-emerald-400/15 border border-amber-300/65 px-3.5 py-2.5 text-xs text-amber-100 space-y-0.5">
+              <p className="font-black text-amber-200">
+                🎁 +{formatPkr(promo10kRewardPKR)} Extra Lump-Sum Bonus Eligible!
+              </p>
+              <p className="text-[11px] text-amber-100/90">
+                Mubarak ho! Ek hi baar mein {formatPkr(promo10kThresholdPKR)}+ withdrawal par Admin
+                approval ke sath <strong className="text-white">+{formatPkr(promo10kRewardPKR)}</strong>{' '}
+                extra bonus milega.
+              </p>
+            </div>
+          ) : (
+            isPromoActive && (
+              <div className="rounded-xl bg-amber-500/[0.07] border border-amber-400/30 px-3 py-2 text-[11px] text-amber-100/90 leading-snug">
+                🎁 <strong className="text-amber-200">Special Offer:</strong> Balance hold kar ke ek
+                hi baar mein <strong className="text-white">{formatPkr(promo10kThresholdPKR)}</strong>{' '}
+                withdraw karein aur{' '}
+                <strong className="text-emerald-300">{formatPkr(promo10kRewardPKR)} Extra Bonus</strong>{' '}
+                payein!
+              </div>
+            )
+          )}
           <div>
             <label className="block text-xs font-bold text-slate-300 mb-1.5">
               Select Payout Gateway

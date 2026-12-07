@@ -46,6 +46,7 @@ import {
   submitEscrowDeliveryProof,
 } from '../services/escrowService';
 import { fileToCompressedDataUrl, formatPkr } from '../utils/crypto';
+import { RomanUrduGuideCard } from './RomanUrduGuideCard';
 
 export interface EscrowMarketplaceScreenProps {
   currentUid: string;
@@ -223,6 +224,26 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
 
   return (
     <div className="space-y-5">
+      <RomanUrduGuideCard
+        sectionTitle="Buy & Sell (Safe Escrow)"
+        subtitle="YouTube channel, account, website ya koi bhi cheez 100% safe tareeqay se khareedein ya bechein"
+        steps={[
+          {
+            title: 'Buy ya Sell Mode Chunein',
+            detail: 'Kuch khareedna hai to "Buy Karein" dabayein, aur apni cheez bechni hai to "Sell Karein" select karein.',
+          },
+          {
+            title: 'Payment Safe Escrow Mein',
+            detail: 'Buyer ke paise Boss Social Escrow mein lock rehte hain jab tak cheez/channel sahi tareeqay se mil na jaye.',
+          },
+          {
+            title: 'Check Kar Ke Confirm Karein',
+            detail: 'Channel ya account login aur recovery change kar ke hi "Approve & Done" dabayein, warna "Appeal" karein.',
+          },
+        ]}
+        tip="Hamesha Deal Room chat ke andar baat karein — koi bhi masla ho to Admin chat proof dekh kar faisla karta hai."
+      />
+
       {/* Hero Banner */}
       <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#064E3B]/65 via-[#0B1221] to-[#020617] border border-emerald-400/30 p-5 shadow-xl space-y-4">
         <div className="pointer-events-none absolute -top-20 -right-20 w-56 h-56 rounded-full bg-emerald-400/15 blur-3xl" />
@@ -287,6 +308,97 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
             <span className="text-slate-200">
               <strong className="text-white">Dispute Freeze:</strong> Admin reviews Deal Room proof
             </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Crystal-Clear 2 Large Mode Buttons: BUY vs SELL */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div
+          className={`rounded-2xl border-2 p-4 transition flex flex-col justify-between gap-3 ${
+            subTab === 'BROWSE'
+              ? 'border-emerald-400 bg-gradient-to-br from-emerald-500/20 via-[#0B172A] to-[#020617] shadow-lg shadow-emerald-500/15'
+              : 'border-white/[0.1] bg-[#0B1221] hover:border-emerald-400/45'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setSubTab('BROWSE')}
+            className="text-left space-y-1 cursor-pointer"
+          >
+            <p className="text-base sm:text-lg font-black text-white">
+              🛒 Buy Karein (Mujhe Khareedna Hai)
+            </p>
+            <p className="text-xs text-slate-300">
+              Verified sale items dekhein ({publicListings.length}) ya kisi bhi seller ke sath private safe deal shuru karein.
+            </p>
+          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSubTab('BROWSE')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                subTab === 'BROWSE'
+                  ? 'bg-emerald-400 text-[#020617]'
+                  : 'bg-white/[0.08] text-white hover:bg-white/[0.14]'
+              }`}
+            >
+              Sale Items ({publicListings.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (ensureCloudReady()) setShowDirectDeal(true);
+              }}
+              className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#020617] text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <Handshake className="w-3.5 h-3.5" />
+              Apni Deal Shuru Karein (Direct Buy)
+            </button>
+          </div>
+        </div>
+
+        <div
+          className={`rounded-2xl border-2 p-4 transition flex flex-col justify-between gap-3 ${
+            subTab === 'MY_LISTINGS' || subTab === 'DEALS'
+              ? 'border-amber-400 bg-gradient-to-br from-amber-500/15 via-[#0B172A] to-[#020617] shadow-lg shadow-amber-500/15'
+              : 'border-white/[0.1] bg-[#0B1221] hover:border-amber-400/45'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setSubTab(myListings.length > 0 ? 'MY_LISTINGS' : 'DEALS')}
+            className="text-left space-y-1 cursor-pointer"
+          >
+            <p className="text-base sm:text-lg font-black text-white">
+              💰 Sell Karein (Mujhe Bechna Hai)
+            </p>
+            <p className="text-xs text-slate-300">
+              Apna channel, account, website ya gaming ID free list karein aur apne orders manage karein.
+            </p>
+          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (ensureCloudReady()) setShowCreateListing(true);
+              }}
+              className="px-3.5 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Apni Cheez Sale Ke Liye Lagayein
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab(subTab === 'MY_LISTINGS' ? 'DEALS' : 'MY_LISTINGS')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                subTab === 'MY_LISTINGS' || subTab === 'DEALS'
+                  ? 'bg-amber-400 text-[#020617]'
+                  : 'bg-white/[0.08] text-white hover:bg-white/[0.14]'
+              }`}
+            >
+              Mere Ads &amp; Orders ({myListings.length + deals.length})
+            </button>
           </div>
         </div>
       </section>
@@ -696,6 +808,7 @@ const CreateListingModal: React.FC<{
   const [category, setCategory] = useState<Exclude<EscrowCategory, EscrowCategory.ALL>>(
     EscrowCategory.YOUTUBE_CHANNEL
   );
+  const [isPhysical, setIsPhysical] = useState(false);
   const [title, setTitle] = useState('');
   const [specs, setSpecs] = useState('');
   const [askingInput, setAskingInput] = useState('');
@@ -746,6 +859,7 @@ const CreateListingModal: React.FC<{
         category,
         title,
         specs,
+        isPhysical,
         askingPricePKR: askingNum,
         previewUrl: previewUrl.trim() || undefined,
         description,
@@ -778,21 +892,51 @@ const CreateListingModal: React.FC<{
         </div>
 
         <div className="p-5 space-y-3.5 overflow-y-auto text-xs">
-          <div>
-            <label className="block font-bold text-slate-300 mb-1">Category *</label>
-            <select
-              value={category}
-              onChange={(e) =>
-                setCategory(e.target.value as Exclude<EscrowCategory, EscrowCategory.ALL>)
-              }
-              className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400"
-            >
-              {SELLABLE_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {ESCROW_CATEGORY_META[c].label}
-                </option>
-              ))}
-            </select>
+          {/* Category & Item Type */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-slate-300 mb-1">Category *</label>
+              <select
+                value={category}
+                onChange={(e) =>
+                  setCategory(e.target.value as Exclude<EscrowCategory, EscrowCategory.ALL>)
+                }
+                className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400"
+              >
+                {SELLABLE_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {ESCROW_CATEGORY_META[c].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-300 mb-1">Item Type *</label>
+              <div className="grid grid-cols-2 gap-2 h-10">
+                <button
+                  type="button"
+                  onClick={() => setIsPhysical(false)}
+                  className={`rounded-xl font-bold text-[11px] border transition cursor-pointer ${
+                    !isPhysical
+                      ? 'bg-emerald-400 text-[#020617] border-emerald-400'
+                      : 'bg-[#020617] text-slate-300 border-[#334155]'
+                  }`}
+                >
+                  💻 Digital (Instant)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsPhysical(true)}
+                  className={`rounded-xl font-bold text-[11px] border transition cursor-pointer ${
+                    isPhysical
+                      ? 'bg-emerald-400 text-[#020617] border-emerald-400'
+                      : 'bg-[#020617] text-slate-300 border-[#334155]'
+                  }`}
+                >
+                  📦 Physical (Courier)
+                </button>
+              </div>
+            </div>
           </div>
 
           <div>

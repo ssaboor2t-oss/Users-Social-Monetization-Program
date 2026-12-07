@@ -19,11 +19,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  calculateGoldenCardDiscount,
+  calculateReturnVoucherDiscount,
   calculateStrikeThroughTotal,
   CAMPAIGN_STATUS_META,
   CAMPAIGN_TYPES,
   CampaignTypeConfig,
   ClientCampaign,
+  GoldenCardDiscountBreakdown,
+  GoldenCardStatus,
   isAdminGiftCampaignDisplay,
   isValidTrustpilotReviewUrl,
   LOCKED_OFFICIAL_GATEWAYS,
@@ -31,6 +35,7 @@ import {
   MAX_MULTI_VIDEO_LINKS,
   OfficialGateway,
   RECOMMENDED_MIN_VIDEO_LINKS,
+  ReturnVoucherDiscountBreakdown,
   sanitizeServiceLabel,
   SERVICE_PLATFORM_LABELS,
   ServicePlatformGroup,
@@ -42,6 +47,7 @@ import {
   ResolvedPlanConfig,
 } from '../hooks/useClientCampaigns';
 import { estimateDataUrlBytes, fileToCompressedDataUrl, formatPkr, roundPkr } from '../utils/crypto';
+import { RomanUrduGuideCard } from './RomanUrduGuideCard';
 
 interface CreateCampaignScreenProps {
   campaigns: ClientCampaign[];
@@ -68,6 +74,15 @@ interface CreateCampaignScreenProps {
   taxPrice: number;
   boostFee: number;
   totalPrice: number;
+  goldenCardStatus?: GoldenCardStatus | null;
+  goldenCardDiscount?: GoldenCardDiscountBreakdown;
+  returnVoucherBalancePkr?: number;
+  voucherMaxDiscountPct?: number;
+  voucherDiscount?: ReturnVoucherDiscountBreakdown;
+  applyReturnVoucher?: boolean;
+  onToggleReturnVoucher?: (enabled: boolean) => void;
+  walletBalancePkr?: number;
+  allowEarningsPromotion?: boolean;
   showPaymentDialog: boolean;
   onOpenPaymentModal: () => void;
   onClosePaymentModal: () => void;
@@ -79,6 +94,7 @@ interface CreateCampaignScreenProps {
     senderAccountTitle: string;
     receiptUri: string | null;
     isFreeGrant?: boolean;
+    isWalletPay?: boolean;
   }) => Promise<void>;
   autoApprovalState: AutoApprovalState;
   onDismissAutoApproval: () => void;
@@ -115,6 +131,15 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
   taxPrice,
   boostFee,
   totalPrice,
+  goldenCardStatus = null,
+  goldenCardDiscount,
+  returnVoucherBalancePkr = 0,
+  voucherMaxDiscountPct = 30,
+  voucherDiscount,
+  applyReturnVoucher = false,
+  onToggleReturnVoucher,
+  walletBalancePkr = 0,
+  allowEarningsPromotion = false,
   showPaymentDialog,
   onOpenPaymentModal,
   onClosePaymentModal,
@@ -130,6 +155,86 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
 }) => {
   const activeGateways = gateways && gateways.length > 0 ? gateways : LOCKED_OFFICIAL_GATEWAYS;
   const [launchingFree, setLaunchingFree] = useState(false);
+  const [launchingWallet, setLaunchingWallet] = useState(false);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+
+  const discount = useMemo(
+    () => goldenCardDiscount ?? calculateGoldenCardDiscount(totalPrice, goldenCardStatus),
+    [goldenCardDiscount, totalPrice, goldenCardStatus]
+  );
+  const voucher = useMemo(
+    () =>
+      voucherDiscount ??
+      calculateReturnVoucherDiscount(
+        discount.finalPayablePKR,
+        returnVoucherBalancePkr,
+        voucherMaxDiscountPct,
+        applyReturnVoucher
+      ),
+    [
+      voucherDiscount,
+      discount.finalPayablePKR,
+      returnVoucherBalancePkr,
+      voucherMaxDiscountPct,
+      applyReturnVoucher,
+    ]
+  );
+  const hasGoldenDiscount = !freeMonetizationEnabled && discount.discountPct > 0 && discount.discountPKR > 0;
+  const hasVoucherDiscount = !freeMonetizationEnabled && applyReturnVoucher && voucher.appliedDiscountPKR > 0;
+  const finalPayablePkr = freeMonetizationEnabled ? 0 : voucher.finalPayablePKR;
+  const canPayViaWallet = allowEarningsPromotion && !freeMonetizationEnabled && finalPayablePkr > 0 && walletBalancePkr + 0.001 >= finalPayablePkr;
+
+  const validateStep2 = (): boolean => {
+    const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
+    const urls = (isMulti ? targetUrls : [targetUrls[0] || targetUrl]).map((u) => u.trim()).filter(Boolean);
+    if (urls.length === 0 || urls.some((u) => u.length < 4)) {
+      onNotify('Barah-e-karam valid target link / URL darj karein (e.g. https://...)');
+      return false;
+    }
+    if (
+      activePlanConfig.serviceId.toLowerCase() === 'trustpilot-reviews' &&
+      !isValidTrustpilotReviewUrl(urls[0])
+    ) {
+      onNotify(
+        'Please enter a valid Trustpilot business review URL (e.g. https://www.trustpilot.com/review/yourbusiness.com).'
+      );
+      return false;
+    }
+    if (targetCount < activePlanConfig.minQuantity) {
+      onNotify(`Minimum quantity is ${activePlanConfig.minQuantity} ${activePlanConfig.unitLabel}`);
+      return false;
+    }
+    return true;
+  };
+
+  const handleDirectWalletPay = async () => {
+    if (!validateStep2()) return;
+    if (!allowEarningsPromotion) {
+      onNotify('Wallet se promotion filhaal Admin ne band ki hui hai.');
+      return;
+    }
+    if (walletBalancePkr + 0.001 < finalPayablePkr) {
+      onNotify(
+        `Wallet balance kam hai! Available: ${formatPkr(walletBalancePkr)}, Required: ${formatPkr(finalPayablePkr)}.`
+      );
+      return;
+    }
+    setLaunchingWallet(true);
+    try {
+      await onSubmitOrder({
+        paymentMethod: 'Boss Social Wallet',
+        transactionId: 'WALLET-INSTANT',
+        receiptUploaded: false,
+        senderAccountNumber: 'WALLET',
+        senderAccountTitle: 'Boss Social Wallet',
+        receiptUri: null,
+        isWalletPay: true,
+      });
+      setWizardStep(4);
+    } finally {
+      setLaunchingWallet(false);
+    }
+  };
 
   const handleDirectFreeLaunch = async () => {
     const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
@@ -182,6 +287,26 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
 
   return (
     <div className="space-y-5">
+      <RomanUrduGuideCard
+        sectionTitle="Promote (4-Step Campaign Wizard)"
+        subtitle="4 asaan steps mein apna channel, video, app ya website promote karein"
+        steps={[
+          {
+            title: '1. Platform & Package',
+            detail: 'YouTube, TikTok, Instagram, Facebook ya Trustpilot mein se apna desired package select karein.',
+          },
+          {
+            title: '2. Link & Quantity',
+            detail: 'Apni video/channel/page ka sahi link paste karein aur quantity set karein.',
+          },
+          {
+            title: '3. Payment & Golden Card',
+            detail: 'Agar aap ka VIP Golden Card active hai to 5% ya 8% discount khud lag jayega. Wallet ya Bank/EasyPaisa se pay karein.',
+          },
+        ]}
+        tip="Order submit karne ke baad Step 4 (Live Orders) mein live progress dekh sakte hain: Completed / Total — Remaining."
+      />
+
       {/* Header Banner */}
       <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#064E3B]/60 via-[#0B1221] to-[#020617] border border-emerald-400/25 p-5 shadow-xl">
         <div className="pointer-events-none absolute -top-16 -right-16 w-48 h-48 rounded-full bg-emerald-400/15 blur-3xl" />
@@ -198,15 +323,91 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
               100% Real Pakistani Users · Pure PKR Pricing · Instant Bank Verification
             </p>
           </div>
-          <div className="rounded-2xl bg-white/[0.04] backdrop-blur-md border border-amber-400/40 px-4 py-2.5 text-right">
-            <p className="text-[10px] font-extrabold uppercase text-amber-400">33% Promo Active</p>
-            <p className="text-xs font-extrabold text-white">Live Rate Sync</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {goldenCardStatus && goldenCardStatus.tier !== 'NONE' && (
+              <div className="rounded-2xl bg-amber-400/15 border border-amber-300/55 px-3.5 py-2 text-right">
+                <p className="text-[10px] font-black uppercase text-amber-200">
+                  {goldenCardStatus.tier === 'VIP_GOLD_8' ? '👑 VIP Golden Card' : '🏅 Golden Card'}
+                </p>
+                <p className="text-xs font-extrabold text-white">
+                  {goldenCardStatus.discountPct}% OFF • Quota {formatPkr(goldenCardStatus.remainingQuotaPKR)}
+                </p>
+              </div>
+            )}
+            <div className="rounded-2xl bg-white/[0.04] backdrop-blur-md border border-amber-400/40 px-4 py-2 text-right">
+              <p className="text-[10px] font-extrabold uppercase text-amber-400">33% Promo Active</p>
+              <p className="text-xs font-extrabold text-white">Live Rate Sync</p>
+            </div>
           </div>
         </div>
       </section>
 
-      {/* Platform Filter Chips + 20 Glass Service Cards */}
+      {/* Clean 4-Step Wizard Navigation Bar */}
+      <nav aria-label="Promote wizard steps" className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+        {(
+          [
+            { step: 1 as const, label: 'Platform & Package', hint: 'Service chunein' },
+            { step: 2 as const, label: 'Link & Quantity', hint: 'URL aur tadaad' },
+            { step: 3 as const, label: 'Payment', hint: 'Discount & pay' },
+            { step: 4 as const, label: `Live Orders (${campaigns.length})`, hint: 'Progress dekhein' },
+          ] as const
+        ).map((item) => {
+          const isCurrent = wizardStep === item.step;
+          const isDone = wizardStep > item.step && item.step < 4;
+          return (
+            <button
+              key={item.step}
+              type="button"
+              onClick={() => setWizardStep(item.step)}
+              className={`rounded-2xl border p-3 text-left transition cursor-pointer flex items-center gap-2.5 ${
+                isCurrent
+                  ? 'bg-emerald-400 text-[#020617] border-emerald-300 shadow-md shadow-emerald-500/20'
+                  : isDone
+                    ? 'bg-emerald-500/10 text-emerald-200 border-emerald-400/35 hover:bg-emerald-500/15'
+                    : 'bg-[#0B1221] text-slate-300 border-white/[0.08] hover:border-emerald-400/40'
+              }`}
+            >
+              <span
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-xs font-black ${
+                  isCurrent
+                    ? 'bg-[#020617] text-emerald-300'
+                    : isDone
+                      ? 'bg-emerald-400/25 text-emerald-200'
+                      : 'bg-white/[0.08] text-slate-300'
+                }`}
+              >
+                {isDone ? '✓' : item.step}
+              </span>
+              <div className="min-w-0 leading-tight">
+                <p className="text-xs font-extrabold truncate">{item.label}</p>
+                <p
+                  className={`text-[10px] truncate ${
+                    isCurrent ? 'text-[#020617]/75 font-semibold' : 'text-slate-400'
+                  }`}
+                >
+                  {item.hint}
+                </p>
+              </div>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* STEP 1: Platform Filter Chips + Service Cards */}
+      {wizardStep === 1 && (
       <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#0B1221]/80 px-3.5 py-2">
+          <p className="text-xs text-slate-300">
+            <strong className="text-emerald-300">Step 1:</strong> Pehle apna platform aur package select karein, phir <strong className="text-white">Next</strong> dabayein.
+          </p>
+          <button
+            type="button"
+            onClick={() => setWizardStep(2)}
+            className="px-3.5 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold cursor-pointer shrink-0"
+          >
+            Next: Link &amp; Quantity →
+          </button>
+        </div>
         <div data-drag-scroll="x" className="flex items-center gap-2 overflow-x-auto pb-1 select-none">
           {Object.values(ServicePlatformGroup).map((grp) => {
             const active = selectedPlatformGroup === grp;
@@ -293,12 +494,32 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
             );
           })}
         </div>
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/30 bg-[#0B1221] p-3.5">
+          <div className="min-w-0">
+            <p className="text-[11px] text-slate-400">Selected Package:</p>
+            <p className="text-sm font-extrabold text-white truncate">
+              {sanitizeServiceLabel(selectedType.title)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setWizardStep(2)}
+            className="px-5 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-black cursor-pointer shrink-0"
+          >
+            Continue to Step 2 →
+          </button>
+        </div>
       </section>
+      )}
 
-      {/* Order Configurator + Live Dynamic Pricing Card */}
+      {/* STEP 2 & STEP 3: Order Configurator + Live Dynamic Pricing / Payment Card */}
+      {(wizardStep === 2 || wizardStep === 3) && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left: Target URL & Quantity Controls */}
-        <section className="lg:col-span-7 rounded-3xl bg-[#0B1221]/95 backdrop-blur-md border border-white/[0.08] p-5 space-y-4 shadow-xl">
+        <section className={`${wizardStep === 2 ? 'lg:col-span-12' : 'lg:col-span-7 hidden lg:block'} rounded-3xl bg-[#0B1221]/95 backdrop-blur-md border border-white/[0.08] p-5 space-y-4 shadow-xl`}>
+          <p className="text-xs text-amber-200/90 rounded-xl bg-amber-500/[0.07] border border-amber-400/25 px-3 py-2">
+            💡 <strong>Step 2 Guide:</strong> Apni video, channel ya website ka exact link paste karein aur quantity choose kar ke Payment step par jayein.
+          </p>
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-extrabold text-white">
               Configure Order: {sanitizeServiceLabel(selectedType.title)}
@@ -466,10 +687,28 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
               className="w-5 h-5 accent-amber-400"
             />
           </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.08]">
+            <button
+              type="button"
+              onClick={() => setWizardStep(1)}
+              className="px-4 py-2.5 rounded-xl bg-[#1E293B] hover:bg-[#273549] text-slate-200 text-xs font-extrabold cursor-pointer"
+            >
+              ← Step 1: Change Package
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (validateStep2()) setWizardStep(3);
+              }}
+              className="px-5 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-black cursor-pointer"
+            >
+              Next: Payment ({formatPkr(finalPayablePkr)}) →
+            </button>
+          </div>
         </section>
 
-        {/* Right: Dynamic Pricing Card */}
-        <section className="lg:col-span-5 rounded-3xl bg-gradient-to-br from-[#064E3B]/35 via-[#0B1221] to-[#020617] backdrop-blur-md border border-emerald-400/35 p-5 flex flex-col justify-between space-y-4 shadow-xl">
+        {/* Right: Dynamic Pricing & Payment Card (Step 3) */}
+        <section className={`${wizardStep === 3 ? 'lg:col-span-5' : 'hidden'} rounded-3xl bg-gradient-to-br from-[#064E3B]/35 via-[#0B1221] to-[#020617] backdrop-blur-md border border-emerald-400/35 p-5 flex flex-col justify-between space-y-4 shadow-xl`}>
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-extrabold uppercase text-emerald-400 flex items-center gap-1.5">
@@ -533,63 +772,173 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
               </div>
             )}
 
+            {hasGoldenDiscount && (
+              <div className="rounded-xl bg-amber-400/15 border border-amber-300/50 p-3 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between text-amber-200 font-extrabold">
+                  <span>
+                    {discount.tier === 'VIP_GOLD_8' ? '👑 VIP Golden Card' : '🏅 Golden Card'} Discount (-{discount.discountPct}%)
+                  </span>
+                  <span className="font-mono">-{formatPkr(discount.discountPKR)}</span>
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-amber-100/80">
+                  <span>Original Price:</span>
+                  <span className="font-mono line-through">{formatPkr(discount.originalTotalPKR)}</span>
+                </div>
+                <p className="text-[10px] text-amber-100/75">
+                  Remaining quota after this order:{' '}
+                  <strong className="font-mono text-amber-200">
+                    {formatPkr(discount.remainingQuotaAfterPKR)}
+                  </strong>
+                </p>
+              </div>
+            )}
+
+            {!freeMonetizationEnabled && returnVoucherBalancePkr > 0 && (
+              <label className="flex items-start justify-between gap-2.5 rounded-xl bg-purple-500/15 border border-purple-400/45 p-3 text-xs cursor-pointer">
+                <div className="space-y-1 min-w-0">
+                  <p className="font-extrabold text-purple-100">
+                    🎟️ Return Voucher Credit: {formatPkr(returnVoucherBalancePkr)}
+                  </p>
+                  <p className="text-[10px] text-purple-200/85 leading-snug">
+                    Shopping Discount Only (Non-Withdrawable) • Max {voucherMaxDiscountPct}% off this
+                    order ({formatPkr(voucher.maxAllowedDiscountPKR)} max)
+                  </p>
+                  {hasVoucherDiscount && (
+                    <p className="text-[11px] font-mono font-bold text-emerald-300">
+                      Applied: -{formatPkr(voucher.appliedDiscountPKR)} (Left:{' '}
+                      {formatPkr(voucher.remainingVoucherAfterPKR)})
+                    </p>
+                  )}
+                </div>
+                <input
+                  type="checkbox"
+                  checked={applyReturnVoucher}
+                  onChange={(e) => onToggleReturnVoucher?.(e.target.checked)}
+                  className="mt-1 h-4 w-4 accent-purple-400 shrink-0"
+                />
+              </label>
+            )}
+
             <div className="pt-3 border-t border-[#334155] flex items-end justify-between">
               <div>
-                <p className="text-[11px] text-slate-400">Total Payable (PKR)</p>
+                <p className="text-[11px] text-slate-400">
+                  {hasGoldenDiscount || hasVoucherDiscount
+                    ? 'Final Payable PKR (After Discounts)'
+                    : 'Total Payable (PKR)'}
+                </p>
                 <p className="text-xs font-mono text-slate-500 line-through tabular-nums">
-                  {formatPkr(freeMonetizationEnabled ? totalPrice : strikeTotal)}
+                  {formatPkr(
+                    freeMonetizationEnabled
+                      ? totalPrice
+                      : hasGoldenDiscount || hasVoucherDiscount
+                        ? totalPrice
+                        : strikeTotal
+                  )}
                 </p>
               </div>
               <p className="text-2xl font-extrabold font-mono text-emerald-400 tabular-nums">
-                {freeMonetizationEnabled ? 'Rs. 0' : formatPkr(totalPrice)}
+                {freeMonetizationEnabled ? 'Rs. 0' : formatPkr(finalPayablePkr)}
               </p>
             </div>
           </div>
 
-          {freeMonetizationEnabled ? (
+          <div className="space-y-2.5">
+            <p className="text-[11px] text-slate-300">
+              💡 <strong>Step 3 Guide:</strong>{' '}
+              {allowEarningsPromotion
+                ? 'Aap apne Boss Social Wallet balance ya EasyPaisa/JazzCash/Bank se payment kar sakte hain.'
+                : 'EasyPaisa, JazzCash ya Bank transfer par exact Final Payable amount bhej kar TID submit karein.'}
+            </p>
+
+            {freeMonetizationEnabled ? (
+              <button
+                type="button"
+                disabled={isSuspended || launchingFree}
+                onClick={() => void handleDirectFreeLaunch()}
+                className="w-full h-12 rounded-xl bg-gradient-to-r from-purple-400 to-emerald-400 hover:opacity-95 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] font-extrabold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                {launchingFree ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Gift className="w-4 h-4" />
+                )}
+                {launchingFree ? 'Launching Free Campaign...' : 'Launch Free Campaign (Rs. 0 • No TID)'}
+              </button>
+            ) : (
+              <>
+                {allowEarningsPromotion && (
+                  <button
+                    type="button"
+                    disabled={isSuspended || launchingWallet || !canPayViaWallet}
+                    onClick={() => void handleDirectWalletPay()}
+                    className={`w-full min-h-[48px] px-4 py-2.5 rounded-xl font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer border ${
+                      canPayViaWallet
+                        ? 'bg-gradient-to-r from-amber-300 to-yellow-200 hover:opacity-95 text-[#020617] border-amber-200 shadow-lg shadow-amber-500/20'
+                        : 'bg-[#1E293B] text-slate-400 border-white/10 cursor-not-allowed'
+                    }`}
+                  >
+                    {launchingWallet ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Wallet className="w-4 h-4" />
+                    )}
+                    <span>
+                      {launchingWallet
+                        ? 'Deducting from Wallet...'
+                        : canPayViaWallet
+                          ? `Pay via Boss Social Wallet (${formatPkr(finalPayablePkr)})`
+                          : `Boss Social Wallet (${formatPkr(walletBalancePkr)} available — insufficient)`}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isSuspended}
+                  onClick={() => {
+                    if (!validateStep2()) return;
+                    onOpenPaymentModal();
+                  }}
+                  className="w-full h-12 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] font-extrabold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  <Wallet className="w-4 h-4" />
+                  Pay via EasyPaisa / JazzCash / Bank ({formatPkr(finalPayablePkr)})
+                </button>
+              </>
+            )}
+
             <button
               type="button"
-              disabled={isSuspended || launchingFree}
-              onClick={() => void handleDirectFreeLaunch()}
-              className="w-full h-12 rounded-xl bg-gradient-to-r from-purple-400 to-emerald-400 hover:opacity-95 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] font-extrabold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+              onClick={() => setWizardStep(2)}
+              className="w-full py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 text-xs font-bold cursor-pointer lg:hidden"
             >
-              {launchingFree ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Gift className="w-4 h-4" />
-              )}
-              {launchingFree ? 'Launching Free Campaign...' : 'Launch Free Campaign (Rs. 0 • No TID)'}
+              ← Back to Link &amp; Quantity
             </button>
-          ) : (
-            <button
-              type="button"
-              disabled={isSuspended}
-              onClick={() => {
-                if (
-                  activePlanConfig.serviceId.toLowerCase() === 'trustpilot-reviews' &&
-                  !isValidTrustpilotReviewUrl(targetUrls[0] || targetUrl)
-                ) {
-                  onNotify(
-                    'Please enter a valid Trustpilot business review URL (e.g. https://www.trustpilot.com/review/yourbusiness.com).'
-                  );
-                  return;
-                }
-                onOpenPaymentModal();
-              }}
-              className="w-full h-12 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] font-extrabold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
-            >
-              <Wallet className="w-4 h-4" />
-              Pay &amp; Launch Campaign
-            </button>
-          )}
+          </div>
         </section>
       </div>
+      )}
 
-      {/* Client Campaigns List */}
+      {/* STEP 4: Live Order Progress (Client Campaigns List) */}
+      {wizardStep === 4 && (
       <section className="rounded-3xl bg-[#0B1221]/95 backdrop-blur-md border border-white/[0.08] p-5 space-y-3 shadow-xl">
-        <h3 className="text-sm font-extrabold text-white">
-          Your Campaigns ({campaigns.length})
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-extrabold text-white">
+              Live Order Progress ({campaigns.length})
+            </h3>
+            <p className="text-[11px] text-slate-400">
+              Har campaign ka live completed, total aur remaining count yahan real-time update hota hai.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setWizardStep(1)}
+            className="px-3.5 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold cursor-pointer"
+          >
+            + New Campaign
+          </button>
+        </div>
         {campaigns.length === 0 ? (
           <p className="text-xs text-slate-400 py-4 text-center">
             No campaigns ordered yet. Select a service above to launch your first campaign!
@@ -669,15 +1018,23 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
           </div>
         )}
       </section>
+      )}
 
       {/* Live Admin Payment Instruction Modal */}
       {showPaymentDialog && (
         <PaymentInstructionModal
-          totalPrice={totalPrice}
-          serviceTitle={selectedType.title}
+          totalPrice={finalPayablePkr}
+          serviceTitle={
+            hasGoldenDiscount
+              ? `${selectedType.title} (${discount.discountPct}% Golden Card OFF)`
+              : selectedType.title
+          }
           gateways={activeGateways}
           onDismiss={onClosePaymentModal}
-          onSubmit={onSubmitOrder}
+          onSubmit={async (p) => {
+            await onSubmitOrder(p);
+            setWizardStep(4);
+          }}
           onNotify={onNotify}
         />
       )}

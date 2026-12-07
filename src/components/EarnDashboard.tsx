@@ -20,18 +20,21 @@ import {
   MessageCircle,
   BellRing,
   PlayCircle,
+  Plus,
   Search,
   ShieldCheck,
   SkipForward,
   Sparkles,
   Star,
   ThumbsUp,
+  Ticket,
   Tv,
   UserCheck,
   Users,
   Wallet,
 } from 'lucide-react';
 import {
+  computeGoldenCardStatus,
   DAILY_LIMIT_GROUP_META,
   DailyLimitGroup,
   EarningTask,
@@ -44,10 +47,13 @@ import {
   TASK_CATEGORY_META,
   TaskCategory,
   UserWalletState,
+  WalletDeposit,
   WITHDRAWAL_LOCK_NOTICE_UR,
   WITHDRAWAL_STATUS_TITLE,
   WithdrawalStatus,
 } from '../types/models';
+import { RomanUrduGuideCard } from './RomanUrduGuideCard';
+import { VipGoldenCard } from './VipGoldenCard';
 import {
   formatCountdownHhMmSs,
   formatPkr,
@@ -105,6 +111,13 @@ interface EarnDashboardProps {
   ) => Promise<boolean>;
   onApplyUnfollowPenalty: (taskTitle?: string) => void;
   onOpenWithdrawalSheet: () => void;
+  onOpenDepositModal?: () => void;
+  walletDeposits?: WalletDeposit[];
+  voucherMaxDiscountPct?: number;
+  promo10kBonusEnabled?: boolean;
+  promo10kThresholdPKR?: number;
+  promo10kRewardPKR?: number;
+  promo10kExpiresAt?: string;
   onInitiateWithdrawal: (
     amount: number,
     method: PaymentMethod,
@@ -248,6 +261,13 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
   onVerifyAndCompleteTask,
   onApplyUnfollowPenalty,
   onOpenWithdrawalSheet,
+  onOpenDepositModal,
+  walletDeposits = [],
+  voucherMaxDiscountPct = 30,
+  promo10kBonusEnabled = true,
+  promo10kThresholdPKR = 10000,
+  promo10kRewardPKR = 500,
+  promo10kExpiresAt = '2027-02-07T23:59:59Z',
   onInitiateWithdrawal,
   onNavigateToPromote,
   onNotify,
@@ -256,8 +276,24 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
   onSkipTask,
 }) => {
   const [limitsExpanded, setLimitsExpanded] = useState(false);
+  const [showAllQueuedTasks, setShowAllQueuedTasks] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  const goldenCardStatus = useMemo(
+    () =>
+      computeGoldenCardStatus({
+        referredUsersCount:
+          walletState.referralStatus.referredUsersCount ??
+          walletState.referralStatus.totalInvited,
+        referredBuyersCount: walletState.referralStatus.referredBuyersCount ?? 0,
+        goldenCardTier: walletState.referralStatus.goldenCardTier,
+        goldenCardDiscountPct: walletState.referralStatus.goldenCardDiscountPct,
+        goldenCardShoppingLimitPKR: walletState.referralStatus.goldenCardShoppingLimitPKR,
+        goldenCardUsedShoppingPKR: walletState.referralStatus.goldenCardUsedShoppingPKR,
+      }),
+    [walletState.referralStatus]
+  );
 
   const filteredTasks = useMemo(() => {
     return selectedCategory === TaskCategory.ALL
@@ -299,6 +335,50 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
 
   return (
     <div className="space-y-3 sm:space-y-4">
+      {sectionMode === 'EARN' && (
+        <RomanUrduGuideCard
+          sectionTitle="Earn Tasks"
+          subtitle="1-click mein task karein aur real PKR kamayein"
+          steps={[
+            {
+              title: 'Start Task Dabayein',
+              detail: 'Current Task card par green "Start Task & Earn" button click karein ya "Skip Task" se agla task dekhein.',
+            },
+            {
+              title: 'Video Dekhein / Follow Karein',
+              detail: 'Diye gaye link par ja kar video poori dekhein ya channel follow/subscribe karein aur screenshot lein.',
+            },
+            {
+              title: 'Proof Submit Karein',
+              detail: 'Screenshot upload kar ke Submit karein — verify hote hi PKR aap ke Wallet mein add ho jayenge.',
+            },
+          ]}
+          tip="Auto-Play Next Task on rakhein taa ke ek task khatam hote hi agla task khud open ho jaye."
+        />
+      )}
+
+      {sectionMode === 'WALLET' && (
+        <RomanUrduGuideCard
+          sectionTitle="Wallet & Withdraw"
+          subtitle="Apni kamai EasyPaisa, JazzCash ya Bank mein mangwayein"
+          steps={[
+            {
+              title: 'Balance Check Karein',
+              detail: 'Available PKR balance aur Pending earnings upar VIP Wallet card mein live nazar aati hain.',
+            },
+            {
+              title: 'Withdraw Request Bhejein',
+              detail: 'Withdraw unlock hone ke baad EasyPaisa, JazzCash, SadaPay, NayaPay ya Bank details darj karein.',
+            },
+            {
+              title: '24 Hours Mein Payout',
+              detail: 'Har withdrawal request 24 ghanton ke andar verify ho kar aap ke account mein transfer ho jati hai.',
+            },
+          ]}
+          tip="Account number aur account title bilkul theek likhein taa ke payment delay na ho."
+        />
+      )}
+
       {/* 1. VIP Wallet Hero Card & Trust Strip (Shown on EARN & WALLET tabs) */}
       {(sectionMode === 'EARN' || sectionMode === 'WALLET') && (
         <>
@@ -367,26 +447,40 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={onOpenWithdrawalSheet}
-                  disabled={walletState.isSuspended || !isWithdrawalUnlocked}
-                  title={isWithdrawalUnlocked ? 'Open PKR Withdrawal' : WITHDRAWAL_LOCK_NOTICE_UR}
-                  className={`min-h-[38px] sm:min-h-[44px] px-3.5 sm:px-5 py-2 rounded-xl font-extrabold text-xs flex items-center gap-1.5 transition shrink-0 whitespace-nowrap ${
-                    !isWithdrawalUnlocked || walletState.isSuspended
-                      ? 'bg-[#0F172A]/85 border border-amber-400/45 text-amber-300 opacity-90 cursor-not-allowed'
-                      : walletState.balancePkr >= MASTER_MIN_WITHDRAWAL_PKR
-                        ? 'bg-gradient-to-r from-emerald-400 to-[#10B981] hover:from-emerald-300 hover:to-emerald-400 text-[#020617] shadow-lg shadow-emerald-500/25 cursor-pointer'
-                        : 'bg-white/10 hover:bg-white/15 border border-white/20 text-white cursor-pointer'
-                  }`}
-                >
-                  {isWithdrawalUnlocked ? (
-                    <ArrowDownToLine className="w-3.5 h-3.5" />
-                  ) : (
-                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                  {onOpenDepositModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenDepositModal}
+                      disabled={walletState.isSuspended}
+                      className="min-h-[38px] sm:min-h-[44px] px-3 sm:px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#020617] font-black text-xs inline-flex items-center gap-1.5 shadow-lg shadow-amber-500/20 transition cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{sectionMode === 'WALLET' ? 'Add Funds (Deposit)' : 'Add Funds'}</span>
+                    </button>
                   )}
-                  <span>{isWithdrawalUnlocked ? 'Withdraw' : 'Locked'}</span>
-                </button>
+
+                  <button
+                    type="button"
+                    onClick={onOpenWithdrawalSheet}
+                    disabled={walletState.isSuspended || !isWithdrawalUnlocked}
+                    title={isWithdrawalUnlocked ? 'Open PKR Withdrawal' : WITHDRAWAL_LOCK_NOTICE_UR}
+                    className={`min-h-[38px] sm:min-h-[44px] px-3.5 sm:px-5 py-2 rounded-xl font-extrabold text-xs flex items-center gap-1.5 transition shrink-0 whitespace-nowrap ${
+                      !isWithdrawalUnlocked || walletState.isSuspended
+                        ? 'bg-[#0F172A]/85 border border-amber-400/45 text-amber-300 opacity-90 cursor-not-allowed'
+                        : walletState.balancePkr >= MASTER_MIN_WITHDRAWAL_PKR
+                          ? 'bg-gradient-to-r from-emerald-400 to-[#10B981] hover:from-emerald-300 hover:to-emerald-400 text-[#020617] shadow-lg shadow-emerald-500/25 cursor-pointer'
+                          : 'bg-white/10 hover:bg-white/15 border border-white/20 text-white cursor-pointer'
+                    }`}
+                  >
+                    {isWithdrawalUnlocked ? (
+                      <ArrowDownToLine className="w-3.5 h-3.5" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    )}
+                    <span>{isWithdrawalUnlocked ? 'Withdraw' : 'Locked'}</span>
+                  </button>
+                </div>
               </div>
 
               {/* Row 3: Dual Unlock Card (Rs. 200+ Package OR 20 Referrals + 3 Buyers) */}
@@ -480,6 +574,124 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
             </div>
           </section>
 
+          {/* 1b. 2-Month Special Offer Banner: Single Lump-Sum Rs. 10,000+ Withdrawal = Rs. 500 Extra Bonus */}
+          {(() => {
+            const expMs = Date.parse(promo10kExpiresAt);
+            const active =
+              promo10kBonusEnabled &&
+              !walletState.promo10kBonusClaimed &&
+              promo10kRewardPKR > 0 &&
+              (!Number.isFinite(expMs) || expMs > Date.now());
+            if (!active) return null;
+            const heldPct = Math.min(
+              100,
+              Math.round((walletState.balancePkr / Math.max(1, promo10kThresholdPKR)) * 100)
+            );
+            const qualified = walletState.balancePkr >= promo10kThresholdPKR;
+            return (
+              <section className="rounded-2xl bg-gradient-to-r from-amber-500/15 via-[#17130A] to-emerald-500/15 border border-amber-300/45 p-3.5 sm:p-4 shadow-lg space-y-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <p className="text-xs text-amber-100 leading-relaxed flex-1 min-w-[220px]">
+                    <strong className="text-amber-200">🎁 2-Month Special Offer:</strong> Apna balance
+                    hold kar ke ek hi baar mein{' '}
+                    <strong className="text-white">{formatPkr(promo10kThresholdPKR)}</strong> ka ikatha
+                    withdrawal lagayein aur{' '}
+                    <strong className="text-emerald-300">{formatPkr(promo10kRewardPKR)}</strong> ka Extra
+                    Bonus payein! <span className="text-amber-200/80">(Valid till 7 Feb 2027)</span>
+                  </p>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black font-mono tabular-nums shrink-0 border ${
+                      qualified
+                        ? 'bg-emerald-400 text-[#020617] border-emerald-300'
+                        : 'bg-black/35 text-amber-200 border-amber-400/35'
+                    }`}
+                  >
+                    {qualified
+                      ? `✓ READY (+${formatPkr(promo10kRewardPKR)})`
+                      : `Held: ${formatPkr(Math.floor(walletState.balancePkr))} / ${formatPkr(promo10kThresholdPKR)}`}
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-black/45 overflow-hidden border border-amber-400/20">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 transition-all duration-500"
+                    style={{ width: `${heldPct}%` }}
+                  />
+                </div>
+              </section>
+            );
+          })()}
+
+          {/* 1c. Separate Non-Withdrawable Return Voucher Credit Card (Wallet Tab) */}
+          {sectionMode === 'WALLET' && (
+            <section className="rounded-2xl bg-gradient-to-r from-purple-950/55 via-[#131024] to-[#0B1221] border border-purple-400/40 p-4 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <p className="text-[11px] font-extrabold uppercase tracking-wide text-purple-300 flex items-center gap-1.5">
+                  <Ticket className="w-4 h-4 shrink-0" />
+                  Return Voucher Credit: {formatPkr(walletState.returnVoucherBalancePKR || 0)} (Shopping Discount Only — Non-Withdrawable)
+                </p>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Teeno <strong className="text-white">Win Gifts (Boli)</strong> auction modes mein jo
+                  users nahi jeette un ki 100% spent bid fees wapas Return Voucher Credit mein milti
+                  hain. Isay Withdraw nahi kiya ja sakta — Promote checkout par{' '}
+                  <strong className="text-purple-200">up to {voucherMaxDiscountPct}% OFF</strong> discount
+                  ke liye use karein.
+                </p>
+              </div>
+              {onNavigateToPromote && (walletState.returnVoucherBalancePKR || 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={onNavigateToPromote}
+                  className="px-4 py-2.5 rounded-xl bg-purple-400 hover:bg-purple-300 text-[#020617] text-xs font-black shrink-0 cursor-pointer"
+                >
+                  Use at Checkout →
+                </button>
+              )}
+            </section>
+          )}
+
+          {/* 1d. Recent Wallet Deposits (walletDeposits) on Wallet Tab */}
+          {sectionMode === 'WALLET' && walletDeposits.length > 0 && (
+            <section className="rounded-2xl bg-[#0B1221]/95 border border-white/[0.08] p-4 space-y-2.5 shadow-lg">
+              <h3 className="text-xs font-extrabold text-white flex items-center gap-2">
+                <Plus className="w-4 h-4 text-amber-300" />
+                Wallet Top-Up Requests ({walletDeposits.length})
+              </h3>
+              <div className="space-y-2 max-h-52 overflow-y-auto pr-0.5">
+                {walletDeposits.map((dep) => (
+                  <div
+                    key={dep.id}
+                    className="rounded-xl bg-[#020617] border border-white/[0.07] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-white truncate">
+                        {dep.paymentMethod} • TID: <span className="font-mono text-slate-200">{dep.transactionId}</span>
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        {new Date(dep.createdAtMillis).toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono font-extrabold text-emerald-400">
+                        +{formatPkr(dep.amountPKR)}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                          dep.status === 'APPROVED'
+                            ? 'bg-emerald-400/15 text-emerald-300 border-emerald-400/40'
+                            : dep.status === 'REJECTED'
+                              ? 'bg-red-500/15 text-red-300 border-red-400/40'
+                              : 'bg-amber-400/15 text-amber-300 border-amber-400/40'
+                        }`}
+                      >
+                        {dep.status}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {/* 2. Live 24-Hour Withdrawal Processing Banner */}
           {walletState.pendingWithdrawal && (
             <section className="rounded-2xl bg-[#0B1221] border border-amber-400/50 p-4 shadow-lg space-y-3">
@@ -524,8 +736,35 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
         </>
       )}
 
-      {/* 3. Referral & Collapsible 13-Category Daily Limits Card (Shown on TEAM tab) */}
+      {/* 3. Referrals Guide, VIP Golden Card & Referral Tracker (Shown on TEAM tab) */}
       {sectionMode === 'TEAM' && (
+        <>
+          <RomanUrduGuideCard
+            sectionTitle="Referrals & VIP Golden Card"
+            subtitle="Doston ko invite karein, 10% commission aur up to 8% Golden Card discount payein"
+            steps={[
+              {
+                title: 'Referral Link Share Karein',
+                detail: 'Apna unique link Copy karein ya WhatsApp button se doston aur groups mein share karein.',
+              },
+              {
+                title: 'Bonus & 10% Commission',
+                detail: 'Har active dost par Rs. 10 bonus aur un ki earning par 10% lifetime commission milta hai.',
+              },
+              {
+                title: 'VIP Golden Card Unlock',
+                detail: '50 Users + 10 Buyers par 5% OFF (Rs. 50,000 tak) aur 100 Users + 30 Buyers par 8% OFF (Rs. 100,000 tak).',
+              },
+            ]}
+            tip="Sirf wohi buyers count hote hain jinka kam az kam 1 paid order Admin approve kar chuka ho."
+          />
+
+          <VipGoldenCard
+            status={goldenCardStatus}
+            referralCode={referralCode}
+            onUseDiscount={onNavigateToPromote}
+          />
+
         <section className="rounded-3xl bg-[#0B1221]/95 border border-white/[0.08] p-4 sm:p-5 space-y-4 shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -747,6 +986,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
           )}
         </div>
         </section>
+        </>
       )}
 
       {/* Sponsored Banner Ads Strip & Task Feed (Shown on EARN tab) */}
@@ -877,60 +1117,112 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
               const focusLimitReached = focusUsed >= focusMax;
               const focusBadge = getPlatformBadgeClass(focusTask.category);
               return (
-                <section className="rounded-2xl bg-gradient-to-r from-[#0B172A] via-[#0F172A] to-[#064E3B]/45 border border-emerald-400/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-md bg-emerald-400/15 border border-emerald-400/40 text-[10px] font-extrabold text-emerald-300 uppercase">
-                        Focus Queue • Task 1 of {filteredTasks.length} Remaining
-                      </span>
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase ${focusBadge.badgeClass}`}
-                      >
-                        {focusBadge.label}
-                      </span>
+                <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#064E3B]/70 via-[#0B172A] to-[#020617] border-2 border-emerald-400/50 p-5 sm:p-6 shadow-2xl shadow-emerald-950/50 space-y-4">
+                  <div className="pointer-events-none absolute -top-16 -right-16 w-48 h-48 rounded-full bg-emerald-400/15 blur-3xl" />
+                  <div className="relative flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2.5 py-0.5 rounded-lg bg-emerald-400/20 border border-emerald-400/45 text-[10px] font-extrabold text-emerald-200 uppercase tracking-wide">
+                          Current Task • 1 of {filteredTasks.length}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[10px] font-extrabold uppercase ${focusBadge.badgeClass}`}
+                        >
+                          {focusBadge.label}
+                        </span>
+                        {focusTask.isBoostedCampaign && (
+                          <span className="px-2 py-0.5 rounded-lg bg-amber-400/20 text-amber-300 border border-amber-400/45 text-[10px] font-extrabold inline-flex items-center gap-1">
+                            <Flame className="w-3 h-3" />
+                            BOOSTED
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-base sm:text-xl font-black text-white leading-snug">
+                        {focusTask.title}
+                      </h3>
+                      <p className="text-xs text-slate-300 leading-relaxed line-clamp-2">
+                        {focusTask.description}
+                      </p>
+                      <p className="text-[11px] text-amber-200/90">
+                        💡 Bas green button dabayein, task complete karein aur screenshot upload kar ke{' '}
+                        <strong className="text-emerald-300 font-mono">
+                          {formatPkrFixed(focusTask.rewardPkr)}
+                        </strong>{' '}
+                        kamayein.
+                      </p>
                     </div>
-                    <h3 className="text-sm sm:text-base font-extrabold text-white truncate">
-                      {focusTask.title}
-                    </h3>
-                    <p className="text-xs text-slate-300">
-                      Reward: <span className="font-mono font-extrabold text-emerald-400">+{formatPkrFixed(focusTask.rewardPkr)}</span>
-                      {' • '}
-                      {focusTask.sponsorName}
-                    </p>
+
+                    <div className="shrink-0 rounded-2xl bg-black/35 border border-emerald-400/30 px-4 py-2.5 text-left sm:text-right">
+                      <p className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
+                        Reward
+                      </p>
+                      <p className="text-xl sm:text-2xl font-black font-mono text-emerald-400 tabular-nums">
+                        +{formatPkrFixed(focusTask.rewardPkr)}
+                      </p>
+                      <p className="text-[10px] text-slate-400 font-mono tabular-nums">
+                        Limit: {focusUsed}/{focusMax}
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {filteredTasks.length > 1 && onSkipTask && (
-                      <button
-                        type="button"
-                        onClick={() => onSkipTask(focusTask.id)}
-                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-[#334155] text-cyan-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <span>Skip →</span>
-                        <SkipForward className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                  <div className="relative flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
                     <button
                       type="button"
                       disabled={focusLimitReached}
                       onClick={() => onStartTask(focusTask)}
-                      className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                      className={`flex-1 min-h-[48px] px-5 py-3 rounded-2xl text-sm font-black inline-flex items-center justify-center gap-2 transition cursor-pointer ${
                         focusLimitReached
                           ? 'bg-[#1E293B] text-slate-500 cursor-not-allowed'
-                          : 'bg-emerald-400 hover:bg-emerald-300 text-[#020617] shadow-md shadow-emerald-500/20'
+                          : 'bg-emerald-400 hover:bg-emerald-300 text-[#020617] shadow-lg shadow-emerald-500/25'
                       }`}
                     >
-                      <PlayCircle className="w-4 h-4" />
-                      <span>{focusLimitReached ? `Limit ${focusUsed}/${focusMax}` : 'Start Task'}</span>
+                      <PlayCircle className="w-5 h-5" />
+                      <span>
+                        {focusLimitReached
+                          ? `Daily Limit Reached (${focusUsed}/${focusMax})`
+                          : `▶ Start Task & Earn ${formatPkrFixed(focusTask.rewardPkr)}`}
+                      </span>
                     </button>
+                    {filteredTasks.length > 1 && onSkipTask && (
+                      <button
+                        type="button"
+                        onClick={() => onSkipTask(focusTask.id)}
+                        className="min-h-[48px] px-4 py-3 rounded-2xl bg-[#1E293B] hover:bg-[#273549] border border-[#334155] text-cyan-300 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <span>Skip Task →</span>
+                        <SkipForward className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </section>
               );
             })()
           )}
 
-          {/* 5. High-Contrast Platform Task Cards Grid */}
-          {filteredTasks.length > 0 && (
+          {/* 5. Collapsible Queue Toggle + High-Contrast Platform Task Cards Grid */}
+          {filteredTasks.length > 1 && (
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setShowAllQueuedTasks((prev) => !prev)}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B1221] hover:bg-[#131C31] border border-white/[0.1] px-4 py-2 text-xs font-bold text-slate-200 transition cursor-pointer"
+              >
+                <Layers className="w-3.5 h-3.5 text-emerald-400" />
+                <span>
+                  {showAllQueuedTasks
+                    ? `Hide Queued Tasks (${filteredTasks.length})`
+                    : `Show All ${filteredTasks.length} Queued Tasks`}
+                </span>
+                {showAllQueuedTasks ? (
+                  <ChevronUp className="w-4 h-4 text-slate-400" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-400" />
+                )}
+              </button>
+            </div>
+          )}
+
+          {filteredTasks.length > 0 && showAllQueuedTasks && (
             <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
               {filteredTasks.map((task) => {
                 const used = walletState.dailyTaskCounts[task.dailyLimitGroup] ?? 0;
@@ -1155,6 +1447,12 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
         <Suspense fallback={<ModalSuspenseFallback />}>
           <WithdrawalModal
             availableBalance={walletState.balancePkr}
+            returnVoucherBalancePKR={walletState.returnVoucherBalancePKR}
+            promo10kBonusEnabled={promo10kBonusEnabled}
+            promo10kThresholdPKR={promo10kThresholdPKR}
+            promo10kRewardPKR={promo10kRewardPKR}
+            promo10kExpiresAt={promo10kExpiresAt}
+            promo10kBonusClaimed={walletState.promo10kBonusClaimed}
             onDismiss={onCloseWithdrawalDialog}
             onConfirmWithdrawal={onInitiateWithdrawal}
           />
