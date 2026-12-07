@@ -771,7 +771,49 @@ export async function createCampaignInFirestore(
     payload.paymentReceiptUrl = campaign.paymentReceiptUrl;
   }
 
+  const rawTid = (campaign.transactionId || '').trim();
+  const normalizedTid = rawTid
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 100);
+  const isPaidWithTid =
+    campaign.totalPayablePKR > 0 &&
+    rawTid.toUpperCase() !== 'FREE-MONETIZATION-GRANT' &&
+    normalizedTid.length >= 4;
+
   try {
+    if (isPaidWithTid) {
+      const tidRef = doc(db, 'usedTransactionIds', normalizedTid);
+      try {
+        const existingTid = await getDoc(tidRef);
+        if (existingTid.exists()) {
+          throw new Error(
+            `Duplicate Transaction ID (${rawTid}): This TID has already been used for another campaign or escrow deal.`
+          );
+        }
+      } catch (checkErr) {
+        if (checkErr instanceof Error && checkErr.message.startsWith('Duplicate Transaction ID')) {
+          throw checkErr;
+        }
+        // Let atomic batch enforce uniqueness if pre-check could not read
+      }
+      const batch = writeBatch(db);
+      batch.set(tidRef, {
+        tid: normalizedTid,
+        rawTransactionId: rawTid.slice(0, 120),
+        source: 'campaign_order',
+        refId: safeDocId,
+        userId: uid,
+        userEmail: (campaign.clientEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160),
+        amountPKR: campaign.totalPayablePKR,
+        paymentMethod: campaign.paymentMethod.slice(0, 80),
+        createdAt: serverTimestamp(),
+      });
+      batch.set(docRef, payload);
+      await batch.commit();
+      return safeDocId;
+    }
+
     await setDoc(docRef, payload);
     return safeDocId;
   } catch (error) {
@@ -2354,10 +2396,18 @@ function normalizeGatewayFromRaw(raw: Record<string, unknown>, idx: number): Off
 }
 
 function normalizeStringList(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((v) => (typeof v === 'string' ? v.trim().toLowerCase() : ''))
-    .filter((v) => v.length > 0);
+  if (Array.isArray(raw)) {
+    return raw
+      .map((v) => (typeof v === 'string' ? v.trim().toLowerCase() : ''))
+      .filter((v) => v.length > 0);
+  }
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw as Record<string, unknown>)
+      .filter(([, val]) => val === true)
+      .map(([k]) => k.trim().toLowerCase())
+      .filter((k) => k.length > 0);
+  }
+  return [];
 }
 
 /**
@@ -2479,6 +2529,30 @@ export function observePlatformMainSettings(
       string,
       unknown
     >;
+    const rawEscrowEnabled =
+      mainData.escrowEnabled !== undefined
+        ? mainData.escrowEnabled
+        : liveRatesData.escrowEnabled !== undefined
+          ? liveRatesData.escrowEnabled
+          : rawFlags.escrow !== undefined
+            ? rawFlags.escrow
+            : rawFlags.escrowEnabled;
+    const escrowEnabled = rawEscrowEnabled !== false;
+
+    const parseFeePct = (val: unknown, fallback = 5): number => {
+      const n = typeof val === 'number' ? val : Number(val);
+      if (!Number.isFinite(n) || n < 0 || n > 25) return fallback;
+      return Math.round(n * 100) / 100;
+    };
+    const escrowBuyerFeePct = parseFeePct(
+      mainData.escrowBuyerFeePct ?? liveRatesData.escrowBuyerFeePct,
+      5
+    );
+    const escrowSellerFeePct = parseFeePct(
+      mainData.escrowSellerFeePct ?? liveRatesData.escrowSellerFeePct,
+      5
+    );
+
     const featureFlags: PlatformFeatureFlags = {
       dailyTasks: rawFlags.dailyTasks !== false,
       videoTasks: rawFlags.videoTasks !== false,
@@ -2487,6 +2561,7 @@ export function observePlatformMainSettings(
       withdrawals: rawFlags.withdrawals !== false,
       referrals: rawFlags.referrals !== false,
       dailyBonus: rawFlags.dailyBonus !== false,
+      escrow: escrowEnabled,
     };
 
     const hiddenSections = Array.from(
@@ -2536,6 +2611,9 @@ export function observePlatformMainSettings(
       visibleSections,
       hiddenServices: Array.from(hiddenServiceSet),
       ownerEmails,
+      escrowEnabled,
+      escrowBuyerFeePct,
+      escrowSellerFeePct,
     });
   };
 

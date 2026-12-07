@@ -7,6 +7,7 @@ import {
   DEFAULT_TAX_PERCENT,
   findCampaignTypeByServiceId,
   FREE_MONETIZATION_TID,
+  isValidTrustpilotReviewUrl,
   mapPlatformGroupToApiString,
   MASTER_BOOST_FEE_PKR,
   MAX_MULTI_VIDEO_LINKS,
@@ -527,6 +528,15 @@ export function useClientCampaigns(params: {
       setToastMessage('Har link valid URL hona chahiye (e.g. https://...)');
       return;
     }
+    if (
+      activePlanConfig.serviceId.toLowerCase() === 'trustpilot-reviews' &&
+      !isValidTrustpilotReviewUrl(cleanedUrls[0])
+    ) {
+      setToastMessage(
+        'Please enter a valid Trustpilot business review URL (e.g. https://www.trustpilot.com/review/yourbusiness.com).'
+      );
+      return;
+    }
     if (targetCount < activePlanConfig.minQuantity) {
       setToastMessage(`Minimum quantity is ${activePlanConfig.minQuantity} ${activePlanConfig.unitLabel}`);
       return;
@@ -617,6 +627,15 @@ export function useClientCampaigns(params: {
         targetUrl.trim()
       );
       const primaryTargetUrl = cleanedTargetUrls[0] || targetUrl.trim();
+      if (
+        activePlanConfig.serviceId.toLowerCase() === 'trustpilot-reviews' &&
+        !isValidTrustpilotReviewUrl(primaryTargetUrl)
+      ) {
+        setToastMessage(
+          'Please enter a valid Trustpilot business review URL (e.g. https://www.trustpilot.com/review/yourbusiness.com).'
+        );
+        return;
+      }
 
       const newCampaign: ClientCampaign = {
         id: localDocId,

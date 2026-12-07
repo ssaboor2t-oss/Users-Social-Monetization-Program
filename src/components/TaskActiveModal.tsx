@@ -30,6 +30,11 @@ import {
   formatSecondsMmSs,
   sha256File,
 } from '../utils/crypto';
+import {
+  buildTikTokEmbedUrl,
+  resolveEmbeddedVideoPlayer,
+  resolveTikTokShortUrlVideoId,
+} from '../utils/videoLinks';
 
 export interface LivePricingRateEntry {
   id: string;
@@ -81,101 +86,6 @@ function checkIsVideoViewTask(task: EarningTask): boolean {
   );
 }
 
-interface EmbeddedPlayerInfo {
-  embedUrl: string;
-  platformLabel: string;
-  isVertical: boolean;
-}
-
-function resolveEmbeddedVideoPlayer(rawUrl: string, task: EarningTask): EmbeddedPlayerInfo {
-  const url = (rawUrl || '').trim();
-  const lower = url.toLowerCase();
-
-  // 1. YouTube (watch?v=, youtu.be/, shorts/, live/, embed/)
-  if (
-    lower.includes('youtube.com') ||
-    lower.includes('youtu.be') ||
-    task.category === TaskCategory.YOUTUBE_VIDEO
-  ) {
-    let videoId = '';
-    try {
-      const parsed = new URL(url.startsWith('http') ? url : `https://${url}`);
-      if (parsed.hostname.includes('youtu.be')) {
-        videoId = parsed.pathname.replace(/^\//, '').split('/')[0] || '';
-      } else if (parsed.pathname.includes('/shorts/')) {
-        videoId = parsed.pathname.split('/shorts/')[1]?.split('/')[0] || '';
-      } else if (parsed.pathname.includes('/embed/')) {
-        videoId = parsed.pathname.split('/embed/')[1]?.split('/')[0] || '';
-      } else if (parsed.pathname.includes('/live/')) {
-        videoId = parsed.pathname.split('/live/')[1]?.split('/')[0] || '';
-      } else {
-        videoId = parsed.searchParams.get('v') || '';
-      }
-    } catch {
-      const m = url.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([a-zA-Z0-9_-]{6,15})/);
-      videoId = m?.[1] || '';
-    }
-
-    const embedUrl = videoId
-      ? `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&rel=0&playsinline=1&enablejsapi=1`
-      : `https://www.youtube.com/embed?listType=search&list=${encodeURIComponent(task.title || 'Boss Social')}`;
-
-    return {
-      embedUrl,
-      platformLabel: 'YouTube In-App Player',
-      isVertical: lower.includes('/shorts/'),
-    };
-  }
-
-  // 2. TikTok (tiktok.com/@user/video/1234567890)
-  if (lower.includes('tiktok.com') || task.category === TaskCategory.TIKTOK) {
-    const idMatch = url.match(/\/video\/(\d+)/) || url.match(/\/v\/(\d+)/) || url.match(/(\d{15,22})/);
-    const videoId = idMatch?.[1] || '7106594312292453675';
-    const embedUrl = `https://www.tiktok.com/embed/v2/${videoId}?autoplay=1`;
-    return {
-      embedUrl,
-      platformLabel: 'TikTok In-App Player',
-      isVertical: true,
-    };
-  }
-
-  // 3. Instagram Reels / Posts (instagram.com/reel/CODE or /p/CODE)
-  if (lower.includes('instagram.com') || task.category === TaskCategory.INSTAGRAM) {
-    const reelMatch = url.match(/instagram\.com\/(?:reels?|p|tv)\/([A-Za-z0-9_-]+)/i);
-    const shortcode = reelMatch?.[1] || '';
-    const isReel = lower.includes('/reel');
-    const embedUrl = shortcode
-      ? `https://www.instagram.com/${isReel ? 'reel' : 'p'}/${shortcode}/embed/`
-      : `https://www.youtube.com/embed?listType=search&list=${encodeURIComponent(task.title || 'Boss Social Reels')}`;
-    return {
-      embedUrl,
-      platformLabel: 'Instagram Reels In-App Player',
-      isVertical: true,
-    };
-  }
-
-  // 4. Facebook Watch / Video / Reels
-  if (
-    lower.includes('facebook.com') ||
-    lower.includes('fb.watch') ||
-    task.category === TaskCategory.FACEBOOK
-  ) {
-    const embedUrl = `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(
-      url
-    )}&show_text=false&autoplay=true&allowfullscreen=true`;
-    return {
-      embedUrl,
-      platformLabel: 'Facebook Watch In-App Player',
-      isVertical: lower.includes('/reel'),
-    };
-  }
-
-  return {
-    embedUrl: url,
-    platformLabel: 'In-App Video Player',
-    isVertical: false,
-  };
-}
 
 export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   task,
@@ -242,9 +152,36 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
 
   const isVideoTask = useMemo(() => checkIsVideoViewTask(task), [task]);
   const playerInfo = useMemo(
-    () => (isVideoTask ? resolveEmbeddedVideoPlayer(task.targetUrl, task) : null),
-    [isVideoTask, task]
+    () => (isVideoTask ? resolveEmbeddedVideoPlayer(task.targetUrl, task.category) : null),
+    [isVideoTask, task.targetUrl, task.category]
   );
+  const [resolvedShortEmbedUrl, setResolvedShortEmbedUrl] = useState<string | null>(null);
+  const [resolvingShortLink, setResolvingShortLink] = useState(false);
+
+  // Resolve TikTok short links (vm./vt./t/) via oEmbed/noembed; never use hardcoded demo IDs
+  useEffect(() => {
+    setResolvedShortEmbedUrl(null);
+    if (!playerInfo || !playerInfo.needsTikTokShortResolve || !playerInfo.directUrl) {
+      setResolvingShortLink(false);
+      return;
+    }
+    const controller = new AbortController();
+    setResolvingShortLink(true);
+    void resolveTikTokShortUrlVideoId(playerInfo.directUrl, controller.signal)
+      .then((videoId) => {
+        if (!controller.signal.aborted && videoId) {
+          setResolvedShortEmbedUrl(buildTikTokEmbedUrl(videoId));
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setResolvingShortLink(false);
+        }
+      });
+    return () => controller.abort();
+  }, [playerInfo]);
+
+  const activeEmbedUrl = playerInfo?.embedUrl || resolvedShortEmbedUrl;
 
   const isTaskInvalid =
     !task ||
@@ -318,16 +255,17 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     return () => document.removeEventListener('visibilitychange', onVisChange);
   }, [isTaskInvalid, isVideoTask]);
 
-  // Strict real-second countdown only while video is playing, sound is ON, and tab is visible
+  // Strict real-second countdown while video is playing, sound is ON, and (for in-app embeds) tab is visible
   useEffect(() => {
-    if (!isVideoTask || !isVideoPlaying || isMuted || isTabHidden || remainingSeconds <= 0) {
+    const blockForHiddenTab = Boolean(activeEmbedUrl) && isTabHidden;
+    if (!isVideoTask || !isVideoPlaying || isMuted || blockForHiddenTab || remainingSeconds <= 0) {
       return;
     }
     const id = window.setInterval(() => {
       setRemainingSeconds((prev) => Math.max(0, prev - 1));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [isVideoTask, isVideoPlaying, isMuted, isTabHidden, remainingSeconds]);
+  }, [isVideoTask, isVideoPlaying, isMuted, isTabHidden, activeEmbedUrl, remainingSeconds]);
 
   const handleMuteToggle = (muted: boolean) => {
     setIsMuted(muted);
@@ -418,34 +356,76 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
                       : 'bg-amber-400/15 border-amber-400/40 text-amber-300'
                   }`}
                 >
-                  {isVideoPlaying
-                    ? isPlayerLoaded
-                      ? 'Playing In-App'
-                      : 'Loading Player...'
-                    : 'Paused'}
+                  {resolvingShortLink
+                    ? 'Resolving Link...'
+                    : !activeEmbedUrl
+                      ? 'Direct Link Active'
+                      : isVideoPlaying
+                        ? isPlayerLoaded
+                          ? 'Playing In-App'
+                          : 'Loading Player...'
+                        : 'Paused'}
                 </span>
               </div>
 
-              <div
-                className={`relative w-full rounded-xl overflow-hidden bg-black border border-[#334155] ${
-                  playerInfo.isVertical ? 'h-[320px] sm:h-[360px]' : 'aspect-video'
-                }`}
-              >
-                <iframe
-                  src={playerInfo.embedUrl}
-                  title={task.title}
-                  onLoad={() => setIsPlayerLoaded(true)}
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                  allowFullScreen
-                  referrerPolicy="strict-origin-when-cross-origin"
-                  className="w-full h-full border-0"
-                />
-              </div>
+              {activeEmbedUrl ? (
+                <div
+                  className={`relative w-full rounded-xl overflow-hidden bg-black border border-[#334155] ${
+                    playerInfo.isVertical ? 'h-[320px] sm:h-[360px]' : 'aspect-video'
+                  }`}
+                >
+                  <iframe
+                    key={activeEmbedUrl}
+                    src={activeEmbedUrl}
+                    title={task.title}
+                    onLoad={() => setIsPlayerLoaded(true)}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    allowFullScreen
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    className="w-full h-full border-0"
+                  />
+                </div>
+              ) : (
+                <div className="rounded-xl bg-[#0F172A] border border-emerald-400/30 p-4 space-y-3 text-center">
+                  <p className="text-xs font-extrabold text-white">
+                    {resolvingShortLink
+                      ? 'Exact campaign video resolve ho rahi hai...'
+                      : 'Open Exact Campaign Link'}
+                  </p>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    {playerInfo.fallbackHint ||
+                      'Is link ka exact embed ID available nahi hai. Neeche button se direct exact campaign video open karein — watch timer chal raha hai.'}
+                  </p>
+                  <p className="text-[10px] text-slate-400 font-mono truncate bg-[#020617] border border-[#334155] rounded-lg px-2.5 py-1.5">
+                    {playerInfo.directUrl || task.targetUrl}
+                  </p>
+                  <a
+                    href={playerInfo.directUrl || task.targetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => {
+                      setIsVideoPlaying(true);
+                      onMarkExternalLinkOpened();
+                    }}
+                    className="w-full h-10 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-xs flex items-center justify-center gap-2 transition"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    Open Exact Campaign Link
+                  </a>
+                </div>
+              )}
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-400">
-                  Video yahin app ke andar play hogi • Bahar jane ki zaroorat nahi
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <a
+                  href={playerInfo.directUrl || task.targetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={onMarkExternalLinkOpened}
+                  className="text-[11px] text-emerald-300 hover:text-emerald-200 font-semibold inline-flex items-center gap-1 underline-offset-2 hover:underline"
+                >
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                  <span>Open Exact Link</span>
+                </a>
                 <button
                   type="button"
                   onClick={() => setIsVideoPlaying((prev) => !prev)}
@@ -524,7 +504,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
                   {isMuted ? 'Muted (Timer Reset & Paused)' : 'Volume ON'}
                 </button>
                 <span className="text-[10px] text-slate-400 font-medium">
-                  {isTabHidden
+                  {Boolean(activeEmbedUrl) && isTabHidden
                     ? 'Tab hidden — timer paused'
                     : !isVideoPlaying
                       ? 'Video paused'

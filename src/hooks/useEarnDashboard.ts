@@ -149,6 +149,8 @@ function isPrimaryGroupPlan(serviceId: string): boolean {
     'app-install-normal',
     'play-store-launching-pack',
     'play-store-launch',
+    'trustpilot-reviews',
+    'trustpilot-review',
   ].includes(serviceId.toLowerCase().trim());
 }
 
@@ -186,6 +188,11 @@ export function mapSingleTaskPlanToGroup(serviceId: string): DailyLimitGroup | n
     case 'google-search-ctr':
     case 'google-ctr':
       return DailyLimitGroup.GOOGLE_SEARCH_CTR;
+    case 'trustpilot-reviews':
+    case 'trustpilot-review':
+    case 'tp-reviews':
+    case 'trustpilot':
+      return DailyLimitGroup.TRUSTPILOT_REVIEW;
     default:
       return null;
   }
@@ -227,6 +234,14 @@ export function resolveTaskCategory(serviceId?: string | null, platform?: string
   if (plat === 'whatsapp_channel' || svc.includes('whatsapp')) {
     return TaskCategory.WHATSAPP;
   }
+  if (
+    plat === 'trustpilot' ||
+    svc.includes('trustpilot') ||
+    svc.startsWith('tp-') ||
+    matched?.platformGroup === ServicePlatformGroup.TRUSTPILOT
+  ) {
+    return TaskCategory.TRUSTPILOT;
+  }
   return TaskCategory.YOUTUBE_VIDEO;
 }
 
@@ -241,6 +256,8 @@ export function mapServiceToLimitGroup(serviceId: string | undefined | null, cat
   switch (category) {
     case TaskCategory.GOOGLE_MAPS:
       return DailyLimitGroup.MAPS_REVIEW;
+    case TaskCategory.TRUSTPILOT:
+      return DailyLimitGroup.TRUSTPILOT_REVIEW;
     case TaskCategory.GOOGLE_CTR:
       return DailyLimitGroup.GOOGLE_SEARCH_CTR;
     case TaskCategory.WHATSAPP:
@@ -292,6 +309,8 @@ export function resolveTaskPlatform(task: Pick<EarningTask, 'platform' | 'servic
       return 'google_search_ctr';
     case TaskCategory.WHATSAPP:
       return 'whatsapp_channel';
+    case TaskCategory.TRUSTPILOT:
+      return 'trustpilot';
     default:
       return 'youtube';
   }
@@ -315,7 +334,7 @@ export function resolveTaskMetric(task: Pick<EarningTask, 'metric' | 'serviceId'
   if (task.category === TaskCategory.YOUTUBE_SUBSCRIBE) return 'Subscribers';
   if (task.category === TaskCategory.WHATSAPP) return 'Follows';
   if (task.category === TaskCategory.PLAY_STORE_TESTER) return 'Testers';
-  if (task.category === TaskCategory.GOOGLE_MAPS) return 'Reviews';
+  if (task.category === TaskCategory.GOOGLE_MAPS || task.category === TaskCategory.TRUSTPILOT) return 'Reviews';
   if (task.category === TaskCategory.GOOGLE_CTR) return 'Clicks';
   if (task.category === TaskCategory.APP_DOWNLOAD) return 'Installs';
   return 'Views';

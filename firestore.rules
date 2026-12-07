@@ -197,6 +197,7 @@ service cloud.firestore {
              (!('isSuspended' in data) || data.isSuspended is bool) &&
              (!('balancePKR' in data) || (data.balancePKR is number && data.balancePKR >= 0)) &&
              (!('lastWithdrawalId' in data) || (data.lastWithdrawalId is string && data.lastWithdrawalId.size() <= 128)) &&
+             (!('lastEscrowDealId' in data) || (data.lastEscrowDealId is string && data.lastEscrowDealId.size() <= 128)) &&
              (!('pendingEarningsPKR' in data) || (data.pendingEarningsPKR is number && data.pendingEarningsPKR >= 0)) &&
              (!('pendingTasksCount' in data) || (data.pendingTasksCount is int && data.pendingTasksCount >= 0)) &&
              (!('todayCompletedTasks' in data) || (data.todayCompletedTasks is int && data.todayCompletedTasks >= 0)) &&
@@ -216,6 +217,7 @@ service cloud.firestore {
              data.pendingEarningsPKR is number && data.pendingEarningsPKR >= 0 &&
              data.totalEarnedPKR is number && data.totalEarnedPKR >= 0 &&
              (!('lastWithdrawalId' in data) || (data.lastWithdrawalId is string && data.lastWithdrawalId.size() <= 128)) &&
+             (!('lastEscrowDealId' in data) || (data.lastEscrowDealId is string && data.lastEscrowDealId.size() <= 128)) &&
              (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128)) &&
              (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
              (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
@@ -313,6 +315,7 @@ service cloud.firestore {
              (!('emailVerified' in data) || data.emailVerified is bool) &&
              (!('balancePKR' in data) || (data.balancePKR is number && data.balancePKR >= 0)) &&
              (!('lastWithdrawalId' in data) || (data.lastWithdrawalId is string && data.lastWithdrawalId.size() <= 128)) &&
+             (!('lastEscrowDealId' in data) || (data.lastEscrowDealId is string && data.lastEscrowDealId.size() <= 128)) &&
              (!('pendingEarningsPKR' in data) || (data.pendingEarningsPKR is number && data.pendingEarningsPKR >= 0)) &&
              (!('pendingTasksCount' in data) || (data.pendingTasksCount is int && data.pendingTasksCount >= 0)) &&
              (!('todayCompletedTasks' in data) || (data.todayCompletedTasks is int && data.todayCompletedTasks >= 0)) &&
@@ -337,10 +340,73 @@ service cloud.firestore {
              incoming().balancePKR is number &&
              incoming().balancePKR >= 0 &&
              incoming().balancePKR < existing().balancePKR &&
-             (existing().balancePKR - incoming().balancePKR) <= 1000000 &&
+             (existing().balancePKR - incoming().balancePKR) <= 10000000 &&
              (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
              (!('lastWithdrawalId' in incoming()) || (incoming().lastWithdrawalId is string && isValidId(incoming().lastWithdrawalId))) &&
-             incoming().diff(existing()).affectedKeys().hasOnly(['balancePKR', 'lastWithdrawalId', 'updatedAt']);
+             (!('lastEscrowDealId' in incoming()) || (incoming().lastEscrowDealId is string && isValidId(incoming().lastEscrowDealId))) &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['balancePKR', 'lastWithdrawalId', 'lastEscrowDealId', 'updatedAt']);
+    }
+
+    function isAtomicEscrowSellerPayout(targetUid) {
+      return isSignedIn() &&
+             'lastEscrowDealId' in incoming() &&
+             isValidId(incoming().lastEscrowDealId) &&
+             'balancePKR' in existing() &&
+             'balancePKR' in incoming() &&
+             existing().balancePKR is number &&
+             incoming().balancePKR is number &&
+             incoming().balancePKR > existing().balancePKR &&
+             (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['balancePKR', 'lastEscrowDealId', 'updatedAt']) &&
+             exists(/databases/$(database)/documents/escrowDeals/$(incoming().lastEscrowDealId)) &&
+             get(/databases/$(database)/documents/escrowDeals/$(incoming().lastEscrowDealId)).data.buyerUid == request.auth.uid &&
+             get(/databases/$(database)/documents/escrowDeals/$(incoming().lastEscrowDealId)).data.get('sellerUid', '') == targetUid &&
+             get(/databases/$(database)/documents/escrowDeals/$(incoming().lastEscrowDealId)).data.sellerCredited == false &&
+             get(/databases/$(database)/documents/escrowDeals/$(incoming().lastEscrowDealId)).data.get('settled', false) == false &&
+             get(/databases/$(database)/documents/escrowDeals/$(incoming().lastEscrowDealId)).data.status in ['ESCROW_HELD', 'DELIVERED'] &&
+             getAfter(/databases/$(database)/documents/escrowDeals/$(incoming().lastEscrowDealId)).data.status == 'COMPLETED' &&
+             getAfter(/databases/$(database)/documents/escrowDeals/$(incoming().lastEscrowDealId)).data.get('settled', false) == true &&
+             (incoming().balancePKR - existing().balancePKR) <= get(/databases/$(database)/documents/escrowDeals/$(incoming().lastEscrowDealId)).data.sellerNetPayoutPKR + 0.05;
+    }
+
+    function isWalletBalanceDeductedForEscrow(buyerUid, dealId, expectedAmount) {
+      return (
+        exists(/databases/$(database)/documents/userWallets/$(buyerUid)) &&
+        getAfter(/databases/$(database)/documents/userWallets/$(buyerUid)).data.get('lastEscrowDealId', '') == dealId &&
+        getAfter(/databases/$(database)/documents/userWallets/$(buyerUid)).data.balancePKR >= 0 &&
+        (get(/databases/$(database)/documents/userWallets/$(buyerUid)).data.balancePKR -
+         getAfter(/databases/$(database)/documents/userWallets/$(buyerUid)).data.balancePKR) >= (expectedAmount - 0.05)
+      ) || (
+        exists(/databases/$(database)/documents/users/$(buyerUid)) &&
+        getAfter(/databases/$(database)/documents/users/$(buyerUid)).data.get('lastEscrowDealId', '') == dealId &&
+        getAfter(/databases/$(database)/documents/users/$(buyerUid)).data.balancePKR >= 0 &&
+        (get(/databases/$(database)/documents/users/$(buyerUid)).data.balancePKR -
+         getAfter(/databases/$(database)/documents/users/$(buyerUid)).data.balancePKR) >= (expectedAmount - 0.05)
+      ) || (
+        exists(/databases/$(database)/documents/userAccounts/$(buyerUid)) &&
+        getAfter(/databases/$(database)/documents/userAccounts/$(buyerUid)).data.get('lastEscrowDealId', '') == dealId &&
+        getAfter(/databases/$(database)/documents/userAccounts/$(buyerUid)).data.balancePKR >= 0 &&
+        (get(/databases/$(database)/documents/userAccounts/$(buyerUid)).data.balancePKR -
+         getAfter(/databases/$(database)/documents/userAccounts/$(buyerUid)).data.balancePKR) >= (expectedAmount - 0.05)
+      );
+    }
+
+    function isEscrowDealParticipant(dealData) {
+      return isSignedIn() && (
+        dealData.get('buyerUid', '') == request.auth.uid ||
+        dealData.get('sellerUid', '') == request.auth.uid ||
+        ('email' in request.auth.token && request.auth.token.email != null &&
+          dealData.get('sellerEmail', '') == request.auth.token.email.lower())
+      );
+    }
+
+    function isEscrowDealSeller(dealData) {
+      return isSignedIn() &&
+             dealData.get('buyerUid', '') != request.auth.uid && (
+               dealData.get('sellerUid', '') == request.auth.uid ||
+               ('email' in request.auth.token && request.auth.token.email != null &&
+                 dealData.get('sellerEmail', '') == request.auth.token.email.lower())
+             );
     }
 
     // --- COLLECTION RULES ---
@@ -381,10 +447,13 @@ service cloud.firestore {
                          'completedCampaignIds', 'lastLoginAt', 'lastActiveAt', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserAccount(incoming());
-      allow update: if isSelfDocId(uid) &&
-                       isValidId(uid) &&
+      allow update: if isValidId(uid) &&
                        (
-                         isAtomicWithdrawalBalanceDecrement() ||
+                         isAtomicEscrowSellerPayout(uid) ||
+                         (
+                           isSelfDocId(uid) &&
+                           (
+                             isAtomicWithdrawalBalanceDecrement() ||
                          (
                            isValidUserAccount(incoming()) &&
                            incoming().ownerUid == existing().ownerUid &&
@@ -412,6 +481,8 @@ service cloud.firestore {
                              'pendingEarningsPKR', 'pendingTasksCount', 'todayCompletedTasks',
                              'completedCampaignIds', 'lastLoginAt', 'lastActiveAt', 'updatedAt'
                            ])
+                         )
+                           )
                          )
                        );
       allow delete: if false;
@@ -445,10 +516,13 @@ service cloud.firestore {
                          'completedCampaignIds', 'lastLoginAt', 'lastActiveAt', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserDoc(incoming());
-      allow update: if isSelfDocId(uid) &&
-                       isValidId(uid) &&
+      allow update: if isValidId(uid) &&
                        (
-                         isAtomicWithdrawalBalanceDecrement() ||
+                         isAtomicEscrowSellerPayout(uid) ||
+                         (
+                           isSelfDocId(uid) &&
+                           (
+                             isAtomicWithdrawalBalanceDecrement() ||
                          (
                            isValidUserDoc(incoming()) &&
                            incoming().uid == request.auth.uid &&
@@ -476,6 +550,8 @@ service cloud.firestore {
                              'pendingEarningsPKR', 'pendingTasksCount', 'todayCompletedTasks',
                              'completedCampaignIds', 'lastLoginAt', 'lastActiveAt', 'updatedAt'
                            ])
+                         )
+                           )
                          )
                        );
       allow delete: if false;
@@ -743,6 +819,7 @@ service cloud.firestore {
                        isValidUserWallet(incoming());
       allow update: if isValidId(uid) &&
                        (
+                         isAtomicEscrowSellerPayout(uid) ||
                          (
                            isSelfDocId(uid) &&
                            isAtomicWithdrawalBalanceDecrement()
@@ -977,6 +1054,268 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['email', 'otp', 'purpose', 'createdAt', 'used']) &&
                        isValidOtpCode(incoming());
       allow get, list, update, delete: if isAdmin();
+    }
+
+    // --- UNIVERSAL P2P ESCROW MARKETPLACE ---
+
+    match /marketplaceListings/{listingId} {
+      allow read, write: if isAdmin();
+      allow get: if isValidId(listingId) &&
+                    (existing().status == 'ACTIVE' ||
+                     (isSignedIn() && existing().sellerUid == request.auth.uid));
+      allow list: if existing().status == 'ACTIVE' ||
+                     (isSignedIn() && existing().sellerUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(listingId) &&
+                       incoming().sellerUid == request.auth.uid &&
+                       incoming().status == 'PENDING_REVIEW' &&
+                       incoming().title is string && incoming().title.size() >= 3 && incoming().title.size() <= 140 &&
+                       incoming().category is string && incoming().category.size() >= 2 && incoming().category.size() <= 60 &&
+                       incoming().specs is string && incoming().specs.size() <= 240 &&
+                       incoming().description is string && incoming().description.size() <= 1500 &&
+                       incoming().sellerName is string && incoming().sellerName.size() <= 120 &&
+                       incoming().sellerEmail is string && incoming().sellerEmail.size() <= 160 &&
+                       incoming().askingPricePKR is number && incoming().askingPricePKR >= 100 && incoming().askingPricePKR <= 50000000 &&
+                       incoming().sellerFeePKR is number && incoming().sellerFeePKR >= 0 &&
+                       incoming().sellerNetPayoutPKR is number && incoming().sellerNetPayoutPKR >= 0 &&
+                       incoming().proofImageUrl is string && incoming().proofImageUrl.size() <= 700000 &&
+                       (!('previewUrl' in incoming()) || (incoming().previewUrl is string && incoming().previewUrl.size() <= 1000)) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().keys().hasAll([
+                         'sellerUid', 'sellerName', 'sellerEmail', 'category', 'title',
+                         'specs', 'askingPricePKR', 'sellerFeePKR', 'sellerNetPayoutPKR',
+                         'description', 'proofImageUrl', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'sellerUid', 'sellerName', 'sellerEmail', 'category', 'title',
+                         'specs', 'askingPricePKR', 'sellerFeePKR', 'sellerNetPayoutPKR',
+                         'description', 'previewUrl', 'proofImageUrl', 'status',
+                         'createdAt', 'updatedAt'
+                       ]);
+      allow update, delete: if false;
+    }
+
+    // --- GLOBAL DUPLICATE TRANSACTION ID (TID) LOCK ---
+
+    match /usedTransactionIds/{normalizedTid} {
+      allow read, write: if isAdmin();
+      allow get: if isSignedIn() && isValidId(normalizedTid);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(normalizedTid) &&
+                       normalizedTid.size() >= 4 &&
+                       normalizedTid.size() <= 100 &&
+                       !exists(/databases/$(database)/documents/usedTransactionIds/$(normalizedTid)) &&
+                       incoming().tid == normalizedTid &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().source in ['escrow_deal', 'campaign_order'] &&
+                       incoming().refId is string && isValidId(incoming().refId) &&
+                       incoming().rawTransactionId is string && incoming().rawTransactionId.size() <= 120 &&
+                       incoming().userEmail is string && incoming().userEmail.size() <= 160 &&
+                       incoming().amountPKR is number && incoming().amountPKR > 0 &&
+                       incoming().paymentMethod is string && incoming().paymentMethod.size() <= 80 &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().keys().hasAll([
+                         'tid', 'rawTransactionId', 'source', 'refId', 'userId',
+                         'userEmail', 'amountPKR', 'paymentMethod', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'tid', 'rawTransactionId', 'source', 'refId', 'userId',
+                         'userEmail', 'amountPKR', 'paymentMethod', 'createdAt'
+                       ]);
+      allow update, delete: if false;
+    }
+
+    match /escrowDeals/{dealId} {
+      allow read, write: if isAdmin();
+      allow get: if isValidId(dealId) && isEscrowDealParticipant(existing());
+      allow list: if isEscrowDealParticipant(existing());
+      allow create: if isSignedIn() &&
+                       isValidId(dealId) &&
+                       incoming().buyerUid == request.auth.uid &&
+                       // Strict Self-Dealing Block (UID + Email + Listing Seller)
+                       (!('sellerUid' in incoming()) || (incoming().sellerUid is string && incoming().sellerUid != request.auth.uid && incoming().sellerUid.size() <= 128)) &&
+                       incoming().buyerEmail.lower() != incoming().sellerEmail.lower() &&
+                       (!('email' in request.auth.token) || request.auth.token.email == null || incoming().sellerEmail.lower() != request.auth.token.email.lower()) &&
+                       (!('listingId' in incoming()) || (
+                         incoming().listingId is string && incoming().listingId.size() <= 128 && (
+                           !exists(/databases/$(database)/documents/marketplaceListings/$(incoming().listingId)) || (
+                             get(/databases/$(database)/documents/marketplaceListings/$(incoming().listingId)).data.sellerUid != request.auth.uid &&
+                             get(/databases/$(database)/documents/marketplaceListings/$(incoming().listingId)).data.sellerEmail.lower() != incoming().buyerEmail.lower()
+                           )
+                         )
+                       )) &&
+                       incoming().dealType in ['LISTING', 'DIRECT_PRIVATE'] &&
+                       incoming().category is string && incoming().category.size() >= 2 && incoming().category.size() <= 60 &&
+                       incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 140 &&
+                       incoming().deliveryTerms is string && incoming().deliveryTerms.size() <= 1200 &&
+                       incoming().buyerName is string && incoming().buyerName.size() <= 120 &&
+                       incoming().buyerEmail is string && incoming().buyerEmail.size() <= 160 &&
+                       incoming().sellerName is string && incoming().sellerName.size() <= 120 &&
+                       incoming().sellerEmail is string && incoming().sellerEmail.size() >= 3 && incoming().sellerEmail.size() <= 160 &&
+                       (!('previewUrl' in incoming()) || (incoming().previewUrl is string && incoming().previewUrl.size() <= 1000)) &&
+                       (!('paymentProofImage' in incoming()) || (incoming().paymentProofImage is string && incoming().paymentProofImage.size() <= 700000)) &&
+                       (!('buyerFeePct' in incoming()) || (incoming().buyerFeePct is number && incoming().buyerFeePct >= 0 && incoming().buyerFeePct <= 25)) &&
+                       (!('sellerFeePct' in incoming()) || (incoming().sellerFeePct is number && incoming().sellerFeePct >= 0 && incoming().sellerFeePct <= 25)) &&
+                       incoming().askingPricePKR is number && incoming().askingPricePKR >= 100 && incoming().askingPricePKR <= 50000000 &&
+                       incoming().buyerFeePKR is number && incoming().buyerFeePKR >= 0 &&
+                       incoming().sellerFeePKR is number && incoming().sellerFeePKR >= 0 &&
+                       incoming().totalBuyerPaidPKR is number && incoming().totalBuyerPaidPKR >= incoming().askingPricePKR &&
+                       incoming().sellerNetPayoutPKR is number && incoming().sellerNetPayoutPKR >= 0 &&
+                       incoming().sellerNetPayoutPKR <= incoming().askingPricePKR &&
+                       incoming().adminCommissionPKR is number && incoming().adminCommissionPKR >= 0 &&
+                       incoming().paymentSource in ['BANK_TRANSFER', 'WALLET_BALANCE'] &&
+                       incoming().paymentMethod is string && incoming().paymentMethod.size() >= 1 && incoming().paymentMethod.size() <= 80 &&
+                       incoming().transactionId is string && incoming().transactionId.size() >= 2 && incoming().transactionId.size() <= 120 &&
+                       incoming().senderAccountTitle is string && incoming().senderAccountTitle.size() <= 120 &&
+                       incoming().senderAccountNumber is string && incoming().senderAccountNumber.size() <= 80 &&
+                       (
+                         (
+                           incoming().paymentSource == 'BANK_TRANSFER' &&
+                           incoming().status == 'PAYMENT_VERIFYING' &&
+                           'normalizedTid' in incoming() &&
+                           isValidId(incoming().normalizedTid) &&
+                           incoming().normalizedTid.size() >= 4 &&
+                           existsAfter(/databases/$(database)/documents/usedTransactionIds/$(incoming().normalizedTid))
+                         ) ||
+                         (
+                           incoming().paymentSource == 'WALLET_BALANCE' &&
+                           incoming().status == 'ESCROW_HELD' &&
+                           isWalletBalanceDeductedForEscrow(request.auth.uid, dealId, incoming().totalBuyerPaidPKR)
+                         )
+                       ) &&
+                       incoming().settled == false &&
+                       incoming().sellerCredited == false &&
+                       incoming().commissionRecorded == false &&
+                       incoming().creditedToOwnerAccount == 'ssaboor2t@gmail.com' &&
+                       incoming().orderCreatedAt == request.time &&
+                       incoming().deliveryDeadlineAt is timestamp &&
+                       incoming().deliveryDeadlineAt >= request.time &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().keys().hasOnly([
+                         'dealType', 'listingId', 'category', 'title', 'deliveryTerms', 'previewUrl',
+                         'buyerUid', 'buyerName', 'buyerEmail', 'sellerUid', 'sellerName', 'sellerEmail',
+                         'askingPricePKR', 'buyerFeePct', 'sellerFeePct', 'buyerFeePKR', 'sellerFeePKR',
+                         'totalBuyerPaidPKR', 'sellerNetPayoutPKR', 'adminCommissionPKR', 'paymentSource',
+                         'paymentMethod', 'transactionId', 'normalizedTid', 'senderAccountTitle',
+                         'senderAccountNumber', 'paymentProofImage', 'status', 'settled', 'sellerCredited',
+                         'commissionRecorded', 'creditedToOwnerAccount', 'orderCreatedAt',
+                         'deliveryDeadlineAt', 'createdAt', 'updatedAt'
+                       ]);
+      allow update: if isValidId(dealId) &&
+                       isSignedIn() &&
+                       incoming().buyerUid == existing().buyerUid &&
+                       incoming().askingPricePKR == existing().askingPricePKR &&
+                       incoming().sellerNetPayoutPKR == existing().sellerNetPayoutPKR &&
+                       incoming().adminCommissionPKR == existing().adminCommissionPKR &&
+                       (!('orderCreatedAt' in existing()) || incoming().orderCreatedAt == existing().orderCreatedAt) &&
+                       (!('deliveryDeadlineAt' in existing()) || incoming().deliveryDeadlineAt == existing().deliveryDeadlineAt) &&
+                       (!('deliveredAt' in existing()) || incoming().deliveredAt == existing().deliveredAt) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         // 1. Seller binds sellerUid on a Direct Private Escrow deal initiated by email
+                         (
+                           isEscrowDealSeller(existing()) &&
+                           !('sellerUid' in existing()) &&
+                           incoming().sellerUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['sellerUid', 'updatedAt'])
+                         ) ||
+                         // 2. Seller uploads handover proof ONCE with server-locked deliveredAt == request.time
+                         (
+                           isEscrowDealSeller(existing()) &&
+                           existing().status == 'ESCROW_HELD' &&
+                           !('deliveredAt' in existing()) &&
+                           incoming().status == 'DELIVERED' &&
+                           incoming().deliveredAt == request.time &&
+                           incoming().sellerUid == request.auth.uid &&
+                           incoming().sellerName is string && incoming().sellerName.size() <= 120 &&
+                           incoming().deliveryNote is string && incoming().deliveryNote.size() <= 1000 &&
+                           incoming().deliveryProofImage is string && incoming().deliveryProofImage.size() <= 700000 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'sellerUid', 'sellerName', 'deliveryNote', 'deliveryProofImage',
+                             'status', 'deliveredAt', 'updatedAt'
+                           ])
+                         ) ||
+                         // 3. ONLY Buyer approves delivery & releases escrow payment once (settled: true)
+                         (
+                           existing().buyerUid == request.auth.uid &&
+                           existing().status in ['ESCROW_HELD', 'DELIVERED'] &&
+                           existing().sellerCredited == false &&
+                           existing().get('settled', false) == false &&
+                           incoming().status == 'COMPLETED' &&
+                           incoming().settled == true &&
+                           incoming().sellerCredited is bool &&
+                           incoming().commissionRecorded == true &&
+                           incoming().completedAt is timestamp && incoming().completedAt <= request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'settled', 'sellerCredited', 'commissionRecorded', 'completedAt', 'updatedAt'
+                           ])
+                         ) ||
+                         // 4. Buyer or Seller raises appeal/dispute while funds are ESCROW_HELD/DELIVERED (freezes payouts)
+                         (
+                           isEscrowDealParticipant(existing()) &&
+                           existing().status in ['ESCROW_HELD', 'DELIVERED'] &&
+                           incoming().status == 'DISPUTED' &&
+                           incoming().disputeReason is string && incoming().disputeReason.size() >= 6 && incoming().disputeReason.size() <= 600 &&
+                           incoming().appealReason is string && incoming().appealReason.size() >= 6 && incoming().appealReason.size() <= 600 &&
+                           incoming().appealSubmittedAt == request.time &&
+                           (!('appealProofImage' in incoming()) || (incoming().appealProofImage is string && incoming().appealProofImage.size() <= 700000)) &&
+                           incoming().disputeRaisedByUid == request.auth.uid &&
+                           incoming().disputeRaisedByRole in ['buyer', 'seller'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'disputeReason', 'appealReason', 'appealProofImage',
+                             'appealSubmittedAt', 'disputeRaisedByUid', 'disputeRaisedByRole', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if false;
+
+      match /messages/{msgId} {
+        allow read, write: if isAdmin();
+        allow get, list: if isSignedIn() &&
+                            isValidId(dealId) &&
+                            exists(/databases/$(database)/documents/escrowDeals/$(dealId)) &&
+                            isEscrowDealParticipant(get(/databases/$(database)/documents/escrowDeals/$(dealId)).data);
+        allow create: if isSignedIn() &&
+                         isValidId(dealId) &&
+                         isValidId(msgId) &&
+                         incoming().dealId == dealId &&
+                         incoming().senderUid == request.auth.uid &&
+                         incoming().senderName is string && incoming().senderName.size() <= 120 &&
+                         incoming().senderEmail is string && incoming().senderEmail.size() <= 160 &&
+                         incoming().senderRole in ['buyer', 'seller', 'system'] &&
+                         incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1500 &&
+                         (!('attachmentUrl' in incoming()) || (incoming().attachmentUrl is string && incoming().attachmentUrl.size() <= 700000)) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().keys().hasAll(['dealId', 'senderUid', 'senderName', 'senderEmail', 'senderRole', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['dealId', 'senderUid', 'senderName', 'senderEmail', 'senderRole', 'text', 'attachmentUrl', 'createdAt']) &&
+                         (
+                           (exists(/databases/$(database)/documents/escrowDeals/$(dealId)) &&
+                             isEscrowDealParticipant(get(/databases/$(database)/documents/escrowDeals/$(dealId)).data)) ||
+                           (existsAfter(/databases/$(database)/documents/escrowDeals/$(dealId)) &&
+                             isEscrowDealParticipant(getAfter(/databases/$(database)/documents/escrowDeals/$(dealId)).data))
+                         );
+        allow update, delete: if false;
+      }
+    }
+
+    match /adminCommissionLedger/{entryId} {
+      allow read, write: if isAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(entryId) &&
+                       incoming().dealId == entryId &&
+                       incoming().source == 'escrow_marketplace' &&
+                       incoming().buyerUid == request.auth.uid &&
+                       incoming().adminCommissionPKR is number && incoming().adminCommissionPKR >= 0 &&
+                       incoming().askingPricePKR is number && incoming().askingPricePKR >= 100 &&
+                       incoming().sellerNetPayoutPKR is number && incoming().sellerNetPayoutPKR >= 0 &&
+                       incoming().creditedToOwnerAccount == 'ssaboor2t@gmail.com' &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       existsAfter(/databases/$(database)/documents/escrowDeals/$(entryId)) &&
+                       getAfter(/databases/$(database)/documents/escrowDeals/$(entryId)).data.status == 'COMPLETED';
+      allow get, list, update, delete: if false;
     }
   }
 }

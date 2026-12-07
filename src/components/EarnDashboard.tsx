@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   SkipForward,
   Sparkles,
+  Star,
   ThumbsUp,
   Tv,
   UserCheck,
@@ -137,6 +138,8 @@ const CategoryIcon: React.FC<{ category: TaskCategory; className?: string }> = (
       return <Search className={className} />;
     case TaskCategory.WHATSAPP:
       return <BellRing className={className} />;
+    case TaskCategory.TRUSTPILOT:
+      return <Star className={className} />;
     case TaskCategory.PLAY_STORE_TESTER:
     case TaskCategory.APP_DOWNLOAD:
       return <Download className={className} />;
@@ -208,6 +211,12 @@ function getPlatformBadgeClass(category: TaskCategory): {
       return {
         badgeClass: 'bg-sky-500/15 text-sky-300 border border-sky-400/40',
         dotClass: 'bg-sky-400',
+        label: TASK_CATEGORY_META[category].titleEn,
+      };
+    case TaskCategory.TRUSTPILOT:
+      return {
+        badgeClass: 'bg-[#00B67A]/15 text-[#00B67A] border border-[#00B67A]/45',
+        dotClass: 'bg-[#00B67A]',
         label: TASK_CATEGORY_META[category].titleEn,
       };
     default:

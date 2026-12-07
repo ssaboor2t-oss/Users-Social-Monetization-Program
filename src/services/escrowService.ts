@@ -1,0 +1,951 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  increment,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  Unsubscribe,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { safeNum, safeStr } from '../utils/crypto';
+import {
+  calculateEscrowBreakdown,
+  EscrowCategory,
+  EscrowChatMessage,
+  EscrowDeal,
+  EscrowDealStatus,
+  EscrowPaymentSource,
+  MarketplaceListing,
+  MarketplaceListingStatus,
+  normalizeTransactionId,
+} from '../types/models';
+
+const OWNER_LEDGER_EMAIL = 'ssaboor2t@gmail.com';
+
+function tsToMillis(val: unknown): number {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (val && typeof val === 'object' && 'seconds' in val) {
+    const secs = Number((val as { seconds?: unknown }).seconds);
+    if (Number.isFinite(secs)) return secs * 1000;
+  }
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  return Date.now();
+}
+
+function normalizeEscrowCategory(raw: unknown): Exclude<EscrowCategory, EscrowCategory.ALL> {
+  const s = safeStr(raw).toUpperCase();
+  const allowed: Array<Exclude<EscrowCategory, EscrowCategory.ALL>> = [
+    EscrowCategory.YOUTUBE_CHANNEL,
+    EscrowCategory.WHATSAPP_CHANNEL,
+    EscrowCategory.SOCIAL_ACCOUNT,
+    EscrowCategory.WEBSITE_APP_DOMAIN,
+    EscrowCategory.GAMING_ID,
+    EscrowCategory.DIGITAL_PRODUCT,
+    EscrowCategory.OTHER_CUSTOM,
+  ];
+  return (allowed.find((c) => c === s) ?? EscrowCategory.OTHER_CUSTOM);
+}
+
+function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceListing {
+  const asking = safeNum(raw.askingPricePKR, 0);
+  const breakdown = calculateEscrowBreakdown(asking);
+  const stRaw = safeStr(raw.status, 'PENDING_REVIEW').toUpperCase();
+  const status: MarketplaceListingStatus =
+    stRaw === 'ACTIVE' || stRaw === 'SOLD' || stRaw === 'REJECTED' ? stRaw : 'PENDING_REVIEW';
+
+  return {
+    id,
+    sellerUid: safeStr(raw.sellerUid),
+    sellerName: safeStr(raw.sellerName, 'Boss Seller'),
+    sellerEmail: safeStr(raw.sellerEmail).toLowerCase(),
+    category: normalizeEscrowCategory(raw.category),
+    title: safeStr(raw.title, 'Untitled Listing'),
+    specs: safeStr(raw.specs),
+    askingPricePKR: asking,
+    sellerFeePKR: safeNum(raw.sellerFeePKR, breakdown.sellerFeePKR),
+    sellerNetPayoutPKR: safeNum(raw.sellerNetPayoutPKR, breakdown.sellerNetPayoutPKR),
+    previewUrl: safeStr(raw.previewUrl) || undefined,
+    description: safeStr(raw.description),
+    proofImageUrl: safeStr(raw.proofImageUrl),
+    status,
+    rejectionReason: safeStr(raw.rejectionReason) || undefined,
+    createdAtMillis: tsToMillis(raw.createdAt),
+    updatedAtMillis: tsToMillis(raw.updatedAt ?? raw.createdAt),
+  };
+}
+
+function mapDocToDeal(id: string, raw: Record<string, unknown>): EscrowDeal {
+  const asking = safeNum(raw.askingPricePKR, 0);
+  const breakdown = calculateEscrowBreakdown(asking);
+  const stRaw = safeStr(raw.status, 'PAYMENT_VERIFYING').toUpperCase();
+  const validStatuses: EscrowDealStatus[] = [
+    'PAYMENT_VERIFYING',
+    'ESCROW_HELD',
+    'DELIVERED',
+    'COMPLETED',
+    'DISPUTED',
+    'REFUNDED',
+    'CANCELLED',
+  ];
+  const status: EscrowDealStatus =
+    validStatuses.find((v) => v === stRaw) ?? 'PAYMENT_VERIFYING';
+
+  const paySrcRaw = safeStr(raw.paymentSource, 'BANK_TRANSFER').toUpperCase();
+  const paymentSource: EscrowPaymentSource =
+    paySrcRaw === 'WALLET_BALANCE' ? 'WALLET_BALANCE' : 'BANK_TRANSFER';
+
+  const roleRaw = safeStr(raw.disputeRaisedByRole).toLowerCase();
+
+  return {
+    id,
+    dealType: safeStr(raw.dealType) === 'DIRECT_PRIVATE' ? 'DIRECT_PRIVATE' : 'LISTING',
+    listingId: safeStr(raw.listingId) || undefined,
+    category: normalizeEscrowCategory(raw.category),
+    title: safeStr(raw.title, 'Escrow Deal'),
+    deliveryTerms: safeStr(raw.deliveryTerms),
+    previewUrl: safeStr(raw.previewUrl) || undefined,
+    buyerUid: safeStr(raw.buyerUid),
+    buyerName: safeStr(raw.buyerName, 'Buyer'),
+    buyerEmail: safeStr(raw.buyerEmail).toLowerCase(),
+    sellerUid: safeStr(raw.sellerUid) || undefined,
+    sellerName: safeStr(raw.sellerName, 'Seller'),
+    sellerEmail: safeStr(raw.sellerEmail).toLowerCase(),
+    askingPricePKR: asking,
+    buyerFeePct: typeof raw.buyerFeePct === 'number' ? raw.buyerFeePct : undefined,
+    sellerFeePct: typeof raw.sellerFeePct === 'number' ? raw.sellerFeePct : undefined,
+    buyerFeePKR: safeNum(raw.buyerFeePKR, breakdown.buyerFeePKR),
+    sellerFeePKR: safeNum(raw.sellerFeePKR, breakdown.sellerFeePKR),
+    totalBuyerPaidPKR: safeNum(raw.totalBuyerPaidPKR, breakdown.totalBuyerPaidPKR),
+    sellerNetPayoutPKR: safeNum(raw.sellerNetPayoutPKR, breakdown.sellerNetPayoutPKR),
+    adminCommissionPKR: safeNum(raw.adminCommissionPKR, breakdown.adminCommissionPKR),
+    paymentSource,
+    paymentMethod: safeStr(raw.paymentMethod, 'Official Bank Transfer'),
+    transactionId: safeStr(raw.transactionId),
+    normalizedTid: safeStr(raw.normalizedTid) || undefined,
+    senderAccountTitle: safeStr(raw.senderAccountTitle),
+    senderAccountNumber: safeStr(raw.senderAccountNumber),
+    paymentProofImage: safeStr(raw.paymentProofImage) || undefined,
+    deliveryProofImage: safeStr(raw.deliveryProofImage) || undefined,
+    deliveryNote: safeStr(raw.deliveryNote) || undefined,
+    disputeReason: safeStr(raw.disputeReason) || safeStr(raw.appealReason) || undefined,
+    appealReason: safeStr(raw.appealReason) || safeStr(raw.disputeReason) || undefined,
+    appealProofImage: safeStr(raw.appealProofImage) || undefined,
+    appealSubmittedAtMillis: raw.appealSubmittedAt ? tsToMillis(raw.appealSubmittedAt) : undefined,
+    disputeRaisedByUid: safeStr(raw.disputeRaisedByUid) || undefined,
+    disputeRaisedByRole:
+      roleRaw === 'buyer' || roleRaw === 'seller' ? roleRaw : undefined,
+    status,
+    settled: Boolean(raw.settled),
+    sellerCredited: Boolean(raw.sellerCredited),
+    commissionRecorded: Boolean(raw.commissionRecorded),
+    creditedToOwnerAccount: safeStr(raw.creditedToOwnerAccount, OWNER_LEDGER_EMAIL),
+    orderCreatedAtMillis: raw.orderCreatedAt
+      ? tsToMillis(raw.orderCreatedAt)
+      : tsToMillis(raw.createdAt),
+    deliveryDeadlineAtMillis: raw.deliveryDeadlineAt
+      ? tsToMillis(raw.deliveryDeadlineAt)
+      : undefined,
+    deliveredAtMillis: raw.deliveredAt ? tsToMillis(raw.deliveredAt) : undefined,
+    createdAtMillis: tsToMillis(raw.createdAt),
+    updatedAtMillis: tsToMillis(raw.updatedAt ?? raw.createdAt),
+    completedAtMillis: raw.completedAt ? tsToMillis(raw.completedAt) : undefined,
+  };
+}
+
+function requireSignedInUid(): string {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Please sign in with a verified cloud account to use Escrow Marketplace.');
+  }
+  return uid;
+}
+
+/**
+ * Observes live ACTIVE public marketplace listings plus the current user's own listings (PENDING_REVIEW / REJECTED / SOLD).
+ */
+export function observeMarketplaceListings(
+  currentUid: string | null | undefined,
+  onListings: (listings: MarketplaceListing[]) => void
+): Unsubscribe {
+  const publicMap = new Map<string, MarketplaceListing>();
+  const mineMap = new Map<string, MarketplaceListing>();
+
+  const emit = () => {
+    const merged = new Map<string, MarketplaceListing>();
+    publicMap.forEach((v, k) => merged.set(k, v));
+    mineMap.forEach((v, k) => merged.set(k, v));
+    const list = Array.from(merged.values()).sort(
+      (a, b) => b.createdAtMillis - a.createdAtMillis
+    );
+    onListings(list);
+  };
+
+  const unsubs: Unsubscribe[] = [];
+
+  unsubs.push(
+    onSnapshot(
+      query(
+        collection(db, 'marketplaceListings'),
+        where('status', '==', 'ACTIVE'),
+        limit(60)
+      ),
+      (snap) => {
+        publicMap.clear();
+        snap.docs.forEach((d) => publicMap.set(d.id, mapDocToListing(d.id, d.data())));
+        emit();
+      },
+      (err) => {
+        console.warn('marketplaceListings public observer error:', err);
+      }
+    )
+  );
+
+  if (currentUid && auth.currentUser?.uid === currentUid) {
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'marketplaceListings'),
+          where('sellerUid', '==', currentUid),
+          limit(40)
+        ),
+        (snap) => {
+          mineMap.clear();
+          snap.docs.forEach((d) => mineMap.set(d.id, mapDocToListing(d.id, d.data())));
+          emit();
+        },
+        (err) => {
+          console.warn('marketplaceListings seller observer error:', err);
+        }
+      )
+    );
+  }
+
+  return () => {
+    unsubs.forEach((u) => {
+      try {
+        u();
+      } catch {
+        // ignore
+      }
+    });
+  };
+}
+
+/**
+ * Creates a public listing in `marketplaceListings` with status `PENDING_REVIEW` until Admin approves.
+ */
+export async function createMarketplaceListing(params: {
+  category: Exclude<EscrowCategory, EscrowCategory.ALL>;
+  title: string;
+  specs: string;
+  askingPricePKR: number;
+  previewUrl?: string;
+  description: string;
+  proofImageUrl: string;
+  sellerName: string;
+  sellerEmail: string;
+  sellerFeePct?: number;
+}): Promise<string> {
+  const uid = requireSignedInUid();
+  const breakdown = calculateEscrowBreakdown(params.askingPricePKR, 5, params.sellerFeePct ?? 5);
+  if (breakdown.askingPricePKR < 100) {
+    throw new Error('Minimum listing asking price is Rs. 100 PKR.');
+  }
+  const listingId = `lst_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const cleanEmail = (params.sellerEmail || auth.currentUser?.email || '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 160);
+  const cleanPreview = (params.previewUrl || '').trim().slice(0, 1000);
+
+  const payload: Record<string, unknown> = {
+    sellerUid: uid,
+    sellerName: (params.sellerName || 'Boss Seller').trim().slice(0, 120),
+    sellerEmail: cleanEmail,
+    category: params.category,
+    title: params.title.trim().slice(0, 140),
+    specs: params.specs.trim().slice(0, 240),
+    askingPricePKR: breakdown.askingPricePKR,
+    sellerFeePKR: breakdown.sellerFeePKR,
+    sellerNetPayoutPKR: breakdown.sellerNetPayoutPKR,
+    description: params.description.trim().slice(0, 1500),
+    proofImageUrl: params.proofImageUrl.slice(0, 700000),
+    status: 'PENDING_REVIEW',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanPreview) {
+    payload.previewUrl = cleanPreview;
+  }
+
+  try {
+    await setDoc(doc(db, 'marketplaceListings', listingId), payload);
+    return listingId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `marketplaceListings/${listingId}`, false);
+    const e = err as { code?: string; message?: string } | null;
+    throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
+  }
+}
+
+/**
+ * Observes all escrowDeals where the current user is Buyer (by uid), Seller (by uid), or Seller (by email for Direct Private deals).
+ */
+export function observeUserEscrowDeals(
+  currentUid: string | null | undefined,
+  currentEmail: string | null | undefined,
+  onDeals: (deals: EscrowDeal[]) => void
+): Unsubscribe {
+  if (!currentUid || auth.currentUser?.uid !== currentUid) {
+    onDeals([]);
+    return () => {};
+  }
+
+  const cleanEmail = (currentEmail || auth.currentUser?.email || '').trim().toLowerCase();
+  const buckets = new Map<string, Map<string, EscrowDeal>>();
+
+  const emit = () => {
+    const merged = new Map<string, EscrowDeal>();
+    buckets.forEach((b) => b.forEach((v, k) => merged.set(k, v)));
+    onDeals(Array.from(merged.values()).sort((a, b) => b.updatedAtMillis - a.updatedAtMillis));
+  };
+
+  const attach = (key: string, qRef: ReturnType<typeof query>) => {
+    const bucket = new Map<string, EscrowDeal>();
+    buckets.set(key, bucket);
+    return onSnapshot(
+      qRef,
+      (snap) => {
+        bucket.clear();
+        snap.docs.forEach((d) =>
+          bucket.set(d.id, mapDocToDeal(d.id, d.data() as Record<string, unknown>))
+        );
+        emit();
+      },
+      (err) => {
+        console.warn(`escrowDeals observer (${key}) error:`, err);
+      }
+    );
+  };
+
+  const unsubs: Unsubscribe[] = [
+    attach('buyerUid', query(collection(db, 'escrowDeals'), where('buyerUid', '==', currentUid), limit(40))),
+    attach('sellerUid', query(collection(db, 'escrowDeals'), where('sellerUid', '==', currentUid), limit(40))),
+  ];
+
+  if (cleanEmail) {
+    unsubs.push(
+      attach(
+        'sellerEmail',
+        query(collection(db, 'escrowDeals'), where('sellerEmail', '==', cleanEmail), limit(40))
+      )
+    );
+  }
+
+  return () => {
+    unsubs.forEach((u) => {
+      try {
+        u();
+      } catch {
+        // ignore
+      }
+    });
+  };
+}
+
+/**
+ * Creates a protected Escrow Deal (either from a public listing OR Direct Private Escrow Deal).
+ * Supports paying via Official Bank/Wallet (status: PAYMENT_VERIFYING) OR available Wallet Balance (atomically deducted, status: ESCROW_HELD).
+ */
+export async function createEscrowDeal(params: {
+  dealType: 'LISTING' | 'DIRECT_PRIVATE';
+  listingId?: string;
+  category: Exclude<EscrowCategory, EscrowCategory.ALL>;
+  title: string;
+  deliveryTerms: string;
+  previewUrl?: string;
+  sellerUid?: string;
+  sellerName: string;
+  sellerEmail: string;
+  buyerName: string;
+  buyerEmail: string;
+  askingPricePKR: number;
+  buyerFeePct?: number;
+  sellerFeePct?: number;
+  deliveryWindowHours?: number;
+  paymentSource: EscrowPaymentSource;
+  paymentMethod: string;
+  transactionId: string;
+  senderAccountTitle: string;
+  senderAccountNumber: string;
+  paymentProofImage?: string;
+}): Promise<string> {
+  const buyerUid = requireSignedInUid();
+  const authEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+  const cleanBuyerEmail = (params.buyerEmail || authEmail)
+    .trim()
+    .toLowerCase()
+    .slice(0, 160);
+  const cleanSellerEmail = params.sellerEmail.trim().toLowerCase().slice(0, 160);
+
+  if (!cleanSellerEmail || !cleanSellerEmail.includes('@')) {
+    throw new Error('Valid counterparty/seller email address is required.');
+  }
+  if (params.sellerUid && params.sellerUid.trim() === buyerUid) {
+    throw new Error('Self-dealing blocked: You cannot buy your own listing or start a deal with yourself.');
+  }
+  if (
+    (cleanBuyerEmail && cleanSellerEmail === cleanBuyerEmail) ||
+    (authEmail && cleanSellerEmail === authEmail)
+  ) {
+    throw new Error('Self-dealing blocked: Counterparty email cannot match your own email address.');
+  }
+
+  // Extra server-side listing ownership check to prevent buying own listing
+  if (params.listingId && params.listingId.trim()) {
+    try {
+      const listingSnap = await getDoc(doc(db, 'marketplaceListings', params.listingId.trim()));
+      if (listingSnap.exists()) {
+        const lData = listingSnap.data();
+        const lSellerUid = safeStr(lData.sellerUid).trim();
+        const lSellerEmail = safeStr(lData.sellerEmail).trim().toLowerCase();
+        if (
+          lSellerUid === buyerUid ||
+          (cleanBuyerEmail && lSellerEmail === cleanBuyerEmail) ||
+          (authEmail && lSellerEmail === authEmail)
+        ) {
+          throw new Error('Self-dealing blocked: You cannot purchase your own marketplace listing.');
+        }
+      }
+    } catch (lErr) {
+      if (lErr instanceof Error && lErr.message.startsWith('Self-dealing blocked')) {
+        throw lErr;
+      }
+    }
+  }
+
+  const breakdown = calculateEscrowBreakdown(
+    params.askingPricePKR,
+    params.buyerFeePct ?? 5,
+    params.sellerFeePct ?? 5
+  );
+  if (breakdown.askingPricePKR < 100) {
+    throw new Error('Minimum escrow deal amount is Rs. 100 PKR.');
+  }
+
+  const dealId = `esc_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const dealRef = doc(db, 'escrowDeals', dealId);
+  const isWalletPay = params.paymentSource === 'WALLET_BALANCE';
+
+  let normalizedTid = '';
+  if (!isWalletPay) {
+    normalizedTid = normalizeTransactionId(params.transactionId);
+    if (normalizedTid.length < 4) {
+      throw new Error('Please enter a valid Bank / JazzCash / EasyPaisa Transaction ID (min 4 characters).');
+    }
+    const existingTidSnap = await getDoc(doc(db, 'usedTransactionIds', normalizedTid));
+    if (existingTidSnap.exists()) {
+      throw new Error(
+        `Duplicate Transaction ID (${params.transactionId.trim()}): This TID has already been used on another escrow deal or campaign.`
+      );
+    }
+  }
+
+  const batch = writeBatch(db);
+
+  if (!isWalletPay && normalizedTid) {
+    batch.set(doc(db, 'usedTransactionIds', normalizedTid), {
+      tid: normalizedTid,
+      rawTransactionId: params.transactionId.trim().slice(0, 120),
+      source: 'escrow_deal',
+      refId: dealId,
+      userId: buyerUid,
+      userEmail: cleanBuyerEmail,
+      amountPKR: breakdown.totalBuyerPaidPKR,
+      paymentMethod: params.paymentMethod.trim().slice(0, 80),
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  if (isWalletPay) {
+    const userWalletRef = doc(db, 'userWallets', buyerUid);
+    const walletRef = doc(db, 'wallets', buyerUid);
+    const userRef = doc(db, 'users', buyerUid);
+    const userAccountRef = doc(db, 'userAccounts', buyerUid);
+    const legacyUserAccountRef = doc(db, 'userAccounts', `usr_${buyerUid}`);
+
+    const snaps = await Promise.allSettled([
+      getDoc(userWalletRef),
+      getDoc(walletRef),
+      getDoc(userRef),
+      getDoc(userAccountRef),
+      getDoc(legacyUserAccountRef),
+    ]);
+    const refs = [userWalletRef, walletRef, userRef, userAccountRef, legacyUserAccountRef];
+
+    let maxBal = 0;
+    let found = false;
+    snaps.forEach((s) => {
+      if (s.status === 'fulfilled' && s.value.exists()) {
+        const b = s.value.data()?.balancePKR;
+        if (typeof b === 'number' && Number.isFinite(b)) {
+          found = true;
+          if (b > maxBal) maxBal = b;
+        }
+      }
+    });
+
+    if (!found || maxBal + 0.01 < breakdown.totalBuyerPaidPKR) {
+      throw new Error(
+        `Insufficient wallet balance. Need Rs. ${breakdown.totalBuyerPaidPKR.toFixed(2)} (includes 5% buyer escrow fee).`
+      );
+    }
+
+    snaps.forEach((s, idx) => {
+      if (s.status === 'fulfilled' && s.value.exists()) {
+        const cur = s.value.data()?.balancePKR;
+        if (
+          typeof cur === 'number' &&
+          Number.isFinite(cur) &&
+          cur + 0.01 >= breakdown.totalBuyerPaidPKR
+        ) {
+          const nextBal = Math.max(
+            0,
+            Math.round((cur - breakdown.totalBuyerPaidPKR) * 100) / 100
+          );
+          if (nextBal < cur) {
+            batch.update(refs[idx], {
+              balancePKR: nextBal,
+              lastEscrowDealId: dealId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+    });
+  }
+
+  const dealPayload: Record<string, unknown> = {
+    dealType: params.dealType,
+    category: params.category,
+    title: params.title.trim().slice(0, 140),
+    deliveryTerms: (params.deliveryTerms || 'Deliver exact item/account as listed.').trim().slice(0, 1200),
+    buyerUid,
+    buyerName: (params.buyerName || 'Buyer').trim().slice(0, 120),
+    buyerEmail: cleanBuyerEmail,
+    sellerName: (params.sellerName || cleanSellerEmail.split('@')[0] || 'Seller').trim().slice(0, 120),
+    sellerEmail: cleanSellerEmail,
+    askingPricePKR: breakdown.askingPricePKR,
+    buyerFeePct: breakdown.buyerFeePct,
+    sellerFeePct: breakdown.sellerFeePct,
+    buyerFeePKR: breakdown.buyerFeePKR,
+    sellerFeePKR: breakdown.sellerFeePKR,
+    totalBuyerPaidPKR: breakdown.totalBuyerPaidPKR,
+    sellerNetPayoutPKR: breakdown.sellerNetPayoutPKR,
+    adminCommissionPKR: breakdown.adminCommissionPKR,
+    paymentSource: params.paymentSource,
+    paymentMethod: isWalletPay
+      ? 'Wallet Balance (Instant Escrow)'
+      : params.paymentMethod.trim().slice(0, 80),
+    transactionId: isWalletPay
+      ? `WALLET-${dealId.toUpperCase()}`
+      : params.transactionId.trim().slice(0, 120),
+    senderAccountTitle: isWalletPay
+      ? (params.buyerName || cleanBuyerEmail).slice(0, 120)
+      : params.senderAccountTitle.trim().slice(0, 120),
+    senderAccountNumber: isWalletPay
+      ? buyerUid.slice(0, 80)
+      : params.senderAccountNumber.trim().slice(0, 80),
+    status: isWalletPay ? 'ESCROW_HELD' : 'PAYMENT_VERIFYING',
+    settled: false,
+    sellerCredited: false,
+    commissionRecorded: false,
+    creditedToOwnerAccount: OWNER_LEDGER_EMAIL,
+    orderCreatedAt: serverTimestamp(),
+    deliveryDeadlineAt: Timestamp.fromMillis(
+      Date.now() +
+        Math.min(336, Math.max(1, Math.round(params.deliveryWindowHours ?? 24))) * 3600 * 1000
+    ),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (!isWalletPay && normalizedTid) dealPayload.normalizedTid = normalizedTid;
+  if (params.listingId) dealPayload.listingId = params.listingId.slice(0, 128);
+  if (params.previewUrl?.trim()) dealPayload.previewUrl = params.previewUrl.trim().slice(0, 1000);
+  if (params.sellerUid?.trim()) dealPayload.sellerUid = params.sellerUid.trim().slice(0, 128);
+  if (params.paymentProofImage) {
+    dealPayload.paymentProofImage = params.paymentProofImage.slice(0, 700000);
+  }
+
+  batch.set(dealRef, dealPayload);
+
+  // Initial system timeline message in Deal Room
+  const initMsgRef = doc(db, 'escrowDeals', dealId, 'messages', `msg_${dealId}_init`);
+  batch.set(initMsgRef, {
+    dealId,
+    senderUid: buyerUid,
+    senderName: 'Boss Escrow Guard',
+    senderEmail: cleanBuyerEmail,
+    senderRole: 'system',
+    text: isWalletPay
+      ? `Escrow started & secured via Wallet Balance (Rs. ${breakdown.totalBuyerPaidPKR.toLocaleString()}). Seller may now deliver the item and upload delivery proof.`
+      : `Escrow deal created. Buyer submitted payment proof of Rs. ${breakdown.totalBuyerPaidPKR.toLocaleString()} (TID: ${dealPayload.transactionId}). Waiting for Admin payment verification.`,
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return dealId;
+  } catch (err) {
+    console.error('Escrow deal creation failed:', err);
+    handleFirestoreError(err, OperationType.CREATE, `escrowDeals/${dealId}`, false);
+    const e = err as { code?: string; message?: string } | null;
+    throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
+  }
+}
+
+/**
+ * Seller uploads delivery proof and binds their sellerUid (important for Direct Private deals started by email).
+ */
+export async function submitEscrowDeliveryProof(params: {
+  deal: EscrowDeal;
+  deliveryNote: string;
+  deliveryProofImage: string;
+  sellerName: string;
+  sellerEmail: string;
+}): Promise<void> {
+  const uid = requireSignedInUid();
+  const cleanEmail = (params.sellerEmail || auth.currentUser?.email || '').trim().toLowerCase();
+  const isSeller =
+    params.deal.sellerUid === uid ||
+    (cleanEmail.length > 0 && params.deal.sellerEmail.toLowerCase() === cleanEmail);
+  if (!isSeller) {
+    throw new Error('Only the designated Seller can upload delivery proof for this deal.');
+  }
+  if (params.deal.deliveredAtMillis || params.deal.status === 'DELIVERED') {
+    throw new Error('Delivery handover proof has already been submitted and timestamp-locked.');
+  }
+  if (params.deal.status !== 'ESCROW_HELD') {
+    throw new Error('Delivery proof can only be uploaded after payment is held in escrow (ESCROW_HELD).');
+  }
+
+  const dealRef = doc(db, 'escrowDeals', params.deal.id);
+  const msgId = `msg_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+  const msgRef = doc(db, 'escrowDeals', params.deal.id, 'messages', msgId);
+
+  const batch = writeBatch(db);
+  batch.update(dealRef, {
+    sellerUid: uid,
+    sellerName: (params.sellerName || params.deal.sellerName || 'Seller').trim().slice(0, 120),
+    deliveryNote: params.deliveryNote.trim().slice(0, 1000),
+    deliveryProofImage: params.deliveryProofImage.slice(0, 700000),
+    status: 'DELIVERED',
+    deliveredAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(msgRef, {
+    dealId: params.deal.id,
+    senderUid: uid,
+    senderName: (params.sellerName || 'Seller').trim().slice(0, 120),
+    senderEmail: cleanEmail,
+    senderRole: 'seller',
+    text: `Delivery Proof Uploaded: ${params.deliveryNote.trim().slice(0, 500)}`,
+    attachmentUrl: params.deliveryProofImage.slice(0, 700000),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `escrowDeals/${params.deal.id}`, false);
+    const e = err as { code?: string; message?: string } | null;
+    throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
+  }
+}
+
+/**
+ * Step 3: ONLY Buyer (or Admin) can click "Approve & Done (Release Payment)".
+ * Atomically sets deal status -> COMPLETED, credits sellerNetPayoutPKR (askingPrice - 5%)
+ * to Seller's wallet docs if sellerUid is bound, and logs adminCommissionPKR (10%) to adminCommissionLedger.
+ */
+export async function approveAndReleaseEscrowDeal(params: {
+  deal: EscrowDeal;
+  actorName: string;
+  actorEmail: string;
+}): Promise<{ sellerCredited: boolean }> {
+  const uid = requireSignedInUid();
+  if (params.deal.buyerUid !== uid) {
+    throw new Error('Only the Buyer can approve delivery and release escrow payment.');
+  }
+  if (params.deal.status !== 'ESCROW_HELD' && params.deal.status !== 'DELIVERED') {
+    throw new Error('This deal cannot be released in its current status.');
+  }
+  if (params.deal.settled || params.deal.sellerCredited) {
+    throw new Error('Payment has already been settled and released for this deal.');
+  }
+
+  const dealRef = doc(db, 'escrowDeals', params.deal.id);
+  const ledgerRef = doc(db, 'adminCommissionLedger', params.deal.id);
+  const msgId = `msg_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+  const msgRef = doc(db, 'escrowDeals', params.deal.id, 'messages', msgId);
+
+  const sellerUid = (params.deal.sellerUid || '').trim();
+  const netPayout = Math.round(params.deal.sellerNetPayoutPKR * 100) / 100;
+  const actorEmailClean = (params.actorEmail || auth.currentUser?.email || '').trim().toLowerCase();
+
+  const runReleaseBatch = async (
+    sellerTargetRefs: Array<ReturnType<typeof doc>>,
+    sellerCreditedFlag: boolean
+  ): Promise<void> => {
+    const batch = writeBatch(db);
+    batch.update(dealRef, {
+      status: 'COMPLETED',
+      settled: true,
+      sellerCredited: sellerCreditedFlag,
+      commissionRecorded: true,
+      completedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (sellerCreditedFlag) {
+      sellerTargetRefs.forEach((ref) => {
+        batch.update(ref, {
+          balancePKR: increment(netPayout),
+          lastEscrowDealId: params.deal.id,
+          updatedAt: serverTimestamp(),
+        });
+      });
+    }
+
+    batch.set(ledgerRef, {
+      dealId: params.deal.id,
+      source: 'escrow_marketplace',
+      title: params.deal.title.slice(0, 140),
+      buyerUid: params.deal.buyerUid,
+      buyerEmail: params.deal.buyerEmail,
+      sellerUid: sellerUid || 'pending_seller_claim',
+      sellerEmail: params.deal.sellerEmail,
+      askingPricePKR: params.deal.askingPricePKR,
+      buyerFeePKR: params.deal.buyerFeePKR,
+      sellerFeePKR: params.deal.sellerFeePKR,
+      adminCommissionPKR: params.deal.adminCommissionPKR,
+      sellerNetPayoutPKR: netPayout,
+      sellerCredited: sellerCreditedFlag,
+      creditedToOwnerAccount: OWNER_LEDGER_EMAIL,
+      createdAt: serverTimestamp(),
+    });
+
+    batch.set(msgRef, {
+      dealId: params.deal.id,
+      senderUid: uid,
+      senderName: 'Boss Escrow Guard',
+      senderEmail: actorEmailClean,
+      senderRole: 'system',
+      text: sellerCreditedFlag
+        ? `Deal APPROVED & COMPLETED by ${params.actorName}. Rs. ${netPayout.toLocaleString()} credited to Seller wallet (after 5% seller fee). 10% platform commission (Rs. ${params.deal.adminCommissionPKR.toLocaleString()}) logged to Owner ledger.`
+        : `Deal APPROVED & COMPLETED by ${params.actorName}. Rs. ${netPayout.toLocaleString()} queued for Admin payout credit to Seller (${params.deal.sellerEmail}).`,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  };
+
+  const canAttemptSellerCredit = Boolean(sellerUid && sellerUid !== uid && netPayout > 0);
+  const fullSellerRefs = [
+    doc(db, 'userWallets', sellerUid || 'none'),
+    doc(db, 'users', sellerUid || 'none'),
+    doc(db, 'userAccounts', sellerUid || 'none'),
+  ];
+  const primarySellerWalletRef = [doc(db, 'userWallets', sellerUid || 'none')];
+
+  try {
+    if (canAttemptSellerCredit) {
+      try {
+        await runReleaseBatch(fullSellerRefs, true);
+        return { sellerCredited: true };
+      } catch (fullErr) {
+        const code = ((fullErr as { code?: string } | null)?.code || '').toLowerCase();
+        if (code.includes('not-found') || code.includes('permission-denied')) {
+          try {
+            await runReleaseBatch(primarySellerWalletRef, true);
+            return { sellerCredited: true };
+          } catch (primaryErr) {
+            const pCode = ((primaryErr as { code?: string } | null)?.code || '').toLowerCase();
+            if (pCode.includes('not-found')) {
+              await runReleaseBatch([], false);
+              return { sellerCredited: false };
+            }
+            throw primaryErr;
+          }
+        }
+        throw fullErr;
+      }
+    }
+
+    await runReleaseBatch([], false);
+    return { sellerCredited: false };
+  } catch (err) {
+    console.error('Escrow approve/release batch failed:', err);
+    handleFirestoreError(err, OperationType.UPDATE, `escrowDeals/${params.deal.id}`, false);
+    const e = err as { code?: string; message?: string } | null;
+    throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
+  }
+}
+
+/**
+ * Step 4: Anti-Scam Dispute Guard — freezes funds (status: DISPUTED) until Admin resolves.
+ */
+export async function raiseEscrowDispute(params: {
+  deal: EscrowDeal;
+  reason: string;
+  appealProofImage?: string;
+  actorRole: 'buyer' | 'seller';
+  actorName: string;
+  actorEmail: string;
+}): Promise<void> {
+  const uid = requireSignedInUid();
+  const cleanReason = params.reason.trim().slice(0, 600);
+  if (cleanReason.length < 6) {
+    throw new Error('Please describe the appeal / dispute reason (at least 6 characters).');
+  }
+  if (params.deal.status !== 'ESCROW_HELD' && params.deal.status !== 'DELIVERED') {
+    throw new Error('Appeals can only be raised while funds are held in Escrow (ESCROW_HELD or DELIVERED).');
+  }
+
+  const dealRef = doc(db, 'escrowDeals', params.deal.id);
+  const msgId = `msg_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+  const msgRef = doc(db, 'escrowDeals', params.deal.id, 'messages', msgId);
+
+  const updatePayload: Record<string, unknown> = {
+    status: 'DISPUTED',
+    disputeReason: cleanReason,
+    appealReason: cleanReason,
+    appealSubmittedAt: serverTimestamp(),
+    disputeRaisedByUid: uid,
+    disputeRaisedByRole: params.actorRole,
+    updatedAt: serverTimestamp(),
+  };
+  const msgPayload: Record<string, unknown> = {
+    dealId: params.deal.id,
+    senderUid: uid,
+    senderName: 'Boss Escrow Guard',
+    senderEmail: (params.actorEmail || auth.currentUser?.email || '').trim().toLowerCase(),
+    senderRole: 'system',
+    text: `APPEAL / DISPUTE RAISED by ${params.actorRole.toUpperCase()} (${params.actorName}): "${cleanReason}". Funds are FROZEN immediately until Admin reviews Deal Room proofs.`,
+    createdAt: serverTimestamp(),
+  };
+
+  if (params.appealProofImage && params.appealProofImage.trim()) {
+    const safeImg = params.appealProofImage.slice(0, 700000);
+    updatePayload.appealProofImage = safeImg;
+    msgPayload.attachmentUrl = safeImg;
+  }
+
+  const batch = writeBatch(db);
+  batch.update(dealRef, updatePayload);
+  batch.set(msgRef, msgPayload);
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `escrowDeals/${params.deal.id}`, false);
+    const e = err as { code?: string; message?: string } | null;
+    throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
+  }
+}
+
+/**
+ * Binds `sellerUid` when a Seller opens a Direct Private Escrow deal initiated via their email.
+ */
+export async function claimSellerUidOnDeal(deal: EscrowDeal): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  const email = (auth.currentUser?.email || '').trim().toLowerCase();
+  if (!uid || !email || deal.sellerUid || deal.buyerUid === uid) return;
+  if (deal.sellerEmail.toLowerCase() !== email) return;
+  try {
+    await updateDoc(doc(db, 'escrowDeals', deal.id), {
+      sellerUid: uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+/**
+ * Real-time chat observer for a specific Deal Room (`escrowDeals/{dealId}/messages`).
+ */
+export function observeEscrowDealMessages(
+  dealId: string,
+  onMessages: (messages: EscrowChatMessage[]) => void
+): Unsubscribe {
+  return onSnapshot(
+    query(
+      collection(db, 'escrowDeals', dealId, 'messages'),
+      orderBy('createdAt', 'asc'),
+      limit(100)
+    ),
+    (snap) => {
+      const msgs: EscrowChatMessage[] = snap.docs.map((d) => {
+        const raw = d.data();
+        const r = safeStr(raw.senderRole, 'buyer').toLowerCase();
+        const senderRole: EscrowChatMessage['senderRole'] =
+          r === 'seller' || r === 'admin' || r === 'system' ? r : 'buyer';
+        return {
+          id: d.id,
+          dealId,
+          senderUid: safeStr(raw.senderUid),
+          senderName: safeStr(raw.senderName, 'Member'),
+          senderEmail: safeStr(raw.senderEmail),
+          senderRole,
+          text: safeStr(raw.text),
+          attachmentUrl: safeStr(raw.attachmentUrl) || undefined,
+          createdAtMillis: tsToMillis(raw.createdAt),
+        };
+      });
+      onMessages(msgs);
+    },
+    (err) => {
+      console.warn('Escrow messages observer error:', err);
+    }
+  );
+}
+
+export async function sendEscrowChatMessage(params: {
+  dealId: string;
+  senderName: string;
+  senderEmail: string;
+  senderRole: 'buyer' | 'seller' | 'admin';
+  text: string;
+  attachmentUrl?: string;
+}): Promise<void> {
+  const uid = requireSignedInUid();
+  const cleanText = params.text.trim().slice(0, 1000);
+  if (!cleanText && !params.attachmentUrl) return;
+
+  const msgId = `msg_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const payload: Record<string, unknown> = {
+    dealId: params.dealId,
+    senderUid: uid,
+    senderName: (params.senderName || 'Member').trim().slice(0, 120),
+    senderEmail: (params.senderEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160),
+    senderRole: params.senderRole,
+    text: cleanText || 'Attached proof image',
+    createdAt: serverTimestamp(),
+  };
+  if (params.attachmentUrl) {
+    payload.attachmentUrl = params.attachmentUrl.slice(0, 700000);
+  }
+
+  await setDoc(doc(db, 'escrowDeals', params.dealId, 'messages', msgId), payload);
+}

@@ -49,11 +49,12 @@ export enum ServicePlatformGroup {
   WHATSAPP_CHANNEL = 'WHATSAPP_CHANNEL',
   GOOGLE_MAPS = 'GOOGLE_MAPS',
   GOOGLE_SEARCH_CTR = 'GOOGLE_SEARCH_CTR',
+  TRUSTPILOT = 'TRUSTPILOT',
   BANNER_ADS = 'BANNER_ADS',
 }
 
 export const SERVICE_PLATFORM_LABELS: Record<ServicePlatformGroup, string> = {
-  [ServicePlatformGroup.ALL]: 'All (20)',
+  [ServicePlatformGroup.ALL]: 'All (21)',
   [ServicePlatformGroup.YOUTUBE]: 'YOUTUBE',
   [ServicePlatformGroup.TIKTOK]: 'TikTok',
   [ServicePlatformGroup.INSTAGRAM]: 'Instagram',
@@ -63,6 +64,7 @@ export const SERVICE_PLATFORM_LABELS: Record<ServicePlatformGroup, string> = {
   [ServicePlatformGroup.WHATSAPP_CHANNEL]: 'WhatsApp Follow',
   [ServicePlatformGroup.GOOGLE_MAPS]: 'Google Maps Review',
   [ServicePlatformGroup.GOOGLE_SEARCH_CTR]: 'Search CTR',
+  [ServicePlatformGroup.TRUSTPILOT]: 'Trustpilot',
   [ServicePlatformGroup.BANNER_ADS]: 'Banner Ads',
 };
 
@@ -106,10 +108,27 @@ export function mapPlatformGroupToApiString(group: ServicePlatformGroup): string
       return 'google_maps';
     case ServicePlatformGroup.GOOGLE_SEARCH_CTR:
       return 'google_search_ctr';
+    case ServicePlatformGroup.TRUSTPILOT:
+      return 'trustpilot';
     case ServicePlatformGroup.BANNER_ADS:
       return 'banner_ads';
     default:
       return 'youtube';
+  }
+}
+
+export function isValidTrustpilotReviewUrl(rawUrl: string): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'trustpilot.com' && !host.endsWith('.trustpilot.com')) return false;
+    const path = parsed.pathname.replace(/\/+$/, '');
+    return path.length >= 2;
+  } catch {
+    return false;
   }
 }
 
@@ -476,6 +495,24 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     urlPlaceholder: 'https://yourwebsite.com (Keyword: ...)',
   },
   {
+    id: 'TRUSTPILOT_REVIEWS',
+    serviceId: 'trustpilot-reviews',
+    platformGroup: ServicePlatformGroup.TRUSTPILOT,
+    title: 'Trustpilot 5-Star Reviews',
+    subtitle: 'Authentic 5-star business reviews from real verified users',
+    unitLabel: 'Reviews',
+    basePricePkr: 60.0,
+    defaultQuantity: 10,
+    minCount: 5,
+    maxCount: 5000,
+    stepPreset: 1,
+    isFlatOrPack: false,
+    userShareLabel: 'User (50%): Rs. 30 / review',
+    rateBadgeText: 'Rs. 60/review • Live Admin Sync',
+    brandColor: '#00B67A',
+    urlPlaceholder: 'https://www.trustpilot.com/review/yourbusiness.com',
+  },
+  {
     id: 'STATIC_BANNER_AD',
     serviceId: 'static-banner-ad-7d',
     platformGroup: ServicePlatformGroup.BANNER_ADS,
@@ -502,6 +539,10 @@ export function findCampaignTypeByServiceId(id?: string | null): CampaignTypeCon
     'play-store-launch': 'play-store-launching-pack',
     'gmaps-review': 'google-maps-review',
     'google-ctr': 'google-search-ctr',
+    'trustpilot-review': 'trustpilot-reviews',
+    'tp-reviews': 'trustpilot-reviews',
+    'tp-review': 'trustpilot-reviews',
+    trustpilot: 'trustpilot-reviews',
     'whatsapp-follow': 'whatsapp-channel-follow',
     'static-banner-7d': 'static-banner-ad-7d',
   };
@@ -582,6 +623,7 @@ export enum DailyLimitGroup {
   FB_VIDEO_120S = 'FB_VIDEO_120S',
   WHATSAPP_FOLLOW = 'WHATSAPP_FOLLOW',
   GOOGLE_SEARCH_CTR = 'GOOGLE_SEARCH_CTR',
+  TRUSTPILOT_REVIEW = 'TRUSTPILOT_REVIEW',
 }
 
 export const DAILY_LIMIT_GROUP_META: Record<
@@ -601,6 +643,7 @@ export const DAILY_LIMIT_GROUP_META: Record<
   [DailyLimitGroup.FB_VIDEO_120S]: { label: 'FB Video Clip', maxPerDay: 10, maxDailyEarningsPkr: 100 },
   [DailyLimitGroup.WHATSAPP_FOLLOW]: { label: 'WhatsApp Follow', maxPerDay: 6, maxDailyEarningsPkr: 120 },
   [DailyLimitGroup.GOOGLE_SEARCH_CTR]: { label: 'Search CTR', maxPerDay: 20, maxDailyEarningsPkr: 200 },
+  [DailyLimitGroup.TRUSTPILOT_REVIEW]: { label: 'Trustpilot Review', maxPerDay: 10, maxDailyEarningsPkr: 300 },
 };
 
 export function defaultUserShareForGroup(group: DailyLimitGroup): number {
@@ -621,6 +664,7 @@ export enum TaskCategory {
   WHATSAPP = 'WHATSAPP',
   GOOGLE_MAPS = 'GOOGLE_MAPS',
   GOOGLE_CTR = 'GOOGLE_CTR',
+  TRUSTPILOT = 'TRUSTPILOT',
 }
 
 export const TASK_CATEGORY_META: Record<
@@ -638,6 +682,7 @@ export const TASK_CATEGORY_META: Record<
   [TaskCategory.WHATSAPP]: { titleEn: 'WhatsApp Follow', titleUr: 'واٹس ایپ فالو', brandColor: '#25D366' },
   [TaskCategory.GOOGLE_MAPS]: { titleEn: 'Maps Review', titleUr: 'گوگل میپس ریویو', brandColor: '#22C55E' },
   [TaskCategory.GOOGLE_CTR]: { titleEn: 'Search CTR', titleUr: 'گوگل سرچ', brandColor: '#38BDF8' },
+  [TaskCategory.TRUSTPILOT]: { titleEn: 'Trustpilot', titleUr: 'ٹرسٹ پائلٹ ریویو', brandColor: '#00B67A' },
 };
 
 export interface EarningTask {
@@ -1067,9 +1112,10 @@ const SERVICE_ID_ALIAS_GROUPS: readonly (readonly string[])[] = [
   ['app-install-normal', 'app-install', 'app-installs', 'app-download', 'app-downloads'],
   // Play Store Testing
   ['play-store-launching-pack', 'play-store-tester', 'play-store-testers', 'play-store-testing', 'play-tester'],
-  // Google Maps & Search CTR
+  // Google Maps, Search CTR & Trustpilot
   ['google-maps-review', 'gmaps-review', 'maps-review'],
   ['google-search-ctr', 'google-ctr', 'search-ctr'],
+  ['trustpilot-reviews', 'trustpilot-review', 'tp-reviews', 'tp-review', 'trustpilot'],
 ];
 
 function normalizeRateKey(raw?: string | null): string {
@@ -1129,6 +1175,7 @@ function inferCanonicalPlatform(
   if (combined.includes('app') || category === TaskCategory.APP_DOWNLOAD) return 'app';
   if (combined.includes('map')) return 'google_maps';
   if (combined.includes('ctr') || combined.includes('search')) return 'google_search';
+  if (combined.includes('trustpilot') || category === TaskCategory.TRUSTPILOT) return 'trustpilot';
   return '';
 }
 
@@ -1370,6 +1417,7 @@ export interface PlatformFeatureFlags {
   withdrawals: boolean;
   referrals: boolean;
   dailyBonus: boolean;
+  escrow: boolean;
 }
 
 export interface PlatformBankDetails {
@@ -1390,6 +1438,9 @@ export interface PlatformMainSettings {
   visibleSections: string[];
   hiddenServices: string[];
   ownerEmails: string[];
+  escrowEnabled: boolean;
+  escrowBuyerFeePct: number;
+  escrowSellerFeePct: number;
 }
 
 export const DEFAULT_FEATURE_FLAGS: PlatformFeatureFlags = {
@@ -1400,6 +1451,7 @@ export const DEFAULT_FEATURE_FLAGS: PlatformFeatureFlags = {
   withdrawals: true,
   referrals: true,
   dailyBonus: true,
+  escrow: true,
 };
 
 export const DEFAULT_PLATFORM_MAIN_SETTINGS: PlatformMainSettings = {
@@ -1413,6 +1465,189 @@ export const DEFAULT_PLATFORM_MAIN_SETTINGS: PlatformMainSettings = {
   visibleSections: [],
   hiddenServices: [],
   ownerEmails: DEFAULT_OWNER_EMAILS,
+  escrowEnabled: true,
+  escrowBuyerFeePct: 5,
+  escrowSellerFeePct: 5,
 };
+
+// --- UNIVERSAL P2P ESCROW MARKETPLACE ("Buy & Sell Anything Safely") ---
+
+export enum EscrowCategory {
+  ALL = 'ALL',
+  YOUTUBE_CHANNEL = 'YOUTUBE_CHANNEL',
+  WHATSAPP_CHANNEL = 'WHATSAPP_CHANNEL',
+  SOCIAL_ACCOUNT = 'SOCIAL_ACCOUNT',
+  WEBSITE_APP_DOMAIN = 'WEBSITE_APP_DOMAIN',
+  GAMING_ID = 'GAMING_ID',
+  DIGITAL_PRODUCT = 'DIGITAL_PRODUCT',
+  OTHER_CUSTOM = 'OTHER_CUSTOM',
+}
+
+export const ESCROW_CATEGORY_META: Record<
+  EscrowCategory,
+  { label: string; shortLabel: string; color: string }
+> = {
+  [EscrowCategory.ALL]: { label: 'All Categories', shortLabel: 'All', color: '#34D399' },
+  [EscrowCategory.YOUTUBE_CHANNEL]: { label: 'YouTube Channel', shortLabel: 'YouTube', color: '#EF4444' },
+  [EscrowCategory.WHATSAPP_CHANNEL]: { label: 'WhatsApp Channel', shortLabel: 'WhatsApp', color: '#25D366' },
+  [EscrowCategory.SOCIAL_ACCOUNT]: { label: 'TikTok / IG / FB Account', shortLabel: 'Social Acct', color: '#06B6D4' },
+  [EscrowCategory.WEBSITE_APP_DOMAIN]: { label: 'Website / App / Domain', shortLabel: 'Web / App', color: '#38BDF8' },
+  [EscrowCategory.GAMING_ID]: { label: 'Gaming ID / Account', shortLabel: 'Gaming ID', color: '#A855F7' },
+  [EscrowCategory.DIGITAL_PRODUCT]: { label: 'Digital Product / Service', shortLabel: 'Digital', color: '#F59E0B' },
+  [EscrowCategory.OTHER_CUSTOM]: { label: 'Other / Custom Online Item', shortLabel: 'Other', color: '#94A3B8' },
+};
+
+export const ESCROW_BUYER_FEE_RATE = 0.05; // Default 5% Buyer Escrow Fee
+export const ESCROW_SELLER_FEE_RATE = 0.05; // Default 5% Seller Escrow Fee (Total 10% Platform Commission)
+
+/**
+ * Normalizes a Bank / JazzCash / EasyPaisa Transaction ID (TID) for global duplicate locking
+ * in `usedTransactionIds/{normalizedTid}` across escrow deals and campaigns.
+ */
+export function normalizeTransactionId(rawTid: string): string {
+  return (rawTid || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 100);
+}
+
+export function clampEscrowFeePct(rawPct: unknown, fallbackPct = 5): number {
+  const num = typeof rawPct === 'number' ? rawPct : Number(rawPct);
+  if (!Number.isFinite(num) || num < 0 || num > 25) return fallbackPct;
+  return Math.round(num * 100) / 100;
+}
+
+export interface EscrowFeeBreakdown {
+  askingPricePKR: number;
+  buyerFeePct: number;
+  sellerFeePct: number;
+  buyerFeePKR: number;
+  sellerFeePKR: number;
+  totalBuyerPaidPKR: number;
+  sellerNetPayoutPKR: number;
+  adminCommissionPKR: number;
+}
+
+export function calculateEscrowBreakdown(
+  rawAskingPKR: number,
+  rawBuyerFeePct = 5,
+  rawSellerFeePct = 5
+): EscrowFeeBreakdown {
+  const safe = Number.isFinite(rawAskingPKR) && rawAskingPKR > 0 ? Math.round(rawAskingPKR * 100) / 100 : 0;
+  const buyerFeePct = clampEscrowFeePct(rawBuyerFeePct, 5);
+  const sellerFeePct = clampEscrowFeePct(rawSellerFeePct, 5);
+  const buyerFeePKR = Math.round(safe * (buyerFeePct / 100) * 100) / 100;
+  const sellerFeePKR = Math.round(safe * (sellerFeePct / 100) * 100) / 100;
+  const totalBuyerPaidPKR = Math.round((safe + buyerFeePKR) * 100) / 100;
+  const sellerNetPayoutPKR = Math.round(Math.max(0, safe - sellerFeePKR) * 100) / 100;
+  const adminCommissionPKR = Math.round((buyerFeePKR + sellerFeePKR) * 100) / 100;
+  return {
+    askingPricePKR: safe,
+    buyerFeePct,
+    sellerFeePct,
+    buyerFeePKR,
+    sellerFeePKR,
+    totalBuyerPaidPKR,
+    sellerNetPayoutPKR,
+    adminCommissionPKR,
+  };
+}
+
+export type MarketplaceListingStatus = 'PENDING_REVIEW' | 'ACTIVE' | 'SOLD' | 'REJECTED';
+
+export interface MarketplaceListing {
+  id: string;
+  sellerUid: string;
+  sellerName: string;
+  sellerEmail: string;
+  category: Exclude<EscrowCategory, EscrowCategory.ALL>;
+  title: string;
+  specs: string;
+  askingPricePKR: number;
+  sellerFeePKR: number;
+  sellerNetPayoutPKR: number;
+  previewUrl?: string;
+  description: string;
+  proofImageUrl: string;
+  status: MarketplaceListingStatus;
+  rejectionReason?: string;
+  createdAtMillis: number;
+  updatedAtMillis: number;
+}
+
+export type EscrowDealStatus =
+  | 'PAYMENT_VERIFYING'
+  | 'ESCROW_HELD'
+  | 'DELIVERED'
+  | 'COMPLETED'
+  | 'DISPUTED'
+  | 'REFUNDED'
+  | 'CANCELLED';
+
+export type EscrowPaymentSource = 'BANK_TRANSFER' | 'WALLET_BALANCE';
+
+export interface EscrowDeal {
+  id: string;
+  dealType: 'LISTING' | 'DIRECT_PRIVATE';
+  listingId?: string;
+  category: Exclude<EscrowCategory, EscrowCategory.ALL>;
+  title: string;
+  deliveryTerms: string;
+  previewUrl?: string;
+  buyerUid: string;
+  buyerName: string;
+  buyerEmail: string;
+  sellerUid?: string;
+  sellerName: string;
+  sellerEmail: string;
+  askingPricePKR: number;
+  buyerFeePct?: number;
+  sellerFeePct?: number;
+  buyerFeePKR: number;
+  sellerFeePKR: number;
+  totalBuyerPaidPKR: number;
+  sellerNetPayoutPKR: number;
+  adminCommissionPKR: number;
+  paymentSource: EscrowPaymentSource;
+  paymentMethod: string;
+  transactionId: string;
+  normalizedTid?: string;
+  senderAccountTitle: string;
+  senderAccountNumber: string;
+  paymentProofImage?: string;
+  deliveryProofImage?: string;
+  deliveryNote?: string;
+  disputeReason?: string;
+  appealReason?: string;
+  appealProofImage?: string;
+  appealSubmittedAtMillis?: number;
+  disputeRaisedByUid?: string;
+  disputeRaisedByRole?: 'buyer' | 'seller';
+  status: EscrowDealStatus;
+  settled?: boolean;
+  sellerCredited: boolean;
+  commissionRecorded: boolean;
+  creditedToOwnerAccount: string;
+  orderCreatedAtMillis?: number;
+  deliveryDeadlineAtMillis?: number;
+  deliveredAtMillis?: number;
+  createdAtMillis: number;
+  updatedAtMillis: number;
+  completedAtMillis?: number;
+}
+
+export interface EscrowChatMessage {
+  id: string;
+  dealId: string;
+  senderUid: string;
+  senderName: string;
+  senderEmail: string;
+  senderRole: 'buyer' | 'seller' | 'admin' | 'system';
+  text: string;
+  attachmentUrl?: string;
+  createdAtMillis: number;
+}
+
 
 

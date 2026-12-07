@@ -25,6 +25,7 @@ import {
   CampaignTypeConfig,
   ClientCampaign,
   isAdminGiftCampaignDisplay,
+  isValidTrustpilotReviewUrl,
   LOCKED_OFFICIAL_GATEWAYS,
   MASTER_BOOST_FEE_PKR,
   MAX_MULTI_VIDEO_LINKS,
@@ -137,6 +138,15 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
       onNotify('Barah-e-karam valid target link / URL darj karein (e.g. https://...)');
       return;
     }
+    if (
+      activePlanConfig.serviceId.toLowerCase() === 'trustpilot-reviews' &&
+      !isValidTrustpilotReviewUrl(urls[0])
+    ) {
+      onNotify(
+        'Please enter a valid Trustpilot business review URL (e.g. https://www.trustpilot.com/review/yourbusiness.com).'
+      );
+      return;
+    }
     if (targetCount < activePlanConfig.minQuantity) {
       onNotify(`Minimum quantity is ${activePlanConfig.minQuantity} ${activePlanConfig.unitLabel}`);
       return;
@@ -179,7 +189,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
           <div>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-400/15 border border-emerald-400/40 text-emerald-300 text-[11px] font-extrabold">
               <Rocket className="w-3.5 h-3.5" />
-              20 ORGANIC GROWTH SERVICES
+              21 ORGANIC GROWTH SERVICES
             </span>
             <h2 className="text-lg sm:text-xl font-extrabold text-white mt-2">
               Promote Your Channel, App, or Brand
@@ -376,6 +386,14 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                   className="w-full h-11 pl-10 pr-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-sm text-white placeholder:text-slate-500"
                 />
               </div>
+              {selectedType.serviceId === 'trustpilot-reviews' &&
+                targetUrl.trim().length > 0 &&
+                !isValidTrustpilotReviewUrl(targetUrl) && (
+                  <p className="mt-1.5 text-[11px] font-semibold text-amber-300 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    Enter a valid Trustpilot URL (e.g. https://www.trustpilot.com/review/yourbusiness.com)
+                  </p>
+                )}
             </div>
           )}
 
@@ -546,7 +564,18 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
             <button
               type="button"
               disabled={isSuspended}
-              onClick={onOpenPaymentModal}
+              onClick={() => {
+                if (
+                  activePlanConfig.serviceId.toLowerCase() === 'trustpilot-reviews' &&
+                  !isValidTrustpilotReviewUrl(targetUrls[0] || targetUrl)
+                ) {
+                  onNotify(
+                    'Please enter a valid Trustpilot business review URL (e.g. https://www.trustpilot.com/review/yourbusiness.com).'
+                  );
+                  return;
+                }
+                onOpenPaymentModal();
+              }}
               className="w-full h-12 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] font-extrabold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
             >
               <Wallet className="w-4 h-4" />

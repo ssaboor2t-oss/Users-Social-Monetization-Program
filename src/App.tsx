@@ -4,6 +4,7 @@ import {
   BadgeCheck,
   Briefcase,
   CheckCircle2,
+  Handshake,
   Headphones,
   Info,
   Megaphone,
@@ -38,6 +39,11 @@ const AuthScreen = lazy(() =>
 const CreateCampaignScreen = lazy(() =>
   import('./components/CreateCampaignScreen').then((m) => ({ default: m.CreateCampaignScreen }))
 );
+const EscrowMarketplaceScreen = lazy(() =>
+  import('./components/EscrowMarketplaceScreen').then((m) => ({
+    default: m.EscrowMarketplaceScreen,
+  }))
+);
 const SupportHubScreen = lazy(() =>
   import('./components/SupportHubScreen').then((m) => ({ default: m.SupportHubScreen }))
 );
@@ -57,7 +63,7 @@ const LazyScreenFallback: React.FC<{ fullScreen?: boolean }> = ({ fullScreen = f
   </div>
 );
 
-type AppTab = 'EARN' | 'PROMOTE' | 'TEAM' | 'WALLET_SUPPORT';
+type AppTab = 'EARN' | 'PROMOTE' | 'ESCROW' | 'TEAM' | 'WALLET_SUPPORT';
 
 interface ActiveSession {
   uid: string;
@@ -341,7 +347,7 @@ export const App: React.FC = () => {
     userEmail: activeSession?.email ?? null,
     deviceId,
     isFirebaseUser: Boolean(activeSession?.isFirebaseUser),
-    activeSection: currentTab,
+    activeSection: currentTab === 'ESCROW' ? 'WALLET_SUPPORT' : currentTab,
   });
 
   const normalizedSessionEmail = (activeSession?.email || '').trim().toLowerCase();
@@ -640,6 +646,15 @@ export const App: React.FC = () => {
       enabled: earn.platformSettings.featureFlags.packages !== false,
     },
     {
+      id: 'ESCROW',
+      label: 'Buy & Sell',
+      Icon: Handshake,
+      keys: ['escrow', 'marketplace', 'buy_sell'],
+      enabled:
+        earn.platformSettings.escrowEnabled !== false &&
+        earn.platformSettings.featureFlags.escrow !== false,
+    },
+    {
       id: 'TEAM',
       label: 'My Team',
       Icon: Users,
@@ -716,7 +731,7 @@ export const App: React.FC = () => {
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{label}</span>
+                  <span>{id === 'ESCROW' ? 'Buy & Sell (Escrow)' : label}</span>
                 </button>
               );
             })}
@@ -915,6 +930,28 @@ export const App: React.FC = () => {
           </Suspense>
         )}
 
+        {currentTab === 'ESCROW' &&
+          (isOwner ||
+            (earn.platformSettings.escrowEnabled !== false &&
+              earn.platformSettings.featureFlags.escrow !== false &&
+              !hiddenSet.has('escrow'))) && (
+          <Suspense fallback={<LazyScreenFallback />}>
+            <EscrowMarketplaceScreen
+              currentUid={activeSession.uid}
+              currentUserName={activeSession.displayName}
+              currentUserEmail={activeSession.email}
+              isFirebaseUser={activeSession.isFirebaseUser}
+              isOwner={isOwner}
+              isSuspended={isSuspended}
+              availableBalancePkr={earn.walletState.balancePkr}
+              gateways={earn.platformSettings.gateways}
+              buyerFeePct={earn.platformSettings.escrowBuyerFeePct}
+              sellerFeePct={earn.platformSettings.escrowSellerFeePct}
+              onNotify={showToast}
+            />
+          </Suspense>
+        )}
+
         {currentTab === 'WALLET_SUPPORT' && (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2 px-1">
@@ -957,12 +994,12 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* Mobile-First Fixed 4-Tab Bottom Navigation Bar */}
+      {/* Mobile-First Fixed Bottom Navigation Bar */}
       <nav
         aria-label="Mobile Primary Navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#070D19]/95 backdrop-blur-xl border-t border-white/[0.09] pb-[env(safe-area-inset-bottom)] shadow-2xl"
       >
-        <div className="grid grid-cols-4 h-16 px-1">
+        <div className={`grid h-16 px-1 ${navItems.length >= 5 ? 'grid-cols-5' : 'grid-cols-4'}`}>
           {navItems.map(({ id, label, Icon }) => {
             const active = currentTab === id;
             return (
