@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Download, Monitor, RefreshCw, Smartphone, Sparkles } from 'lucide-react';
 import { DEFAULT_RELEASE_LINKS, ReleaseLinksConfig } from '../types/models';
 import { APP_VERSION } from '../version';
-import { openExternalCampaignUrl } from '../utils/externalLinks';
+import { isAndroidNativeOrWebView, openExternalCampaignUrl } from '../utils/externalLinks';
 
 const FALLBACK_ANDROID_APK_URL =
   'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/download/latest-build/BossSocial.apk';
@@ -107,15 +107,34 @@ export const NativeAppDownloads: React.FC<NativeAppDownloadsProps> = ({
     if (onNotify) {
       onNotify(
         type === 'android'
-          ? `Android APK (v${releaseLinks.version || APP_VERSION}) download start ho rahi hai...`
+          ? `Android APK (v${releaseLinks.version || APP_VERSION}) download browser mein khul rahi hai...`
           : `Windows Setup (.exe) download start ho rahi hai...`
       );
     }
 
-    // 1. Open via robust external URL launcher so Android APK / Windows Electron / Web opens direct download cleanly
+    // On mobile Android APK / Web, force open via external browser / Intent.ACTION_VIEW so download manager handles .apk file
+    if (type === 'android' && isAndroidNativeOrWebView()) {
+      const capWin = window as unknown as {
+        BossSocialNative?: { openUrl?: (u: string) => boolean };
+      };
+      if (typeof capWin.BossSocialNative?.openUrl === 'function') {
+        try {
+          capWin.BossSocialNative.openUrl(url);
+          return;
+        } catch {
+          // fallback
+        }
+      }
+      try {
+        window.open(url, '_system', 'noopener,noreferrer');
+        return;
+      } catch {
+        // fallback
+      }
+    }
+
     void openExternalCampaignUrl(url).then((opened) => {
       if (!opened) {
-        // 2. Direct anchor click fallback
         const link = document.createElement('a');
         link.href = url;
         link.setAttribute('download', type === 'android' ? 'BossSocial.apk' : 'BossSocial-Setup.exe');
