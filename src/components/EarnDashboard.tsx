@@ -407,27 +407,27 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
               </div>
 
               {/* Row 2: Balance + Inline Withdraw CTA (Compact Mobile Layout) */}
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-baseline gap-2">
-                    <span className="text-2xl sm:text-4xl font-extrabold font-mono text-white tracking-tight tabular-nums">
+                  <div className="flex items-baseline gap-2 flex-nowrap overflow-x-auto">
+                    <span className="text-2xl sm:text-3xl font-extrabold font-mono text-white tracking-tight tabular-nums whitespace-nowrap shrink-0">
                       {formatPkrFixed(walletState.balancePkr)}
                     </span>
                     {walletState.pendingEarningsPkr > 0 && (
-                      <span className="text-[11px] font-bold text-amber-300 tabular-nums">
+                      <span className="text-[11px] font-bold text-amber-300 tabular-nums whitespace-nowrap shrink-0">
                         +{formatPkr(walletState.pendingEarningsPkr)} pending
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-300/90 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                    <span>
+                  <p className="text-[11px] text-slate-300/90 mt-0.5 flex items-center gap-x-1.5 whitespace-nowrap overflow-x-auto">
+                    <span className="whitespace-nowrap">
                       Lifetime:{' '}
                       <span className="text-white font-bold font-mono tabular-nums">
                         {formatPkrFixed(walletState.totalLifetimeEarnedPkr)}
                       </span>
                     </span>
-                    <span aria-hidden="true" className="text-slate-500">·</span>
-                    <span>
+                    <span aria-hidden="true" className="text-slate-500">•</span>
+                    <span className="whitespace-nowrap">
                       Tasks:{' '}
                       <span className="text-emerald-300 font-bold tabular-nums">
                         {walletState.completedTasksCount}
@@ -435,8 +435,8 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                     </span>
                     {walletState.unfollowPenaltyCount > 0 && (
                       <>
-                        <span aria-hidden="true" className="text-slate-500">·</span>
-                        <span>
+                        <span aria-hidden="true" className="text-slate-500">•</span>
+                        <span className="whitespace-nowrap">
                           Fines:{' '}
                           <span className="text-red-400 font-bold tabular-nums">
                             {walletState.unfollowPenaltyCount} ({formatPkr(walletState.totalFinesDeductedPkr)})
@@ -447,16 +447,16 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   {onOpenDepositModal && (
                     <button
                       type="button"
                       onClick={onOpenDepositModal}
                       disabled={walletState.isSuspended}
-                      className="min-h-[38px] sm:min-h-[44px] px-3 sm:px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#020617] font-black text-xs inline-flex items-center gap-1.5 shadow-lg shadow-amber-500/20 transition cursor-pointer whitespace-nowrap"
+                      className="px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#020617] font-black text-xs inline-flex items-center gap-1 shadow-md shadow-amber-500/20 transition cursor-pointer whitespace-nowrap"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{sectionMode === 'WALLET' ? 'Add Funds (Deposit)' : 'Add Funds'}</span>
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>{sectionMode === 'WALLET' ? 'Add Funds to Wallet' : 'Add Funds'}</span>
                     </button>
                   )}
 
@@ -465,11 +465,11 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                     onClick={onOpenWithdrawalSheet}
                     disabled={walletState.isSuspended || !isWithdrawalUnlocked}
                     title={isWithdrawalUnlocked ? 'Open PKR Withdrawal' : WITHDRAWAL_LOCK_NOTICE_UR}
-                    className={`min-h-[38px] sm:min-h-[44px] px-3.5 sm:px-5 py-2 rounded-xl font-extrabold text-xs flex items-center gap-1.5 transition shrink-0 whitespace-nowrap ${
+                    className={`px-3 py-2 rounded-xl font-extrabold text-xs flex items-center gap-1.5 transition shrink-0 whitespace-nowrap ${
                       !isWithdrawalUnlocked || walletState.isSuspended
                         ? 'bg-[#0F172A]/85 border border-amber-400/45 text-amber-300 opacity-90 cursor-not-allowed'
                         : walletState.balancePkr >= MASTER_MIN_WITHDRAWAL_PKR
-                          ? 'bg-gradient-to-r from-emerald-400 to-[#10B981] hover:from-emerald-300 hover:to-emerald-400 text-[#020617] shadow-lg shadow-emerald-500/25 cursor-pointer'
+                          ? 'bg-gradient-to-r from-emerald-400 to-[#10B981] hover:from-emerald-300 hover:to-emerald-400 text-[#020617] shadow-md shadow-emerald-500/25 cursor-pointer'
                           : 'bg-white/10 hover:bg-white/15 border border-white/20 text-white cursor-pointer'
                     }`}
                   >

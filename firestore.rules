@@ -1,0 +1,719 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // DEFAULT DENY — Zero unauthenticated or unlisted collection access
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // CORE AUTH & ROLE HELPERS
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function authEmail() {
+      return isSignedIn() && request.auth.token.email is string
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function isOwnerEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'ssaboor2t@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isOwnerEmail()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || (isSignedIn()
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
+    }
+
+    function isSelf(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isSelfDocId(docId) {
+      return isSignedIn() && (docId == request.auth.uid || docId == ('usr_' + request.auth.uid));
+    }
+
+    function nonNegNum(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function posNum(val) {
+      return (val is int || val is float) && val > 0;
+    }
+
+    function safeStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function nonEmptyStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidEmailStr(val) {
+      return val is string && val.size() >= 5 && val.size() <= 160 && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    // Strict check: only allow Buyer to credit Seller wallet atomically when settling a valid escrow deal
+    function isBuyerSettlingEscrowCredit(targetDocId) {
+      return isSignedIn()
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['balancePKR', 'lastEscrowDealId', 'updatedAt'])
+        && request.resource.data.lastEscrowDealId is string
+        && request.resource.data.lastEscrowDealId.size() >= 6
+        && request.resource.data.lastEscrowDealId.size() <= 128
+        && exists(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId))
+        && get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.buyerUid == request.auth.uid
+        && get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.sellerUid == targetDocId
+        && get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.sellerUid != request.auth.uid
+        && get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.settled == false
+        && get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.sellerCredited == false
+        && (get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.status == 'ESCROW_HELD'
+            || get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.status == 'DELIVERED')
+        && getAfter(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.status == 'COMPLETED'
+        && getAfter(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.settled == true
+        && nonNegNum(request.resource.data.balancePKR)
+        && request.resource.data.balancePKR <= (resource.data.get('balancePKR', 0)
+            + get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.sellerNetPayoutPKR
+            + 0.01);
+    }
+
+    // Self balance update: users may NEVER increase their own balancePKR or returnVoucherBalancePKR
+    function noSelfBalanceInflation() {
+      return (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['balancePKR'])
+              || (nonNegNum(request.resource.data.balancePKR)
+                  && request.resource.data.balancePKR <= resource.data.get('balancePKR', 0)))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['returnVoucherBalancePKR'])
+              || (nonNegNum(request.resource.data.returnVoucherBalancePKR)
+                  && request.resource.data.returnVoucherBalancePKR <= resource.data.get('returnVoucherBalancePKR', 0)))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['pendingBalancePKR'])
+              || (nonNegNum(request.resource.data.pendingBalancePKR)
+                  && request.resource.data.pendingBalancePKR <= resource.data.get('pendingBalancePKR', 0)))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['totalEarnedPKR'])
+              || request.resource.data.totalEarnedPKR == resource.data.get('totalEarnedPKR', 0));
+    }
+
+    function noPrivilegeEscalation() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'role',
+        'isAdmin',
+        'isOwner',
+        'isSuspended',
+        'isBanned',
+        'goldenCardTier',
+        'goldenCardDiscountPct',
+        'goldenCardShoppingLimitPKR',
+        'referredUsersCount',
+        'referredBuyersCount',
+        'referralEarningsPKR',
+        'totalEarnedPKR',
+        'bonusUnlocked'
+      ]);
+    }
+
+    // =========================================================================
+    // CONNECTION TEST DOC
+    // =========================================================================
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow read, write: if isAdmin();
+    }
+
+    // =========================================================================
+    // ADMINS COLLECTION
+    // =========================================================================
+    match /admins/{adminUid} {
+      allow get: if isSelf(adminUid) || isAdmin();
+      allow read, write: if isAdmin();
+    }
+
+    // =========================================================================
+    // PLATFORM CONFIG, LIVE RATES & PUBLIC SETTINGS (Read-Only for Users)
+    // =========================================================================
+    match /platformSettings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /platformConfig/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /pricingCatalog/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /rates/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /configs/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // =========================================================================
+    // PII-FREE LIVE PRESENCE MIRROR (Throttled 90s heartbeat in Buy & Sell)
+    // =========================================================================
+    match /userPresence/{uid} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      allow create, update: if isSelf(uid)
+        && request.resource.data.keys().hasOnly(['uid', 'isOnline', 'lastSeenAt', 'updatedAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.isOnline is bool;
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // USERS & USER ACCOUNTS (Strictly Private to Owner + Admin)
+    // =========================================================================
+    match /users/{userId} {
+      allow read, write: if isAdmin();
+      allow get: if isSelfDocId(userId);
+      allow list: if false;
+      allow create: if isSelfDocId(userId)
+        && request.resource.data.get('role', 'user') == 'user'
+        && request.resource.data.get('isAdmin', false) == false
+        && request.resource.data.get('balancePKR', 0) == 0
+        && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
+        && request.resource.data.get('goldenCardDiscountPct', 0) == 0
+        && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0;
+      allow update: if (isSelfDocId(userId) && noPrivilegeEscalation() && noSelfBalanceInflation())
+        || isBuyerSettlingEscrowCredit(userId);
+      allow delete: if false;
+    }
+
+    match /userAccounts/{accountId} {
+      allow read, write: if isAdmin();
+      allow get: if isSelfDocId(accountId);
+      allow list: if false;
+      allow create: if isSelfDocId(accountId)
+        && request.resource.data.get('role', 'user') == 'user'
+        && request.resource.data.get('isAdmin', false) == false
+        && request.resource.data.get('balancePKR', 0) == 0
+        && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
+        && request.resource.data.get('goldenCardDiscountPct', 0) == 0
+        && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0;
+      allow update: if (isSelfDocId(accountId) && noPrivilegeEscalation() && noSelfBalanceInflation())
+        || isBuyerSettlingEscrowCredit(accountId);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // USER WALLETS & LEGACY WALLETS
+    // =========================================================================
+    match /userWallets/{uid} {
+      allow read, write: if isAdmin();
+      allow get: if isSelfDocId(uid);
+      allow list: if false;
+      allow create: if isSelfDocId(uid)
+        && request.resource.data.get('balancePKR', 0) == 0
+        && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
+        && request.resource.data.get('pendingBalancePKR', 0) == 0
+        && request.resource.data.get('totalEarnedPKR', 0) == 0;
+      allow update: if (isSelfDocId(uid) && noPrivilegeEscalation() && noSelfBalanceInflation())
+        || isBuyerSettlingEscrowCredit(uid);
+      allow delete: if false;
+    }
+
+    match /wallets/{uid} {
+      allow read, write: if isAdmin();
+      allow get: if isSelfDocId(uid);
+      allow list: if false;
+      allow create: if isSelfDocId(uid)
+        && request.resource.data.get('balancePKR', 0) == 0
+        && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
+        && request.resource.data.get('pendingBalancePKR', 0) == 0
+        && request.resource.data.get('totalEarnedPKR', 0) == 0;
+      allow update: if (isSelfDocId(uid) && noPrivilegeEscalation() && noSelfBalanceInflation())
+        || isBuyerSettlingEscrowCredit(uid);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // WALLET TOP-UPS / DEPOSITS (Admin verifies & credits)
+    // =========================================================================
+    match /walletDeposits/{depositId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'PENDING'
+        && posNum(request.resource.data.amountPKR)
+        && request.resource.data.amountPKR <= 5000000
+        && nonEmptyStr(request.resource.data.transactionId, 3, 120)
+        && (!('screenshotUrl' in request.resource.data) || safeStr(request.resource.data.screenshotUrl, 750000));
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // WITHDRAWALS & PAYOUTS
+    // =========================================================================
+    match /withdrawals/{withdrawalId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn()
+        && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid)
+        && (request.resource.data.status == 'PENDING' || request.resource.data.status == 'pending')
+        && posNum(request.resource.data.amountPKR)
+        && request.resource.data.amountPKR <= 5000000;
+      allow update, delete: if false;
+    }
+
+    match /payouts/{payoutId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn()
+        && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid)
+        && (request.resource.data.status == 'PENDING' || request.resource.data.status == 'pending')
+        && posNum(request.resource.data.amountPKR)
+        && request.resource.data.amountPKR <= 5000000;
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // ANTI-SCAM DUPLICATE TID LOCK & SHA-256 PROOF HASH LOCK
+    // =========================================================================
+    match /usedTransactionIds/{tid} {
+      allow read, write: if isAdmin();
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && !exists(/databases/$(database)/documents/usedTransactionIds/$(tid))
+        && request.resource.data.userId == request.auth.uid
+        && nonEmptyStr(request.resource.data.tid, 3, 120);
+      allow update, delete: if false;
+    }
+
+    match /proofHashes/{hashId} {
+      allow read, write: if isAdmin();
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && !exists(/databases/$(database)/documents/proofHashes/$(hashId))
+        && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // CAMPAIGNS & ACTIVE EARN FEED
+    // =========================================================================
+    match /campaigns/{campaignId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn()
+        && (resource.data.promoterUid == request.auth.uid
+            || resource.data.userId == request.auth.uid
+            || resource.data.status == 'ACTIVE'
+            || resource.data.status == 'LIVE'
+            || resource.data.status == 'APPROVED'
+            || resource.data.status == 'active');
+      allow create: if isSignedIn()
+        && (request.resource.data.promoterUid == request.auth.uid
+            || request.resource.data.userId == request.auth.uid)
+        && (request.resource.data.status == 'PENDING'
+            || request.resource.data.status == 'PENDING_REVIEW'
+            || request.resource.data.status == 'PENDING_APPROVAL'
+            || request.resource.data.status == 'pending')
+        && (!('paymentProofImage' in request.resource.data) || safeStr(request.resource.data.paymentProofImage, 750000));
+      allow update: if isSignedIn()
+        && (resource.data.status == 'ACTIVE' || resource.data.status == 'LIVE' || resource.data.status == 'APPROVED' || resource.data.status == 'active')
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['completedCount', 'remainingCount', 'submissionsCount', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /activeFeedCampaigns/{campaignId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if false;
+    }
+
+    // =========================================================================
+    // TASK SUBMISSIONS (1-User = 1-Task Permanent Lock)
+    // =========================================================================
+    match /taskSubmissions/{submissionId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid
+            || resource.data.earnerUid == request.auth.uid
+            || resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn()
+        && (request.resource.data.userId == request.auth.uid
+            || request.resource.data.earnerUid == request.auth.uid
+            || request.resource.data.uid == request.auth.uid)
+        && (request.resource.data.status == 'PENDING'
+            || request.resource.data.status == 'PENDING_REVIEW'
+            || request.resource.data.status == 'pending')
+        && (!('proofImage' in request.resource.data) || safeStr(request.resource.data.proofImage, 750000))
+        && (!('screenshotUrl' in request.resource.data) || safeStr(request.resource.data.screenshotUrl, 750000));
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // REFERRALS & REFERRAL CODES
+    // =========================================================================
+    match /referralCodes/{code} {
+      allow read, write: if isAdmin();
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && (request.resource.data.uid == request.auth.uid || request.resource.data.userId == request.auth.uid)
+        && !exists(/databases/$(database)/documents/referralCodes/$(code));
+      allow update, delete: if false;
+    }
+
+    match /referrals/{refId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn()
+        && (resource.data.referrerUid == request.auth.uid
+            || resource.data.referredUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.referredUid == request.auth.uid
+        && request.resource.data.referrerUid != request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // OTP VERIFICATION CODES
+    // =========================================================================
+    match /otp_codes/{otpId} {
+      allow read, write: if isAdmin();
+      allow get: if isSignedIn() && (resource.data.uid == request.auth.uid || resource.data.email == authEmail());
+      allow list: if false;
+      allow create, update: if isSignedIn()
+        && (request.resource.data.uid == request.auth.uid || request.resource.data.email == authEmail());
+      allow delete: if isSignedIn() && (resource.data.uid == request.auth.uid || resource.data.email == authEmail());
+    }
+
+    // =========================================================================
+    // 3-MODE LIVE AUCTIONS (WIN GIFTS / BOLI) — Whole Integers 1..500 Only
+    // =========================================================================
+    match /auctions/{auctionId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      allow update: if
+        // 1. Live bid metadata update (atomic with auctionBids creation)
+        (isSignedIn()
+          && resource.data.status == 'LIVE'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'totalBids',
+            'totalBidCount',
+            'participantCount',
+            'lastBidId',
+            'lastBidAt',
+            'lastBidderUid',
+            'lastBidderName',
+            'lastBidAmount',
+            'endsAt',
+            'updatedAt',
+            'highestBidPKR',
+            'currentHighestBid'
+          ]))
+        // 2. Verified winner submits prize delivery/claim details
+        || (isSignedIn()
+          && (resource.data.get('winnerId', '') == request.auth.uid
+              || resource.data.get('winnerUid', '') == request.auth.uid)
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['winnerClaimDetails', 'updatedAt'])
+          && request.resource.data.winnerClaimDetails is map
+          && request.resource.data.winnerClaimDetails.keys()
+              .hasOnly(['name', 'phone', 'address', 'submittedAt'])
+          && nonEmptyStr(request.resource.data.winnerClaimDetails.name, 2, 120)
+          && nonEmptyStr(request.resource.data.winnerClaimDetails.phone, 7, 40)
+          && nonEmptyStr(request.resource.data.winnerClaimDetails.address, 6, 320));
+      allow create, delete: if false;
+    }
+
+    match /auctionBids/{bidId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid
+            || resource.data.ownerUid == request.auth.uid
+            || resource.data.uid == request.auth.uid);
+      // Unlimited integer-only (1..500) bids per user
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid)
+        && nonEmptyStr(request.resource.data.auctionId, 2, 128)
+        && (
+          ('bidAmount' in request.resource.data
+            && request.resource.data.bidAmount is int
+            && request.resource.data.bidAmount >= 1
+            && request.resource.data.bidAmount <= 500)
+          || ('bidAmountPKR' in request.resource.data
+            && request.resource.data.bidAmountPKR is int
+            && request.resource.data.bidAmountPKR >= 1
+            && request.resource.data.bidAmountPKR <= 500)
+        );
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // UNIVERSAL P2P ESCROW MARKETPLACE — LISTINGS (Physical + Digital)
+    // =========================================================================
+    match /marketplaceListings/{listingId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn()
+        && (resource.data.status == 'ACTIVE' || resource.data.sellerUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.sellerUid == request.auth.uid
+        && request.resource.data.status == 'PENDING_REVIEW'
+        && isValidEmailStr(request.resource.data.sellerEmail)
+        && nonEmptyStr(request.resource.data.title, 3, 160)
+        && nonEmptyStr(request.resource.data.description, 5, 2000)
+        && posNum(request.resource.data.askingPricePKR)
+        && request.resource.data.askingPricePKR >= 100
+        && request.resource.data.askingPricePKR <= 50000000
+        && (!('isPhysical' in request.resource.data) || request.resource.data.isPhysical is bool)
+        && (!('proofImageUrl' in request.resource.data) || safeStr(request.resource.data.proofImageUrl, 750000));
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // UNIVERSAL P2P ESCROW DEALS (Strict Anti-Scam State Machine)
+    // =========================================================================
+    function isDealParticipant(data) {
+      return isSignedIn()
+        && (data.buyerUid == request.auth.uid
+            || data.sellerUid == request.auth.uid
+            || (authEmail() != '' && data.sellerEmail is string && data.sellerEmail.lower() == authEmail()));
+    }
+
+    function isDealSeller(data) {
+      return isSignedIn()
+        && data.buyerUid != request.auth.uid
+        && (data.sellerUid == request.auth.uid
+            || (authEmail() != '' && data.sellerEmail is string && data.sellerEmail.lower() == authEmail()));
+    }
+
+    match /escrowDeals/{dealId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isDealParticipant(resource.data);
+
+      // CREATE: Buyer only, strict self-dealing block, optional physical courier address
+      allow create: if isSignedIn()
+        && request.resource.data.buyerUid == request.auth.uid
+        && (!('sellerUid' in request.resource.data) || request.resource.data.sellerUid != request.auth.uid)
+        && isValidEmailStr(request.resource.data.buyerEmail)
+        && isValidEmailStr(request.resource.data.sellerEmail)
+        && request.resource.data.sellerEmail.lower() != request.resource.data.buyerEmail.lower()
+        && (authEmail() == '' || request.resource.data.sellerEmail.lower() != authEmail())
+        && nonEmptyStr(request.resource.data.title, 3, 180)
+        && posNum(request.resource.data.askingPricePKR)
+        && request.resource.data.askingPricePKR >= 100
+        && request.resource.data.askingPricePKR <= 50000000
+        && posNum(request.resource.data.totalBuyerPaidPKR)
+        && request.resource.data.totalBuyerPaidPKR >= request.resource.data.askingPricePKR
+        && posNum(request.resource.data.sellerNetPayoutPKR)
+        && request.resource.data.sellerNetPayoutPKR <= request.resource.data.askingPricePKR
+        && request.resource.data.settled == false
+        && request.resource.data.sellerCredited == false
+        && request.resource.data.commissionRecorded == false
+        && (
+          (request.resource.data.paymentSource == 'BANK_TRANSFER' && request.resource.data.status == 'PAYMENT_VERIFYING')
+          || (request.resource.data.paymentSource == 'WALLET_BALANCE' && request.resource.data.status == 'ESCROW_HELD')
+        )
+        && (!('isPhysical' in request.resource.data) || request.resource.data.isPhysical is bool)
+        && (!('buyerCity' in request.resource.data) || safeStr(request.resource.data.buyerCity, 100))
+        && (!('buyerAddress' in request.resource.data) || safeStr(request.resource.data.buyerAddress, 360))
+        && (!('buyerPhone' in request.resource.data) || safeStr(request.resource.data.buyerPhone, 40))
+        && (!('paymentProofImage' in request.resource.data) || safeStr(request.resource.data.paymentProofImage, 750000));
+
+      // UPDATE: 4 strict, mutually exclusive transitions (NEVER allows PAYMENT_VERIFYING -> ESCROW_HELD by non-admin)
+      allow update: if
+        // 1. Seller binds their sellerUid on a Direct Private deal created by email
+        (isDealSeller(resource.data)
+          && !('sellerUid' in resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sellerUid', 'updatedAt'])
+          && request.resource.data.sellerUid == request.auth.uid)
+
+        // 2. Seller submits one-time handover / courier tracking proof (ESCROW_HELD -> DELIVERED)
+        || (isDealSeller(resource.data)
+          && resource.data.status == 'ESCROW_HELD'
+          && !('deliveredAt' in resource.data)
+          && request.resource.data.status == 'DELIVERED'
+          && request.resource.data.sellerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'sellerUid',
+            'sellerName',
+            'deliveryNote',
+            'deliveryProofImage',
+            'courierName',
+            'trackingId',
+            'courierSlipImage',
+            'status',
+            'deliveredAt',
+            'updatedAt'
+          ])
+          && safeStr(request.resource.data.deliveryNote, 1000)
+          && safeStr(request.resource.data.deliveryProofImage, 750000)
+          && (!('courierName' in request.resource.data) || safeStr(request.resource.data.courierName, 100))
+          && (!('trackingId' in request.resource.data) || safeStr(request.resource.data.trackingId, 120))
+          && (!('courierSlipImage' in request.resource.data) || safeStr(request.resource.data.courierSlipImage, 750000)))
+
+        // 3. Buyer approves & releases payment (ESCROW_HELD / DELIVERED -> COMPLETED, settled once)
+        || (isSignedIn()
+          && resource.data.buyerUid == request.auth.uid
+          && resource.data.settled == false
+          && resource.data.sellerCredited == false
+          && (resource.data.status == 'ESCROW_HELD' || resource.data.status == 'DELIVERED')
+          && request.resource.data.status == 'COMPLETED'
+          && request.resource.data.settled == true
+          && request.resource.data.commissionRecorded == true
+          && request.resource.data.sellerCredited is bool
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status',
+            'settled',
+            'sellerCredited',
+            'commissionRecorded',
+            'completedAt',
+            'updatedAt'
+          ]))
+
+        // 4. Buyer or Seller raises Appeal / Dispute (ESCROW_HELD / DELIVERED -> DISPUTED, freezes funds)
+        || (isDealParticipant(resource.data)
+          && (resource.data.status == 'ESCROW_HELD' || resource.data.status == 'DELIVERED')
+          && request.resource.data.status == 'DISPUTED'
+          && request.resource.data.disputeRaisedByUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status',
+            'disputeReason',
+            'appealReason',
+            'appealSubmittedAt',
+            'appealProofImage',
+            'disputeRaisedByUid',
+            'disputeRaisedByRole',
+            'updatedAt'
+          ])
+          && nonEmptyStr(request.resource.data.disputeReason, 6, 650)
+          && (!('appealProofImage' in request.resource.data) || safeStr(request.resource.data.appealProofImage, 750000)));
+
+      allow delete: if false;
+
+      // In-Order Chat Messages (`escrowDeals/{dealId}/messages/{messageId}`)
+      match /messages/{messageId} {
+        allow read, write: if isAdmin();
+        allow get, list: if exists(/databases/$(database)/documents/escrowDeals/$(dealId))
+          && isDealParticipant(get(/databases/$(database)/documents/escrowDeals/$(dealId)).data);
+        allow create: if isSignedIn()
+          && request.resource.data.senderUid == request.auth.uid
+          && request.resource.data.dealId == dealId
+          && request.resource.data.senderRole in ['buyer', 'seller', 'system']
+          && safeStr(request.resource.data.text, 1200)
+          && (!('attachmentUrl' in request.resource.data) || safeStr(request.resource.data.attachmentUrl, 750000))
+          && (
+            (exists(/databases/$(database)/documents/escrowDeals/$(dealId))
+              && isDealParticipant(get(/databases/$(database)/documents/escrowDeals/$(dealId)).data))
+            || (existsAfter(/databases/$(database)/documents/escrowDeals/$(dealId))
+              && getAfter(/databases/$(database)/documents/escrowDeals/$(dealId)).data.buyerUid == request.auth.uid)
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // ADMIN COMMISSION LEDGER (Created atomically on Buyer Escrow release)
+    // =========================================================================
+    match /adminCommissionLedger/{dealId} {
+      allow read, write: if isAdmin();
+      allow create: if isSignedIn()
+        && !exists(/databases/$(database)/documents/adminCommissionLedger/$(dealId))
+        && request.resource.data.dealId == dealId
+        && request.resource.data.buyerUid == request.auth.uid
+        && request.resource.data.source == 'escrow_marketplace'
+        && exists(/databases/$(database)/documents/escrowDeals/$(dealId))
+        && get(/databases/$(database)/documents/escrowDeals/$(dealId)).data.buyerUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/escrowDeals/$(dealId)).data.status == 'COMPLETED';
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // VERIFIED 5-STAR SELLER REVIEWS (1 Immutable Review Per Completed Deal)
+    // =========================================================================
+    match /sellerReviews/{dealId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn()
+        && !exists(/databases/$(database)/documents/sellerReviews/$(dealId))
+        && exists(/databases/$(database)/documents/escrowDeals/$(dealId))
+        && get(/databases/$(database)/documents/escrowDeals/$(dealId)).data.buyerUid == request.auth.uid
+        && get(/databases/$(database)/documents/escrowDeals/$(dealId)).data.status == 'COMPLETED'
+        && request.resource.data.keys().hasOnly([
+          'sellerUid',
+          'sellerEmail',
+          'buyerUid',
+          'buyerName',
+          'buyerEmail',
+          'rating',
+          'comment',
+          'createdAt'
+        ])
+        && request.resource.data.buyerUid == request.auth.uid
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && safeStr(request.resource.data.comment, 500)
+        && safeStr(request.resource.data.buyerName, 120)
+        && safeStr(request.resource.data.sellerUid, 128)
+        && isValidEmailStr(request.resource.data.sellerEmail);
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // REAL-TIME ORDER NOTIFICATIONS (Instant Seller & Buyer Alerts)
+    // =========================================================================
+    match /notifications/{notifId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid
+            || (authEmail() != '' && resource.data.recipientEmail is string && resource.data.recipientEmail.lower() == authEmail()));
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly([
+          'userId',
+          'recipientEmail',
+          'senderUid',
+          'type',
+          'dealId',
+          'title',
+          'body',
+          'read',
+          'createdAt'
+        ])
+        && request.resource.data.senderUid == request.auth.uid
+        && request.resource.data.read == false
+        && request.resource.data.type in ['ESCROW_NEW_ORDER', 'ESCROW_DELIVERED', 'ESCROW_COMPLETED', 'GENERAL']
+        && nonEmptyStr(request.resource.data.userId, 2, 160)
+        && nonEmptyStr(request.resource.data.title, 2, 140)
+        && nonEmptyStr(request.resource.data.body, 2, 600);
+      allow update: if isSignedIn()
+        && (resource.data.userId == request.auth.uid
+            || (authEmail() != '' && resource.data.recipientEmail is string && resource.data.recipientEmail.lower() == authEmail()))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read is bool;
+      allow delete: if false;
+    }
+  }
+}

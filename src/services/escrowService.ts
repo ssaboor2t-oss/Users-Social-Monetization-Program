@@ -18,6 +18,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { safeNum, safeStr } from '../utils/crypto';
 import {
+  AppNotification,
   calculateEscrowBreakdown,
   EscrowCategory,
   EscrowChatMessage,
@@ -27,6 +28,8 @@ import {
   MarketplaceListing,
   MarketplaceListingStatus,
   normalizeTransactionId,
+  SellerReview,
+  UserPresenceInfo,
 } from '../types/models';
 
 const OWNER_LEDGER_EMAIL = 'ssaboor2t@gmail.com';
@@ -44,6 +47,10 @@ function tsToMillis(val: unknown): number {
 function normalizeEscrowCategory(raw: unknown): Exclude<EscrowCategory, EscrowCategory.ALL> {
   const s = safeStr(raw).toUpperCase();
   const allowed: Array<Exclude<EscrowCategory, EscrowCategory.ALL>> = [
+    EscrowCategory.MOBILE_ELECTRONICS,
+    EscrowCategory.FASHION_SHOES,
+    EscrowCategory.HOME_ACCESSORIES,
+    EscrowCategory.PHYSICAL_CUSTOM,
     EscrowCategory.YOUTUBE_CHANNEL,
     EscrowCategory.WHATSAPP_CHANNEL,
     EscrowCategory.SOCIAL_ACCOUNT,
@@ -52,7 +59,7 @@ function normalizeEscrowCategory(raw: unknown): Exclude<EscrowCategory, EscrowCa
     EscrowCategory.DIGITAL_PRODUCT,
     EscrowCategory.OTHER_CUSTOM,
   ];
-  return (allowed.find((c) => c === s) ?? EscrowCategory.OTHER_CUSTOM);
+  return allowed.find((c) => c === s) ?? EscrowCategory.OTHER_CUSTOM;
 }
 
 function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceListing {
@@ -383,6 +390,10 @@ export async function createEscrowDeal(params: {
   title: string;
   deliveryTerms: string;
   previewUrl?: string;
+  isPhysical?: boolean;
+  buyerCity?: string;
+  buyerAddress?: string;
+  buyerPhone?: string;
   sellerUid?: string;
   sellerName: string;
   sellerEmail: string;
@@ -450,6 +461,22 @@ export async function createEscrowDeal(params: {
   );
   if (breakdown.askingPricePKR < 100) {
     throw new Error('Minimum escrow deal amount is Rs. 100 PKR.');
+  }
+
+  const isPhysicalItem = Boolean(params.isPhysical);
+  const cleanCity = (params.buyerCity || '').trim().slice(0, 80);
+  const cleanAddress = (params.buyerAddress || '').trim().slice(0, 320);
+  const cleanPhone = (params.buyerPhone || '').trim().slice(0, 30);
+  if (isPhysicalItem) {
+    if (cleanCity.length < 2) {
+      throw new Error('Physical saman ke liye apna City (Shehar) zaroor likhein.');
+    }
+    if (cleanAddress.length < 6) {
+      throw new Error('Physical saman ke liye mukammal ghar ka pata (Full Delivery Address) likhein.');
+    }
+    if (cleanPhone.length < 7) {
+      throw new Error('Courier delivery ke liye apna valid Mobile Number likhein.');
+    }
   }
 
   const dealId = `esc_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -585,10 +612,16 @@ export async function createEscrowDeal(params: {
       Date.now() +
         Math.min(336, Math.max(1, Math.round(params.deliveryWindowHours ?? 24))) * 3600 * 1000
     ),
+    isPhysical: isPhysicalItem,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
+  if (isPhysicalItem) {
+    dealPayload.buyerCity = cleanCity;
+    dealPayload.buyerAddress = cleanAddress;
+    dealPayload.buyerPhone = cleanPhone;
+  }
   if (!isWalletPay && normalizedTid) dealPayload.normalizedTid = normalizedTid;
   if (params.listingId) dealPayload.listingId = params.listingId.slice(0, 128);
   if (params.previewUrl?.trim()) dealPayload.previewUrl = params.previewUrl.trim().slice(0, 1000);
@@ -599,6 +632,22 @@ export async function createEscrowDeal(params: {
 
   batch.set(dealRef, dealPayload);
 
+  // Instant Seller Notification in `notifications` collection
+  const cleanSellerUid = (params.sellerUid || '').trim().slice(0, 128);
+  const notifId = `notif_${dealId}_new`;
+  const notifRef = doc(db, 'notifications', notifId);
+  batch.set(notifRef, {
+    userId: cleanSellerUid || `email_${cleanSellerEmail.replace(/[^a-z0-9]/g, '_').slice(0, 80)}`,
+    recipientEmail: cleanSellerEmail,
+    senderUid: buyerUid,
+    type: 'ESCROW_NEW_ORDER',
+    dealId,
+    title: '🔔 New Order Request!',
+    body: `${(params.buyerName || 'Buyer').trim().slice(0, 60)} ne "${params.title.trim().slice(0, 80)}" par Rs. ${breakdown.askingPricePKR.toLocaleString()} ka ${isPhysicalItem ? '📦 Physical (Courier)' : '💻 Online/Digital'} order lagaya hai (${isWalletPay ? 'Payment Locked in Escrow' : 'Payment Verifying'}).`,
+    read: false,
+    createdAt: serverTimestamp(),
+  });
+
   // Initial system timeline message in Deal Room
   const initMsgRef = doc(db, 'escrowDeals', dealId, 'messages', `msg_${dealId}_init`);
   batch.set(initMsgRef, {
@@ -608,7 +657,7 @@ export async function createEscrowDeal(params: {
     senderEmail: cleanBuyerEmail,
     senderRole: 'system',
     text: isWalletPay
-      ? `Escrow started & secured via Wallet Balance (Rs. ${breakdown.totalBuyerPaidPKR.toLocaleString()}). Seller may now deliver the item and upload delivery proof.`
+      ? `Escrow started & secured via Wallet Balance (Rs. ${breakdown.totalBuyerPaidPKR.toLocaleString()}). ${isPhysicalItem ? `📦 Physical Courier Delivery to ${cleanCity}. Seller ab parcel pack kar ke Courier Name, Tracking ID & Slip upload karein.` : '💻 Digital Item — Seller ab handover proof upload karein.'}`
       : `Escrow deal created. Buyer submitted payment proof of Rs. ${breakdown.totalBuyerPaidPKR.toLocaleString()} (TID: ${dealPayload.transactionId}). Waiting for Admin payment verification.`,
     createdAt: serverTimestamp(),
   });
@@ -633,6 +682,8 @@ export async function submitEscrowDeliveryProof(params: {
   deliveryProofImage: string;
   sellerName: string;
   sellerEmail: string;
+  courierName?: string;
+  trackingId?: string;
 }): Promise<void> {
   const uid = requireSignedInUid();
   const cleanEmail = (params.sellerEmail || auth.currentUser?.email || '').trim().toLowerCase();
@@ -649,28 +700,62 @@ export async function submitEscrowDeliveryProof(params: {
     throw new Error('Delivery proof can only be uploaded after payment is held in escrow (ESCROW_HELD).');
   }
 
+  const cleanCourier = (params.courierName || '').trim().slice(0, 80);
+  const cleanTracking = (params.trackingId || '').trim().slice(0, 100);
+  if (params.deal.isPhysical) {
+    if (cleanCourier.length < 2) {
+      throw new Error('Physical saman ke liye Courier Name (e.g. TCS, Leopards, PostEx) likhein.');
+    }
+    if (cleanTracking.length < 3) {
+      throw new Error('Physical saman ke liye Tracking ID / CN Number likhein.');
+    }
+  }
+
   const dealRef = doc(db, 'escrowDeals', params.deal.id);
   const msgId = `msg_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
   const msgRef = doc(db, 'escrowDeals', params.deal.id, 'messages', msgId);
+  const safeImg = params.deliveryProofImage.slice(0, 700000);
 
-  const batch = writeBatch(db);
-  batch.update(dealRef, {
+  const updatePayload: Record<string, unknown> = {
     sellerUid: uid,
     sellerName: (params.sellerName || params.deal.sellerName || 'Seller').trim().slice(0, 120),
     deliveryNote: params.deliveryNote.trim().slice(0, 1000),
-    deliveryProofImage: params.deliveryProofImage.slice(0, 700000),
+    deliveryProofImage: safeImg,
     status: 'DELIVERED',
     deliveredAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (params.deal.isPhysical) {
+    updatePayload.courierName = cleanCourier;
+    updatePayload.trackingId = cleanTracking;
+    updatePayload.courierSlipImage = safeImg;
+  }
+
+  const batch = writeBatch(db);
+  batch.update(dealRef, updatePayload);
   batch.set(msgRef, {
     dealId: params.deal.id,
     senderUid: uid,
     senderName: (params.sellerName || 'Seller').trim().slice(0, 120),
     senderEmail: cleanEmail,
     senderRole: 'seller',
-    text: `Delivery Proof Uploaded: ${params.deliveryNote.trim().slice(0, 500)}`,
-    attachmentUrl: params.deliveryProofImage.slice(0, 700000),
+    text: params.deal.isPhysical
+      ? `📦 Parcel Shipped via ${cleanCourier} | Tracking ID: ${cleanTracking}. Note: ${params.deliveryNote.trim().slice(0, 400)}`
+      : `Delivery Proof Uploaded: ${params.deliveryNote.trim().slice(0, 500)}`,
+    attachmentUrl: safeImg,
+    createdAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'notifications', `notif_${params.deal.id}_deliv`), {
+    userId: params.deal.buyerUid,
+    recipientEmail: params.deal.buyerEmail,
+    senderUid: uid,
+    type: 'ESCROW_DELIVERED',
+    dealId: params.deal.id,
+    title: params.deal.isPhysical ? '📦 Parcel Shipped!' : '✅ Order Delivered!',
+    body: params.deal.isPhysical
+      ? `"${params.deal.title.slice(0, 70)}" ${cleanCourier} (Tracking: ${cleanTracking}) se bhej diya gaya hai. Receive kar ke check karein.`
+      : `Seller ne "${params.deal.title.slice(0, 70)}" ka handover proof upload kar diya hai. Tasalli kar ke Approve & Done karein.`,
+    read: false,
     createdAt: serverTimestamp(),
   });
 
@@ -971,69 +1056,208 @@ export async function submitSellerReview(params: {
 }): Promise<void> {
   const buyerUid = requireSignedInUid();
   const rating = Math.min(5, Math.max(1, Math.round(params.rating)));
+  const cleanComment = params.comment.trim().slice(0, 500);
   const reviewRef = doc(db, 'sellerReviews', params.dealId);
   await setDoc(reviewRef, {
-    sellerUid: params.sellerUid,
-    sellerEmail: params.sellerEmail.trim().toLowerCase(),
+    sellerUid: (params.sellerUid || '').trim().slice(0, 128),
+    sellerEmail: params.sellerEmail.trim().toLowerCase().slice(0, 160),
     buyerUid,
-    buyerName: params.buyerName.trim().slice(0, 120),
-    buyerEmail: params.buyerEmail.trim().toLowerCase(),
+    buyerName: (params.buyerName || 'Buyer').trim().slice(0, 120),
+    buyerEmail: (params.buyerEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160),
     rating,
-    comment: params.comment.trim().slice(0, 500),
+    comment: cleanComment || `${rating}-Star Verified Escrow Experience`,
     createdAt: serverTimestamp(),
   });
 }
 
-export function observeSellerReviews(
-  sellerUid: string | undefined,
-  onReviews: (reviews: Array<{ id: string; rating: number; comment: string; buyerName: string; createdAtMillis: number }>) => void
+/**
+ * Single quota-friendly listener for all marketplace seller reviews (bounded to 200).
+ * Used to compute live Seller Star Ratings, sort top-rated listings first, and check if a buyer rated a deal.
+ */
+export function observeAllSellerReviews(
+  onReviews: (reviews: SellerReview[]) => void
 ): Unsubscribe {
-  if (!sellerUid) {
+  if (!auth.currentUser?.uid) {
     onReviews([]);
     return () => {};
   }
   return onSnapshot(
-    query(collection(db, 'sellerReviews'), where('sellerUid', '==', sellerUid), limit(50)),
+    query(collection(db, 'sellerReviews'), orderBy('createdAt', 'desc'), limit(200)),
     (snap) => {
-      const list = snap.docs.map((d) => {
+      const list: SellerReview[] = snap.docs.map((d) => {
         const raw = d.data();
         return {
           id: d.id,
-          rating: safeNum(raw.rating, 5),
-          comment: safeStr(raw.comment),
+          sellerUid: safeStr(raw.sellerUid),
+          sellerEmail: safeStr(raw.sellerEmail).toLowerCase(),
+          buyerUid: safeStr(raw.buyerUid),
           buyerName: safeStr(raw.buyerName, 'Buyer'),
+          buyerEmail: safeStr(raw.buyerEmail).toLowerCase(),
+          rating: Math.min(5, Math.max(1, Math.round(safeNum(raw.rating, 5)))),
+          comment: safeStr(raw.comment),
           createdAtMillis: tsToMillis(raw.createdAt),
         };
       });
       onReviews(list);
     },
-    () => onReviews([])
+    (err) => {
+      console.warn('sellerReviews observer notice:', err);
+      onReviews([]);
+    }
   );
 }
 
+/**
+ * Observes real-time notifications for the signed-in user (by userId AND recipientEmail for direct deals).
+ */
 export function observeUserNotifications(
   userUid: string | null | undefined,
-  onNotifications: (notifications: Array<{ id: string; title: string; body: string; read: boolean; createdAtMillis: number }>) => void
+  userEmail: string | null | undefined,
+  onNotifications: (notifications: AppNotification[]) => void
 ): Unsubscribe {
-  if (!userUid) {
+  if (!userUid || auth.currentUser?.uid !== userUid) {
     onNotifications([]);
     return () => {};
   }
+
+  const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
+  const byUid = new Map<string, AppNotification>();
+  const byEmail = new Map<string, AppNotification>();
+
+  const mapNotif = (id: string, raw: Record<string, unknown>): AppNotification => {
+    const tRaw = safeStr(raw.type, 'GENERAL').toUpperCase();
+    const type: AppNotification['type'] =
+      tRaw === 'ESCROW_NEW_ORDER' || tRaw === 'ESCROW_DELIVERED' || tRaw === 'ESCROW_COMPLETED'
+        ? tRaw
+        : 'GENERAL';
+    return {
+      id,
+      userId: safeStr(raw.userId),
+      recipientEmail: safeStr(raw.recipientEmail).toLowerCase() || undefined,
+      type,
+      dealId: safeStr(raw.dealId) || undefined,
+      title: safeStr(raw.title, 'Notification'),
+      body: safeStr(raw.body),
+      read: Boolean(raw.read),
+      createdAtMillis: tsToMillis(raw.createdAt),
+    };
+  };
+
+  const emit = () => {
+    const merged = new Map<string, AppNotification>();
+    byUid.forEach((v, k) => merged.set(k, v));
+    byEmail.forEach((v, k) => merged.set(k, v));
+    onNotifications(
+      Array.from(merged.values()).sort((a, b) => b.createdAtMillis - a.createdAtMillis).slice(0, 30)
+    );
+  };
+
+  const unsubs: Unsubscribe[] = [
+    onSnapshot(
+      query(collection(db, 'notifications'), where('userId', '==', userUid), limit(25)),
+      (snap) => {
+        byUid.clear();
+        snap.docs.forEach((d) => byUid.set(d.id, mapNotif(d.id, d.data() as Record<string, unknown>)));
+        emit();
+      },
+      () => {}
+    ),
+  ];
+
+  if (cleanEmail) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'notifications'), where('recipientEmail', '==', cleanEmail), limit(25)),
+        (snap) => {
+          byEmail.clear();
+          snap.docs.forEach((d) =>
+            byEmail.set(d.id, mapNotif(d.id, d.data() as Record<string, unknown>))
+          );
+          emit();
+        },
+        () => {}
+      )
+    );
+  }
+
+  return () => {
+    unsubs.forEach((u) => {
+      try {
+        u();
+      } catch {
+        // ignore
+      }
+    });
+  };
+}
+
+export async function markNotificationRead(notifId: string): Promise<void> {
+  if (!auth.currentUser?.uid || !notifId) return;
+  try {
+    await updateDoc(doc(db, 'notifications', notifId), {
+      read: true,
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+/**
+ * Quota-friendly presence heartbeat (called ONLY once every 90s while viewing Buy & Sell / Deal Room,
+ * plus cleanup on visibility hidden / unmount). Writes `isOnline` + `lastSeenAt` to PII-free `userPresence/{uid}`
+ * and mirrors to `users/{uid}` and `userAccounts/{uid}`.
+ */
+export async function updateEscrowPresenceHeartbeat(isOnline: boolean): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const presencePayload = {
+    uid,
+    isOnline,
+    lastSeenAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  await Promise.allSettled([
+    setDoc(doc(db, 'userPresence', uid), presencePayload, { merge: true }),
+    updateDoc(doc(db, 'users', uid), {
+      isOnline,
+      lastSeenAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+    updateDoc(doc(db, 'userAccounts', uid), {
+      isOnline,
+      lastSeenAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  ]);
+}
+
+/**
+ * Single quota-friendly observer for PII-free `userPresence` collection (bounded to 100 active docs).
+ */
+export function observeEscrowPresenceMap(
+  onMap: (map: Record<string, UserPresenceInfo>) => void
+): Unsubscribe {
+  if (!auth.currentUser?.uid) {
+    onMap({});
+    return () => {};
+  }
   return onSnapshot(
-    query(collection(db, 'notifications'), where('userId', '==', userUid), limit(30)),
+    query(collection(db, 'userPresence'), limit(100)),
     (snap) => {
-      const list = snap.docs.map((d) => {
+      const next: Record<string, UserPresenceInfo> = {};
+      snap.docs.forEach((d) => {
         const raw = d.data();
-        return {
-          id: d.id,
-          title: safeStr(raw.title, 'Notification'),
-          body: safeStr(raw.body),
-          read: Boolean(raw.read),
-          createdAtMillis: tsToMillis(raw.createdAt),
+        next[d.id] = {
+          uid: d.id,
+          isOnline: Boolean(raw.isOnline),
+          lastSeenAtMillis: tsToMillis(raw.lastSeenAt ?? raw.updatedAt),
         };
-      }).sort((a, b) => b.createdAtMillis - a.createdAtMillis);
-      onNotifications(list);
+      });
+      onMap(next);
     },
-    () => onNotifications([])
+    () => onMap({})
   );
 }
+

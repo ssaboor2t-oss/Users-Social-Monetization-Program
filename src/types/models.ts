@@ -1624,6 +1624,10 @@ export const DEFAULT_PLATFORM_MAIN_SETTINGS: PlatformMainSettings = {
 
 export enum EscrowCategory {
   ALL = 'ALL',
+  MOBILE_ELECTRONICS = 'MOBILE_ELECTRONICS',
+  FASHION_SHOES = 'FASHION_SHOES',
+  HOME_ACCESSORIES = 'HOME_ACCESSORIES',
+  PHYSICAL_CUSTOM = 'PHYSICAL_CUSTOM',
   YOUTUBE_CHANNEL = 'YOUTUBE_CHANNEL',
   WHATSAPP_CHANNEL = 'WHATSAPP_CHANNEL',
   SOCIAL_ACCOUNT = 'SOCIAL_ACCOUNT',
@@ -1635,16 +1639,80 @@ export enum EscrowCategory {
 
 export const ESCROW_CATEGORY_META: Record<
   EscrowCategory,
-  { label: string; shortLabel: string; color: string }
+  { label: string; shortLabel: string; color: string; isPhysicalDefault: boolean }
 > = {
-  [EscrowCategory.ALL]: { label: 'All Categories', shortLabel: 'All', color: '#34D399' },
-  [EscrowCategory.YOUTUBE_CHANNEL]: { label: 'YouTube Channel', shortLabel: 'YouTube', color: '#EF4444' },
-  [EscrowCategory.WHATSAPP_CHANNEL]: { label: 'WhatsApp Channel', shortLabel: 'WhatsApp', color: '#25D366' },
-  [EscrowCategory.SOCIAL_ACCOUNT]: { label: 'TikTok / IG / FB Account', shortLabel: 'Social Acct', color: '#06B6D4' },
-  [EscrowCategory.WEBSITE_APP_DOMAIN]: { label: 'Website / App / Domain', shortLabel: 'Web / App', color: '#38BDF8' },
-  [EscrowCategory.GAMING_ID]: { label: 'Gaming ID / Account', shortLabel: 'Gaming ID', color: '#A855F7' },
-  [EscrowCategory.DIGITAL_PRODUCT]: { label: 'Digital Product / Service', shortLabel: 'Digital', color: '#F59E0B' },
-  [EscrowCategory.OTHER_CUSTOM]: { label: 'Other / Custom Online Item', shortLabel: 'Other', color: '#94A3B8' },
+  [EscrowCategory.ALL]: {
+    label: 'All Categories',
+    shortLabel: 'All',
+    color: '#34D399',
+    isPhysicalDefault: false,
+  },
+  [EscrowCategory.MOBILE_ELECTRONICS]: {
+    label: '📦 Mobile / Watch / Electronics',
+    shortLabel: 'Electronics',
+    color: '#FB923C',
+    isPhysicalDefault: true,
+  },
+  [EscrowCategory.FASHION_SHOES]: {
+    label: '📦 Kapray / Fashion / Shoes',
+    shortLabel: 'Fashion',
+    color: '#F472B6',
+    isPhysicalDefault: true,
+  },
+  [EscrowCategory.HOME_ACCESSORIES]: {
+    label: '📦 Home Items / Accessories',
+    shortLabel: 'Home & Gear',
+    color: '#FBBF24',
+    isPhysicalDefault: true,
+  },
+  [EscrowCategory.PHYSICAL_CUSTOM]: {
+    label: '📦 Custom Physical Saman',
+    shortLabel: 'Physical',
+    color: '#F97316',
+    isPhysicalDefault: true,
+  },
+  [EscrowCategory.YOUTUBE_CHANNEL]: {
+    label: '💻 YouTube Channel',
+    shortLabel: 'YouTube',
+    color: '#EF4444',
+    isPhysicalDefault: false,
+  },
+  [EscrowCategory.WHATSAPP_CHANNEL]: {
+    label: '💻 WhatsApp Channel',
+    shortLabel: 'WhatsApp',
+    color: '#25D366',
+    isPhysicalDefault: false,
+  },
+  [EscrowCategory.SOCIAL_ACCOUNT]: {
+    label: '💻 TikTok / IG / FB Account',
+    shortLabel: 'Social Acct',
+    color: '#06B6D4',
+    isPhysicalDefault: false,
+  },
+  [EscrowCategory.WEBSITE_APP_DOMAIN]: {
+    label: '💻 Website / App / Domain',
+    shortLabel: 'Web / App',
+    color: '#38BDF8',
+    isPhysicalDefault: false,
+  },
+  [EscrowCategory.GAMING_ID]: {
+    label: '💻 Gaming ID / Account',
+    shortLabel: 'Gaming ID',
+    color: '#A855F7',
+    isPhysicalDefault: false,
+  },
+  [EscrowCategory.DIGITAL_PRODUCT]: {
+    label: '💻 Online Service / Digital',
+    shortLabel: 'Digital',
+    color: '#F59E0B',
+    isPhysicalDefault: false,
+  },
+  [EscrowCategory.OTHER_CUSTOM]: {
+    label: '💻 Other Online Item',
+    shortLabel: 'Other',
+    color: '#94A3B8',
+    isPhysicalDefault: false,
+  },
 };
 
 export const ESCROW_BUYER_FEE_RATE = 0.05; // Default 5% Buyer Escrow Fee
@@ -1807,6 +1875,24 @@ export interface SellerReview {
   createdAtMillis: number;
 }
 
+export interface UserPresenceInfo {
+  uid: string;
+  isOnline: boolean;
+  lastSeenAtMillis: number;
+}
+
+export interface AppNotification {
+  id: string;
+  userId: string;
+  recipientEmail?: string;
+  type: 'ESCROW_NEW_ORDER' | 'ESCROW_DELIVERED' | 'ESCROW_COMPLETED' | 'GENERAL';
+  dealId?: string;
+  title: string;
+  body: string;
+  read: boolean;
+  createdAtMillis: number;
+}
+
 export interface EscrowChatMessage {
   id: string;
   dealId: string;
@@ -1892,6 +1978,13 @@ export const AUCTION_MODE_META: Record<
   },
 };
 
+export interface AuctionWinnerClaimDetails {
+  name: string;
+  phone: string;
+  address: string;
+  submittedAtMillis?: number;
+}
+
 export interface AuctionItem {
   id: string;
   title: string;
@@ -1912,8 +2005,10 @@ export interface AuctionItem {
   lastBidderUid?: string;
   lastBidAmount?: number;
   winnerName?: string;
+  winnerId?: string;
   winnerUid?: string;
   winningBidAmount?: number;
+  winnerClaimDetails?: AuctionWinnerClaimDetails;
   vouchersDistributed?: boolean;
   createdAtMillis: number;
 }

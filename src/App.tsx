@@ -6,8 +6,6 @@ import {
   CheckCircle2,
   Gift,
   Handshake,
-  Headphones,
-  Info,
   Megaphone,
   RefreshCw,
   Users,
@@ -75,7 +73,17 @@ const LazyScreenFallback: React.FC<{ fullScreen?: boolean }> = ({ fullScreen = f
   </div>
 );
 
-type AppTab = 'EARN' | 'PROMOTE' | 'AUCTIONS' | 'ESCROW' | 'TEAM' | 'WALLET_SUPPORT';
+type AppTab =
+  | 'EARN'
+  | 'PROMOTE'
+  | 'AUCTIONS'
+  | 'ESCROW'
+  | 'TEAM'
+  | 'PROFILE'
+  | 'WALLET'
+  | 'DOWNLOAD'
+  | 'RULES'
+  | 'SUPPORT';
 
 interface ActiveSession {
   uid: string;
@@ -362,7 +370,9 @@ export const App: React.FC = () => {
     deviceId,
     isFirebaseUser: Boolean(activeSession?.isFirebaseUser),
     activeSection:
-      currentTab === 'ESCROW' || currentTab === 'AUCTIONS' ? 'WALLET_SUPPORT' : currentTab,
+      currentTab === 'EARN' || currentTab === 'PROMOTE' || currentTab === 'TEAM'
+        ? currentTab
+        : 'WALLET_SUPPORT',
   });
 
   const normalizedSessionEmail = (activeSession?.email || '').trim().toLowerCase();
@@ -713,13 +723,6 @@ export const App: React.FC = () => {
       keys: ['team', 'referrals', 'my_team'],
       enabled: earn.platformSettings.featureFlags.referrals !== false,
     },
-    {
-      id: 'WALLET_SUPPORT',
-      label: 'Wallet & Support',
-      Icon: Wallet,
-      keys: ['wallet', 'support', 'wallet_support'],
-      enabled: true,
-    },
   ];
 
   const hiddenSet = new Set(earn.platformSettings.hiddenSections.map((s) => s.toLowerCase()));
@@ -811,7 +814,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setCurrentTab('WALLET_SUPPORT');
+                setCurrentTab('WALLET');
                 if (isWalletWithdrawUnlocked(earn.walletState)) {
                   earn.openWithdrawalSheet();
                 }
@@ -820,14 +823,14 @@ export const App: React.FC = () => {
               title="Open Wallet & PKR Balance"
             >
               <Wallet className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>{formatPkr(earn.walletState.balancePkr)}</span>
+              <span className="whitespace-nowrap">{formatPkr(earn.walletState.balancePkr)}</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setCurrentTab('WALLET_SUPPORT')}
-              title={`${activeSession.displayName} • Wallet & Support`}
-              aria-label="User Profile and Support"
+              onClick={() => setCurrentTab('PROFILE')}
+              title={`${activeSession.displayName} • Profile & Security`}
+              aria-label="User Profile"
               className="w-9 h-9 rounded-full p-[1.5px] bg-gradient-to-br from-amber-400 to-emerald-400 shadow-md shrink-0 cursor-pointer hover:scale-105 transition-transform"
             >
               {userPhotoUrl ? (
@@ -847,8 +850,42 @@ export const App: React.FC = () => {
         </div>
       </header>
 
+      {/* Compact 5-Tab Top Sub-Menu Strip directly below main header */}
+      <div className="bg-[#050A14]/95 border-b border-white/[0.07]">
+        <div
+          data-drag-scroll="x"
+          className="max-w-7xl mx-auto px-2.5 sm:px-6 py-1.5 flex items-center justify-start sm:justify-center gap-1.5 overflow-x-auto select-none"
+        >
+          {(
+            [
+              { id: 'PROFILE' as const, label: '👤 Profile' },
+              { id: 'WALLET' as const, label: '💳 Wallet' },
+              { id: 'DOWNLOAD' as const, label: '📲 App Download' },
+              { id: 'RULES' as const, label: '📜 Rules' },
+              { id: 'SUPPORT' as const, label: '🎧 Support' },
+            ] as const
+          ).map((sub) => {
+            const active = currentTab === sub.id;
+            return (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setCurrentTab(sub.id)}
+                className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold border transition whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-emerald-400 text-[#020617] border-emerald-300 shadow-sm shadow-emerald-500/20'
+                    : 'bg-[#0B1221] text-slate-300 border-white/[0.08] hover:border-emerald-400/40 hover:text-white'
+                }`}
+              >
+                {sub.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-6 space-y-4 pb-24 md:pb-10">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-3 sm:py-4 space-y-3 pb-24 md:pb-8">
         {/* Live Admin Announcement Banner */}
         {activeAnnouncement && activeAnnouncement.active && activeAnnouncement.message && (
           <div
@@ -905,12 +942,12 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {(currentTab === 'EARN' || currentTab === 'TEAM' || currentTab === 'WALLET_SUPPORT') && (
+        {(currentTab === 'EARN' || currentTab === 'TEAM' || currentTab === 'WALLET') && (
           <EarnDashboard
             sectionMode={
               currentTab === 'TEAM'
                 ? 'TEAM'
-                : currentTab === 'WALLET_SUPPORT'
+                : currentTab === 'WALLET'
                   ? 'WALLET'
                   : 'EARN'
             }
@@ -1046,45 +1083,32 @@ export const App: React.FC = () => {
           </Suspense>
         )}
 
-        {currentTab === 'WALLET_SUPPORT' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2 px-1">
-              <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
-                <Headphones className="w-4 h-4 text-emerald-400" />
-                Support, Security &amp; Account
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowInfoModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 px-3 py-1.5 text-[11px] font-bold text-slate-200 transition cursor-pointer"
-              >
-                <Info className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Platform Rules</span>
-              </button>
-            </div>
-
-            <Suspense fallback={<LazyScreenFallback />}>
-              <SupportHubScreen
-                supportInfo={earn.supportInfo}
-                gateways={earn.platformSettings.gateways}
-                isOwner={isOwner}
-                userId={activeSession.userId}
-                userName={activeSession.displayName}
-                userEmail={activeSession.email}
-                kycProfile={savedKyc}
-                isGoogleCloudVerified={activeSession.isFirebaseUser}
-                hasQuickLockConfigured={hasQuickLock}
-                releaseLinks={releaseLinks}
-                onCheckUpdates={handleCheckUpdatesManual}
-                isCheckingUpdates={isCheckingUpdates}
-                onOpenSecurityLock={() => setShowSecurityModal(true)}
-                onLockSession={hasQuickLock ? () => setIsSessionUnlocked(false) : undefined}
-                onLinkGoogle={!activeSession.isFirebaseUser ? () => void handleLinkGoogle() : undefined}
-                onSignOut={() => void handleSignOut()}
-                onNotify={showToast}
-              />
-            </Suspense>
-          </div>
+        {(currentTab === 'PROFILE' ||
+          currentTab === 'DOWNLOAD' ||
+          currentTab === 'RULES' ||
+          currentTab === 'SUPPORT') && (
+          <Suspense fallback={<LazyScreenFallback />}>
+            <SupportHubScreen
+              viewSection={currentTab}
+              supportInfo={earn.supportInfo}
+              gateways={earn.platformSettings.gateways}
+              isOwner={isOwner}
+              userId={activeSession.userId}
+              userName={activeSession.displayName}
+              userEmail={activeSession.email}
+              kycProfile={savedKyc}
+              isGoogleCloudVerified={activeSession.isFirebaseUser}
+              hasQuickLockConfigured={hasQuickLock}
+              releaseLinks={releaseLinks}
+              onCheckUpdates={handleCheckUpdatesManual}
+              isCheckingUpdates={isCheckingUpdates}
+              onOpenSecurityLock={() => setShowSecurityModal(true)}
+              onLockSession={hasQuickLock ? () => setIsSessionUnlocked(false) : undefined}
+              onLinkGoogle={!activeSession.isFirebaseUser ? () => void handleLinkGoogle() : undefined}
+              onSignOut={() => void handleSignOut()}
+              onNotify={showToast}
+            />
+          </Suspense>
         )}
         {showDepositModal && (
           <Suspense fallback={<LazyScreenFallback />}>
@@ -1156,7 +1180,7 @@ export const App: React.FC = () => {
                   className="w-8 h-8 rounded-lg border border-emerald-400/40"
                 />
                 <h2 className="text-base font-extrabold text-white">
-                  Boss Social • Master Plan V2
+                  Boss Social • Master Plan V3 &amp; Anti-Scam Policies
                 </h2>
               </div>
               <button
@@ -1169,10 +1193,10 @@ export const App: React.FC = () => {
             </div>
 
             <ul className="space-y-2 text-xs text-slate-300 leading-relaxed">
-              <li>• <strong className="text-white">Promote Panel:</strong> All 20 organic services across 10 categories with live admin rates, dynamic tax, and optional Rs. 150 Boost Campaign Ad.</li>
+              <li>• <strong className="text-white">Zero-Tolerance Policy:</strong> Illegal, hacked, stolen, counterfeit, weapon, drug, or fraudulent items/accounts are strictly prohibited (permanent ban &amp; fund freeze).</li>
+              <li>• <strong className="text-white">Promote Panel:</strong> All 21 organic services (including Trustpilot 5-Star Reviews) with live admin rates, dynamic tax, and optional Rs. 150 Boost Ad.</li>
               <li>• <strong className="text-white">Earner Wallet:</strong> Kam az kam Rs. 200 ka campaign purchase &amp; Admin approval pehle withdraw ko hamesha ke liye unlock karta hai; phir minimum Rs. 100 balance par 24H timer ke sath withdraw kar sakte hain.</li>
-              <li>• <strong className="text-white">Earner Payouts:</strong> Har verified task par live Admin-configured PKR reward (minimum Rs. 1.00 per clip).</li>
-              <li>• <strong className="text-white">Anti-Fraud:</strong> 1 User = 1 Task, Web Crypto SHA-256 duplicate screenshot blocker, video mute timer reset, and Rs. 50 unfollow fine.</li>
+              <li>• <strong className="text-white">Anti-Fraud:</strong> 1 User = 1 Task, Web Crypto SHA-256 duplicate screenshot blocker, video skip/mute timer reset, and Rs. 50.00 unfollow/unsubscribe fine.</li>
               <li>• <strong className="text-white">Official Receiving Accounts:</strong> Payment screen aur Support Hub mein live Admin-synced bank details check karein.</li>
               <li>• <strong className="text-white">Support:</strong>{' '}
                 <a

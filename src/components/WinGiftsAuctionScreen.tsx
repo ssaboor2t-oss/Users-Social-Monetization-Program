@@ -23,9 +23,94 @@ import {
   observeLiveAuctions,
   observeUserAuctionBids,
   placeAuctionBid,
+  submitAuctionWinnerClaim,
 } from '../services/auctionService';
 import { formatPkr, formatPkrFixed } from '../utils/crypto';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
+
+const WinnerPrizeClaimForm: React.FC<{
+  auction: AuctionItem;
+  defaultName: string;
+  onSubmitted: () => void;
+}> = ({ auction, defaultName, onSubmitted }) => {
+  const [name, setName] = useState(defaultName);
+  const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  if (auction.winnerClaimDetails?.phone) {
+    return (
+      <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/50 p-2.5 space-y-1 text-left text-[11px]">
+        <p className="font-black text-emerald-300">🎉 Prize Claim Submitted! (24h–48h Delivery)</p>
+        <p className="text-slate-200">
+          <strong className="text-white">{auction.winnerClaimDetails.name}</strong> •{' '}
+          <span className="font-mono">{auction.winnerClaimDetails.phone}</span>
+        </p>
+        <p className="text-slate-300 text-[10px]">{auction.winnerClaimDetails.address}</p>
+      </div>
+    );
+  }
+
+  const handleSubmit = async () => {
+    setSaving(true);
+    setErr(null);
+    try {
+      await submitAuctionWinnerClaim({
+        auctionId: auction.id,
+        name,
+        phone,
+        address,
+      });
+      onSubmitted();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Claim submit nahi ho saka.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl bg-gradient-to-br from-emerald-500/20 via-[#0B1221] to-[#020617] border border-emerald-400/60 p-2.5 space-y-2 text-left">
+      <div>
+        <p className="text-xs font-black text-emerald-300">🎉 Prize Claim Form — Mubarak Ho!</p>
+        <p className="text-[10px] text-slate-200">
+          Aap jeet gaye hain! 24h–48h mein prize delivery ke liye apni details submit karein:
+        </p>
+      </div>
+      <input
+        type="text"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        placeholder="Poora Naam (Full Name) *"
+        className="w-full h-8 px-2.5 rounded-lg bg-[#020617] border border-emerald-400/40 text-white text-xs outline-none focus:border-emerald-400"
+      />
+      <input
+        type="tel"
+        value={phone}
+        onChange={(e) => setPhone(e.target.value)}
+        placeholder="WhatsApp / Mobile Number (0300-1234567) *"
+        className="w-full h-8 px-2.5 rounded-lg bg-[#020617] border border-emerald-400/40 text-white text-xs outline-none focus:border-emerald-400"
+      />
+      <textarea
+        rows={2}
+        value={address}
+        onChange={(e) => setAddress(e.target.value)}
+        placeholder="City aur Mukammal Address *"
+        className="w-full p-2 rounded-lg bg-[#020617] border border-emerald-400/40 text-white text-xs outline-none focus:border-emerald-400 resize-none"
+      />
+      {err && <p className="text-[10px] text-red-300 font-semibold">{err}</p>}
+      <button
+        type="button"
+        disabled={saving}
+        onClick={() => void handleSubmit()}
+        className="w-full py-2 px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-[#020617] text-xs font-black cursor-pointer"
+      >
+        {saving ? 'Submitting...' : '🎉 Submit Prize Claim Details'}
+      </button>
+    </div>
+  );
+};
 
 export interface WinGiftsAuctionScreenProps {
   currentUid: string;
@@ -198,99 +283,89 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
   };
 
   return (
-    <div className="space-y-4 sm:space-y-5">
-      {/* Collapsible Roman Urdu Guide */}
+    <div className="space-y-2.5">
+      {/* Simple User-Friendly Roman Urdu Guide */}
       <RomanUrduGuideCard
-        sectionTitle="Win Gifts (Boli) — 3-Mode Live Auctions"
-        subtitle="Rs. 0 Entry Fee, poora number (1–500) boli, aur 100% Return Voucher har mode mein!"
+        sectionTitle="Win Gifts (Boli) — Asaan Guide"
+        subtitle="Rs. 0 entry fee • 1–500 poora number • Sab se chhota unique number jeetta hai!"
         steps={[
           {
-            title: 'Mode 1: Reverse Unique (Rs. 100/bid)',
-            detail:
-              'Target bids poori hone par close hoti hai. Sab se chhota UNIQUE (akela) poora number jeet jata hai!',
+            title: '3 Aasaan Categories (Rs. 0 Entry)',
+            detail: 'Chota Inam Rs. 50/bid • Normal Inam Rs. 100/bid • Bara Inam Rs. 200/bid. Jitni marzi multiple bids lagayein!',
           },
           {
-            title: 'Mode 2: 2H Sniper (Rs. 50/bid)',
-            detail:
-              'Chhotay prizes ke liye 2 ghante ka timer — aakhri 60 seconds mein bid par timer +1 minute barh jata hai.',
+            title: 'Lowest Unique Bid Wins (1–500)',
+            detail: 'Sirf poora number (1 se 500) chunein. Sab se chhota akela (unique) number lagane wala user winner hota hai.',
           },
           {
-            title: 'Mode 3: Weekly Mega (Rs. 200/bid)',
-            detail:
-              '7 din ka grand prize timer + bid cap. Har non-winning bid ka 100% fee Return Voucher mein wapas milta hai!',
+            title: '24h–48h Delivery & Return Voucher',
+            detail: 'Winner ko 24–48 ghante mein prize deliver hota hai. Na jeetne walon ko 100% bid fee Return Voucher mein wapas milti hai!',
           },
         ]}
-        tip={`Return Voucher balance non-withdrawable hai, lekin Promote checkout par aap up to ${voucherMaxDiscountPct}% tak instant discount le sakte hain!`}
+        tip={`Return Voucher balance shopping discount ke liye hai (non-withdrawable — Promote par up to ${voucherMaxDiscountPct}% OFF).`}
       />
 
-      {/* Hero + Live Wallet & Return Voucher Strip */}
-      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#3b2906]/70 via-[#0B1221] to-[#020617] border border-amber-400/35 p-5 shadow-xl space-y-4">
-        <div className="pointer-events-none absolute -top-20 -right-20 w-56 h-56 rounded-full bg-amber-400/15 blur-3xl" />
-        <div className="relative flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="space-y-1.5">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/15 border border-amber-400/45 text-amber-200 text-[11px] font-extrabold">
-              <Gift className="w-3.5 h-3.5" />
-              RS. 0 FREE ENTRY • 3-MODE LIVE AUCTIONS
+      {/* Compact Hero + Live Wallet & Return Voucher Strip */}
+      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#3b2906]/70 via-[#0B1221] to-[#020617] border border-amber-400/35 p-3 sm:p-4 shadow-xl space-y-2.5">
+        <div className="relative flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <div className="space-y-1">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/45 text-amber-200 text-[10px] font-extrabold">
+              <Gift className="w-3 h-3" />
+              RS. 0 ENTRY • 24H–48H PRIZE DELIVERY
             </span>
-            <h2 className="text-lg sm:text-2xl font-black text-white flex items-center gap-2">
-              <Gavel className="w-5 h-5 text-amber-300 shrink-0" />
+            <h2 className="text-base sm:text-xl font-black text-white flex items-center gap-1.5">
+              <Gavel className="w-4 h-4 text-amber-300 shrink-0" />
               Win Gifts (Boli)
             </h2>
-            <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-              Apne <strong className="text-white">Boss Social Wallet</strong> se live boli lagayein.{' '}
-              <strong className="text-emerald-300">Zero Loss Guarantee:</strong> Teeno modes mein jo
-              users nahi jeette un ki 100% bid fees{' '}
-              <strong className="text-amber-200">Return Voucher Credit</strong> mein wapas milti hai!
+            <p className="text-[11px] text-slate-300 leading-snug">
+              Chota Rs. 50 • Normal Rs. 100 • Bara Rs. 200 — unlimited multiple bids &amp; 100% Return Voucher!
             </p>
           </div>
 
           <button
             type="button"
             onClick={onOpenAddFunds}
-            className="h-11 px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 cursor-pointer shrink-0"
+            className="py-2 px-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-black inline-flex items-center justify-center gap-1 shadow-md shadow-emerald-500/20 cursor-pointer shrink-0 whitespace-nowrap"
           >
-            <Plus className="w-4 h-4" />
-            + Add Funds to Wallet
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span>Add Funds to Wallet</span>
           </button>
         </div>
 
         {/* Dual Balance Strip: Cash Wallet vs Non-Withdrawable Return Voucher */}
-        <div className="relative grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/[0.08]">
-          <div className="rounded-2xl bg-black/35 border border-emerald-400/30 px-4 py-3 flex items-center justify-between gap-3">
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
-                <Wallet className="w-3.5 h-3.5" /> Boss Social Wallet (For Bids)
+        <div className="relative grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.08]">
+          <div className="rounded-xl bg-black/35 border border-emerald-400/30 p-2.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold uppercase text-emerald-300 flex items-center gap-1 whitespace-nowrap">
+                <Wallet className="w-3 h-3 shrink-0" /> Wallet
               </p>
-              <p className="text-lg sm:text-xl font-black font-mono text-white tabular-nums mt-0.5">
+              <p className="text-sm sm:text-lg font-black font-mono text-white tabular-nums whitespace-nowrap mt-0.5">
                 {formatPkrFixed(walletBalancePkr)}
               </p>
             </div>
             <button
               type="button"
               onClick={onOpenAddFunds}
-              className="px-3 py-1.5 rounded-lg bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/40 text-emerald-200 text-[11px] font-extrabold cursor-pointer"
+              className="px-2 py-1 rounded-lg bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/40 text-emerald-200 text-[10px] font-extrabold cursor-pointer shrink-0"
             >
               Top-Up
             </button>
           </div>
 
-          <div className="rounded-2xl bg-black/35 border border-purple-400/35 px-4 py-3 flex items-center justify-between gap-3">
+          <div className="rounded-xl bg-black/35 border border-purple-400/35 p-2.5 flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-purple-300 flex items-center gap-1">
-                <Ticket className="w-3.5 h-3.5" /> Return Voucher Credit
+              <p className="text-[10px] font-bold uppercase text-purple-300 flex items-center gap-1 whitespace-nowrap">
+                <Ticket className="w-3 h-3 shrink-0" /> Voucher
               </p>
-              <p className="text-lg sm:text-xl font-black font-mono text-purple-200 tabular-nums mt-0.5">
+              <p className="text-sm sm:text-lg font-black font-mono text-purple-200 tabular-nums whitespace-nowrap mt-0.5">
                 {formatPkr(returnVoucherBalancePkr)}
-              </p>
-              <p className="text-[10px] text-slate-400 truncate">
-                Shopping Discount Only — Non-Withdrawable (up to {voucherMaxDiscountPct}% off)
               </p>
             </div>
             {returnVoucherBalancePkr > 0 && (
               <button
                 type="button"
                 onClick={onNavigateToPromote}
-                className="px-3 py-1.5 rounded-lg bg-purple-400/20 hover:bg-purple-400/30 border border-purple-300/45 text-purple-100 text-[11px] font-extrabold cursor-pointer shrink-0"
+                className="px-2 py-1 rounded-lg bg-purple-400/20 hover:bg-purple-400/30 border border-purple-300/45 text-purple-100 text-[10px] font-extrabold cursor-pointer shrink-0"
               >
                 Use →
               </button>
@@ -299,24 +374,24 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
         </div>
       </section>
 
-      {/* Mode Filter Tabs */}
-      <div data-drag-scroll="x" className="flex items-center gap-2 overflow-x-auto pb-1 select-none">
+      {/* Compact Mode Filter Tabs */}
+      <div data-drag-scroll="x" className="flex items-center gap-1.5 overflow-x-auto pb-1 select-none">
         {(
           [
-            { id: 'ALL' as const, label: `All Modes (${auctions.length})` },
-            {
-              id: 'REVERSE_COUNT' as const,
-              label: `Reverse Unique • Rs. 100 (${auctions.filter((a) => a.mode === 'REVERSE_COUNT').length})`,
-            },
+            { id: 'ALL' as const, label: `All (${auctions.length})` },
             {
               id: 'SNIPER_2H' as const,
-              label: `2H Sniper • Rs. 50 (${auctions.filter((a) => a.mode === 'SNIPER_2H').length})`,
+              label: `Chota Inam Rs. 50 (${auctions.filter((a) => a.mode === 'SNIPER_2H').length})`,
+            },
+            {
+              id: 'REVERSE_COUNT' as const,
+              label: `Normal Rs. 100 (${auctions.filter((a) => a.mode === 'REVERSE_COUNT').length})`,
             },
             {
               id: 'WEEKLY_MEGA' as const,
-              label: `Weekly Mega • Rs. 200 (${auctions.filter((a) => a.mode === 'WEEKLY_MEGA').length})`,
+              label: `Bara Inam Rs. 200 (${auctions.filter((a) => a.mode === 'WEEKLY_MEGA').length})`,
             },
-            { id: 'MY_BIDS' as const, label: `My Bids (${myBids.length})` },
+            { id: 'MY_BIDS' as const, label: `Meri Bids (${myBids.length})` },
           ] as const
         ).map((tab) => {
           const active = filterTab === tab.id;
@@ -325,9 +400,9 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setFilterTab(tab.id)}
-              className={`shrink-0 min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-extrabold whitespace-nowrap transition cursor-pointer ${
+              className={`shrink-0 px-2.5 py-1.5 rounded-lg border text-[11px] font-extrabold whitespace-nowrap transition cursor-pointer ${
                 active
-                  ? 'bg-amber-400 text-[#020617] border-amber-300 shadow-md shadow-amber-500/20'
+                  ? 'bg-amber-400 text-[#020617] border-amber-300 shadow-sm shadow-amber-500/20'
                   : 'bg-[#0B1221] text-slate-300 border-white/[0.08] hover:border-amber-400/40'
               }`}
             >
@@ -434,7 +509,13 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
               timer.isExpired ||
               (auction.targetBidCount ? auction.totalBids >= auction.targetBidCount : false);
             const hasEntered = enteredAuctionIds.has(auction.id);
-            const userAuctionBidsCount = myBids.filter((b) => b.auctionId === auction.id).length;
+            const userAuctionBids = myBids.filter((b) => b.auctionId === auction.id);
+            const userAuctionBidsCount = userAuctionBids.length;
+            const isCurrentUserWinner = Boolean(
+              currentUid &&
+                ((auction.winnerId && auction.winnerId === currentUid) ||
+                  (auction.winnerUid && auction.winnerUid === currentUid))
+            );
             const bidVal = bidInputs[auction.id] ?? '';
             const cardErr = cardErrors[auction.id];
             const showLowBal = lowBalanceAuctionId === auction.id;
@@ -573,26 +654,69 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                       )}
                     </div>
 
+                    {/* Meri Bids Chip List (shows all unlimited bids placed by current user) */}
+                    {userAuctionBidsCount > 0 && (
+                      <div className="rounded-lg bg-emerald-500/10 border border-emerald-400/30 px-2.5 py-1.5 space-y-1">
+                        <p className="text-[10px] font-extrabold text-emerald-300">
+                          Meri Bids ({userAuctionBidsCount}):
+                        </p>
+                        <div className="flex flex-wrap gap-1">
+                          {userAuctionBids.slice(0, 12).map((b) => (
+                            <span
+                              key={b.id}
+                              className="px-1.5 py-0.5 rounded bg-[#020617] border border-emerald-400/40 text-[10px] font-mono font-bold text-amber-300"
+                            >
+                              #{b.bidAmount}
+                            </span>
+                          ))}
+                          {userAuctionBids.length > 12 && (
+                            <span className="text-[10px] text-slate-300 font-bold">
+                              +{userAuctionBids.length - 12} more
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Universal Return Voucher Pill */}
                     <div className="rounded-lg bg-purple-500/10 border border-purple-400/30 px-2.5 py-1.5 text-[10px] font-semibold text-purple-200 flex items-center gap-1.5">
                       <Sparkles className="w-3 h-3 text-purple-300 shrink-0" />
-                      <span>100% Bid Fee Return Voucher on non-winning bids (Shopping Credit)</span>
+                      <span>24h–48h Delivery • 100% Return Voucher for non-winners</span>
                     </div>
                   </div>
                 </div>
 
                 {/* Bid Controls Footer */}
-                <div className="p-4 pt-3 border-t border-white/[0.08] bg-[#070D19]/75 space-y-2.5">
-                  {auction.status === 'ENDED' && auction.winnerName ? (
-                    <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/40 p-3 text-center">
-                      <p className="text-[10px] font-extrabold uppercase text-emerald-300">
-                        🏆 Winner Announced
-                      </p>
-                      <p className="text-sm font-black text-white mt-0.5">
-                        {auction.winnerName}
-                        {auction.winningBidAmount ? ` • #${auction.winningBidAmount}` : ''}
-                      </p>
+                <div className="p-3 border-t border-white/[0.08] bg-[#070D19]/75 space-y-2">
+                  {auction.status === 'ENDED' && (auction.winnerName || isCurrentUserWinner) ? (
+                    <div className="space-y-2">
+                      <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/40 p-2.5 text-center">
+                        <p className="text-[10px] font-extrabold uppercase text-emerald-300">
+                          🏆 Winner Announced
+                        </p>
+                        <p className="text-sm font-black text-white mt-0.5">
+                          {auction.winnerName || (isCurrentUserWinner ? currentUserName : 'Winner')}
+                          {auction.winningBidAmount ? ` • #${auction.winningBidAmount}` : ''}
+                        </p>
+                      </div>
+                      {isCurrentUserWinner && (
+                        <WinnerPrizeClaimForm
+                          auction={auction}
+                          defaultName={currentUserName}
+                          onSubmitted={() =>
+                            onNotify('🎉 Mubarak ho! Aapki Prize Claim details Admin ko bhej di gayi hain (24h–48h delivery).')
+                          }
+                        />
+                      )}
                     </div>
+                  ) : isCurrentUserWinner ? (
+                    <WinnerPrizeClaimForm
+                      auction={auction}
+                      defaultName={currentUserName}
+                      onSubmitted={() =>
+                        onNotify('🎉 Mubarak ho! Aapki Prize Claim details Admin ko bhej di gayi hain (24h–48h delivery).')
+                      }
+                    />
                   ) : isClosed ? (
                     <div className="rounded-xl bg-white/[0.04] border border-white/10 p-2.5 text-center text-xs font-bold text-slate-400">
                       {auction.status === 'UPCOMING' ? 'Starting Soon' : 'Auction Closed — Calculating Winner'}

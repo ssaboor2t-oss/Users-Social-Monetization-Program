@@ -10,6 +10,7 @@ import {
   serverTimestamp,
   Timestamp,
   Unsubscribe,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -259,9 +260,31 @@ export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): 
               ? Math.floor(raw.lastBidAmount)
               : undefined,
           winnerName: typeof raw.winnerName === 'string' ? raw.winnerName : undefined,
-          winnerUid: typeof raw.winnerUid === 'string' ? raw.winnerUid : undefined,
+          winnerId:
+            typeof raw.winnerId === 'string' && raw.winnerId.trim()
+              ? raw.winnerId.trim()
+              : typeof raw.winnerUid === 'string' && raw.winnerUid.trim()
+                ? raw.winnerUid.trim()
+                : undefined,
+          winnerUid:
+            typeof raw.winnerUid === 'string' && raw.winnerUid.trim()
+              ? raw.winnerUid.trim()
+              : typeof raw.winnerId === 'string' && raw.winnerId.trim()
+                ? raw.winnerId.trim()
+                : undefined,
           winningBidAmount:
             typeof raw.winningBidAmount === 'number' ? Math.floor(raw.winningBidAmount) : undefined,
+          winnerClaimDetails:
+            raw.winnerClaimDetails && typeof raw.winnerClaimDetails === 'object'
+              ? {
+                  name: safeStr((raw.winnerClaimDetails as Record<string, unknown>).name),
+                  phone: safeStr((raw.winnerClaimDetails as Record<string, unknown>).phone),
+                  address: safeStr((raw.winnerClaimDetails as Record<string, unknown>).address),
+                  submittedAtMillis: (raw.winnerClaimDetails as Record<string, unknown>).submittedAt
+                    ? toMillis((raw.winnerClaimDetails as Record<string, unknown>).submittedAt)
+                    : undefined,
+                }
+              : undefined,
           vouchersDistributed: Boolean(raw.vouchersDistributed),
           createdAtMillis: toMillis(raw.createdAt),
         };
@@ -452,3 +475,37 @@ export async function placeAuctionBid(params: {
   await batch.commit();
   return { bidId, extendedBy60s, deductedPKR: totalDeductPKR };
 }
+
+export async function submitAuctionWinnerClaim(params: {
+  auctionId: string;
+  name: string;
+  phone: string;
+  address: string;
+}): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Prize claim submit karne ke liye signed in hona zaroori hai.');
+  }
+  const cleanName = params.name.trim().slice(0, 120);
+  const cleanPhone = params.phone.trim().slice(0, 40);
+  const cleanAddress = params.address.trim().slice(0, 320);
+  if (cleanName.length < 2) {
+    throw new Error('Barah-e-karam apna poora naam likhein.');
+  }
+  if (cleanPhone.length < 7) {
+    throw new Error('Barah-e-karam valid WhatsApp / Mobile number likhein.');
+  }
+  if (cleanAddress.length < 6) {
+    throw new Error('Barah-e-karam apna City aur mukammal address likhein.');
+  }
+  await updateDoc(doc(db, 'auctions', params.auctionId), {
+    winnerClaimDetails: {
+      name: cleanName,
+      phone: cleanPhone,
+      address: cleanAddress,
+      submittedAt: serverTimestamp(),
+    },
+    updatedAt: serverTimestamp(),
+  });
+}
+
