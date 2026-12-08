@@ -9,7 +9,6 @@ import {
   Megaphone,
   RefreshCw,
   Users,
-  Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from './context/AuthContext';
@@ -788,28 +787,28 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-[100dvh] w-full bg-[#020617] text-slate-50 flex flex-col">
-      {/* Slim & Clean Top Fintech Header */}
-      <header className="sticky top-0 z-30 h-14 bg-[#070D19]/90 backdrop-blur-xl border-b border-white/[0.08]">
-        <div className="max-w-7xl h-full mx-auto px-3.5 sm:px-6 flex items-center justify-between gap-4">
-          {/* Left: Gold-Emerald Boss Social Logo */}
+      {/* Balanced & Clean Top Fintech Header */}
+      <header className="sticky top-0 z-30 min-h-[64px] py-2.5 bg-[#070D19]/90 backdrop-blur-xl border-b border-white/[0.08]">
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
+          {/* Left: Gold-Emerald Boss Social App Logo & Full Title */}
           <button
             type="button"
             onClick={() => setCurrentTab('EARN')}
-            className="flex items-center gap-2.5 min-w-0 cursor-pointer shrink-0"
+            className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 cursor-pointer shrink-0"
           >
-            <div className="w-8 h-8 rounded-xl p-[1.5px] bg-gradient-to-br from-amber-400 via-emerald-400 to-emerald-600 shadow-md shadow-emerald-500/20 shrink-0">
+            <div className="w-11 h-11 rounded-xl p-[1.5px] bg-gradient-to-br from-amber-400 via-emerald-400 to-emerald-600 shadow-md shadow-emerald-500/20 shrink-0">
               <img
                 src="/boss_social_logo.png"
-                alt="Boss Social Logo"
+                alt="Boss Social App Logo"
                 className="w-full h-full rounded-[10px] object-cover bg-[#0B1221]"
               />
             </div>
-            <span className="text-base sm:text-lg font-extrabold tracking-tight bg-gradient-to-r from-amber-300 via-emerald-300 to-emerald-400 bg-clip-text text-transparent whitespace-nowrap">
-              Boss Social
+            <span className="text-sm sm:text-base font-extrabold tracking-tight bg-gradient-to-r from-amber-300 via-emerald-300 to-emerald-400 bg-clip-text text-transparent whitespace-nowrap">
+              Boss Social App
             </span>
           </button>
 
-          {/* Center (Desktop 4-Tab Nav) */}
+          {/* Desktop Navigation Tabs */}
           <nav className="hidden md:flex items-center gap-1.5">
             {navItems.map(({ id, label, Icon }) => {
               const active = currentTab === id;
@@ -837,21 +836,21 @@ export const App: React.FC = () => {
             })}
           </nav>
 
-          {/* Right: Sync Updates + Live PKR Balance + User Avatar */}
-          <div className="flex items-center gap-2 shrink-0">
-            {/* 1-Click OTA Sync / Check Updates Button */}
+          {/* Center Stack: Circular Refresh Button Above Pakistani Rs. 5,000 Note Badge */}
+          <div className="flex flex-col items-center justify-center gap-1 shrink-0">
             <button
               type="button"
               disabled={isCheckingUpdates}
               onClick={() => void handleCheckUpdatesManual()}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#1E293B] hover:bg-[#273549] border border-emerald-400/35 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-slate-200 transition cursor-pointer disabled:opacity-60 shrink-0"
+              className="w-8 h-8 rounded-full p-[1.5px] bg-gradient-to-br from-emerald-400/80 via-teal-400/60 to-amber-400/80 shadow-md hover:scale-105 transition cursor-pointer disabled:opacity-60 shrink-0 flex items-center justify-center"
               title={`OTA Live Sync • Version ${releaseLinks.version || APP_VERSION}`}
-              aria-label="Check for live updates"
+              aria-label="Refresh and check for live updates"
             >
-              <RefreshCw
-                className={`w-3.5 h-3.5 text-emerald-400 ${isCheckingUpdates ? 'animate-spin' : ''}`}
-              />
-              <span className="hidden sm:inline text-[11px] font-mono">Sync</span>
+              <span className="w-full h-full rounded-full bg-[#0F172A] hover:bg-[#1E293B] flex items-center justify-center transition">
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-emerald-300 ${isCheckingUpdates ? 'animate-spin' : ''}`}
+                />
+              </span>
             </button>
 
             <button
@@ -862,42 +861,96 @@ export const App: React.FC = () => {
                   earn.openWithdrawalSheet();
                 }
               }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/45 px-3 py-1.5 text-xs font-extrabold font-mono text-emerald-300 tabular-nums transition whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-1 rounded-full bg-gradient-to-r from-[#3D0A19] via-[#541024] to-[#340815] hover:from-[#4F0E21] hover:to-[#420B1B] border border-amber-400/55 px-2 py-0.5 text-[11px] font-extrabold font-mono text-amber-200 tabular-nums leading-none shadow-sm shadow-rose-950/60 transition whitespace-nowrap cursor-pointer"
               title="Open Wallet & PKR Balance"
             >
-              <Wallet className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span className="whitespace-nowrap">{formatPkr(earn.walletState.balancePkr)}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCurrentTab('PROFILE')}
-              title={`${activeSession.displayName} • ${currentUserRoleBadge.label}`}
-              aria-label="User Profile"
-              className="inline-flex items-center gap-1.5 rounded-full pl-2 pr-0.5 py-0.5 bg-[#0F172A]/90 border border-white/[0.1] hover:border-emerald-400/45 transition cursor-pointer shrink-0"
-            >
-              <span
-                className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight whitespace-nowrap ${currentUserRoleBadge.badgeClass}`}
+              {/* Authentic Mini Pakistani Rs. 5,000 Maroon & Gold Banknote SVG */}
+              <svg
+                viewBox="0 0 36 20"
+                className="w-6 h-3.5 shrink-0 rounded-[2px] shadow-xs"
+                aria-hidden="true"
               >
-                <span className="hidden lg:inline">{currentUserRoleBadge.label}</span>
-                <span className="lg:hidden">{currentUserRoleBadge.shortLabel}</span>
-              </span>
-              <span className="w-8 h-8 rounded-full p-[1.5px] bg-gradient-to-br from-amber-400 to-emerald-400 shadow-md shrink-0 flex items-center justify-center">
-                {userPhotoUrl ? (
-                  <img
-                    src={userPhotoUrl}
-                    alt={activeSession.displayName}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full rounded-full object-cover bg-[#0B1221]"
-                  />
-                ) : (
-                  <span className="w-full h-full rounded-full bg-[#0B1221] text-emerald-300 font-extrabold text-xs flex items-center justify-center">
-                    {userInitial}
-                  </span>
-                )}
+                <defs>
+                  <linearGradient id="pkr5000Grad" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#4A0D1E" />
+                    <stop offset="48%" stopColor="#831B36" />
+                    <stop offset="100%" stopColor="#5C1226" />
+                  </linearGradient>
+                  <linearGradient id="pkr5000Gold" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#FEF08A" />
+                    <stop offset="50%" stopColor="#F59E0B" />
+                    <stop offset="100%" stopColor="#FDE68A" />
+                  </linearGradient>
+                </defs>
+                {/* Maroon/crimson banknote base */}
+                <rect x="0.5" y="0.5" width="35" height="19" rx="2" fill="url(#pkr5000Grad)" stroke="#F5D076" strokeWidth="0.9" />
+                {/* Subtle inner filigree border */}
+                <rect x="2.2" y="2.2" width="31.6" height="15.6" rx="1" fill="none" stroke="#FDE68A" strokeOpacity="0.45" strokeWidth="0.45" />
+                {/* Left guilloche pale-gold panel */}
+                <rect x="2.8" y="2.8" width="6.2" height="14.4" rx="0.5" fill="#FDE68A" fillOpacity="0.16" />
+                {/* Crescent watermark accent */}
+                <circle cx="5.9" cy="10" r="2.2" fill="#FDE68A" fillOpacity="0.35" />
+                <circle cx="6.7" cy="9.6" r="1.7" fill="#68142A" />
+                {/* Vertical metallic gold security thread */}
+                <line x1="12.2" y1="1.2" x2="12.2" y2="18.8" stroke="url(#pkr5000Gold)" strokeWidth="0.9" strokeDasharray="2 1" />
+                {/* Right portrait vignette silhouette (Quaid-style oval) */}
+                <ellipse cx="29.4" cy="10.2" rx="3.4" ry="5.1" fill="#320713" fillOpacity="0.55" stroke="#F5D076" strokeOpacity="0.45" strokeWidth="0.4" />
+                <circle cx="29.4" cy="8.1" r="1.45" fill="#FDE68A" fillOpacity="0.7" />
+                <path d="M26.9 13.7 C27.2 11.4, 31.6 11.4, 31.9 13.7 Z" fill="#FDE68A" fillOpacity="0.58" />
+                {/* Center denomination 5000 in crisp gold */}
+                <text
+                  x="19.6"
+                  y="11.9"
+                  textAnchor="middle"
+                  fill="#FEF08A"
+                  fontSize="5.4"
+                  fontWeight="900"
+                  fontFamily="ui-monospace, SFMono-Regular, monospace"
+                  letterSpacing="-0.3"
+                >
+                  5000
+                </text>
+                {/* Tiny corner gold accent bar */}
+                <rect x="14.2" y="4.2" width="10.6" height="1" rx="0.5" fill="#FBBF24" fillOpacity="0.7" />
+                <rect x="15.4" y="14.6" width="8.2" height="0.85" rx="0.4" fill="#FBBF24" fillOpacity="0.55" />
+              </svg>
+              <span className="whitespace-nowrap">
+                {formatPkr(earn.walletState.balancePkr).replace(/^Rs\.\s*/, 'PKR ')}
               </span>
             </button>
           </div>
+
+          {/* Right Side Stack: Profile Avatar Circle Above Role Badge */}
+          <button
+            type="button"
+            onClick={() => setCurrentTab('PROFILE')}
+            title={`${activeSession.displayName} • ${currentUserRoleBadge.label}`}
+            aria-label="User Profile"
+            className="flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer group"
+          >
+            <span className="w-8 h-8 rounded-full p-[1.5px] bg-gradient-to-br from-amber-400 to-emerald-400 shadow-md group-hover:scale-105 transition shrink-0 flex items-center justify-center">
+              {userPhotoUrl ? (
+                <img
+                  src={userPhotoUrl}
+                  alt={activeSession.displayName}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full rounded-full object-cover bg-[#0B1221]"
+                />
+              ) : (
+                <span className="w-full h-full rounded-full bg-[#0B1221] text-emerald-300 font-extrabold text-xs flex items-center justify-center">
+                  {userInitial}
+                </span>
+              )}
+            </span>
+            <span
+              className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase leading-none tracking-tight whitespace-nowrap ${currentUserRoleBadge.badgeClass}`}
+            >
+              {currentUserRoleBadge.key === 'VIP_BUYER' ||
+              currentUserRoleBadge.key === 'VIP_BUYER_EARNER'
+                ? '💎 VIP BUYER'
+                : currentUserRoleBadge.shortLabel}
+            </span>
+          </button>
         </div>
       </header>
 
