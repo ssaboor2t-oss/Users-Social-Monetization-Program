@@ -464,6 +464,11 @@ export function useEarnDashboard(params: {
   const [supportInfo, setSupportInfo] = useState<SupportInfo>(DEFAULT_SUPPORT_INFO);
   const [freeMonetizationEnabled, setFreeMonetizationEnabled] = useState<boolean>(false);
   const [freePackageLimit, setFreePackageLimit] = useState<number | undefined>(undefined);
+  const [userAccountMeta, setUserAccountMeta] = useState<{
+    role: string;
+    totalSpentPKR: number;
+    isBuyer: boolean;
+  }>({ role: 'user', totalSpentPKR: 0, isBuyer: false });
   const [activeTask, setActiveTask] = useState<EarningTask | null>(null);
   const [hasLaunchedExternalLink, setHasLaunchedExternalLink] = useState(false);
   const [verificationError, setVerificationError] = useState<string | null>(null);
@@ -1281,6 +1286,11 @@ export function useEarnDashboard(params: {
         setWalletState((prev) => ({ ...prev, isSuspended: account?.isSuspended === true }));
         setFreeMonetizationEnabled(account?.freeMonetizationEnabled === true);
         setFreePackageLimit(account?.freePackageLimit);
+        setUserAccountMeta({
+          role: account?.role || 'user',
+          totalSpentPKR: account?.totalSpentPKR || 0,
+          isBuyer: account?.isBuyer === true,
+        });
       })
     );
 
@@ -2483,6 +2493,7 @@ export function useEarnDashboard(params: {
     pricingMap,
     freeMonetizationEnabled,
     freePackageLimit,
+    userAccountMeta,
     activeTask,
     hasLaunchedExternalLink,
     setHasLaunchedExternalLink,

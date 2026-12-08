@@ -1217,7 +1217,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setShowAllQueuedTasks((prev) => !prev)}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B1221] hover:bg-[#131C31] border border-white/[0.1] px-4 py-2 text-xs font-bold text-slate-200 transition cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0B1221] hover:bg-[#131C31] border border-white/[0.1] px-2.5 py-1.5 text-xs font-bold text-slate-200 transition cursor-pointer"
               >
                 <Layers className="w-3.5 h-3.5 text-emerald-400" />
                 <span>
@@ -1226,16 +1226,16 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                     : `Show All ${filteredTasks.length} Queued Tasks`}
                 </span>
                 {showAllQueuedTasks ? (
-                  <ChevronUp className="w-4 h-4 text-slate-400" />
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
                 ) : (
-                  <ChevronDown className="w-4 h-4 text-slate-400" />
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
                 )}
               </button>
             </div>
           )}
 
           {filteredTasks.length > 0 && showAllQueuedTasks && (
-            <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
               {filteredTasks.map((task) => {
                 const used = walletState.dailyTaskCounts[task.dailyLimitGroup] ?? 0;
                 const max = Math.max(
@@ -1251,68 +1251,66 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                 return (
                   <div
                     key={task.id}
-                    className={`rounded-2xl bg-[#0B1221]/95 border p-4 flex flex-col justify-between gap-3 transition duration-200 shadow-lg hover:border-emerald-400/45 ${
+                    className={`rounded-xl bg-[#0B1221]/95 border p-2 flex flex-col justify-between space-y-1 transition duration-200 shadow-sm hover:border-emerald-400/45 min-w-0 ${
                       task.isBoostedCampaign
                         ? 'border-amber-400/65 shadow-amber-500/10'
                         : 'border-white/[0.08]'
                     }`}
                   >
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="space-y-1 min-w-0">
+                      {/* Compact Top Badges: Platform + Reward */}
+                      <div className="flex items-center justify-between gap-1 min-w-0">
+                        <div className="flex items-center gap-1 min-w-0">
                           <span
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wide ${platformBadge.badgeClass}`}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-tight truncate ${platformBadge.badgeClass}`}
                           >
-                            <span className={`w-1.5 h-1.5 rounded-full ${platformBadge.dotClass}`} />
-                            {platformBadge.label}
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${platformBadge.dotClass}`} />
+                            <span className="truncate">{platformBadge.label}</span>
                           </span>
                           {task.isBoostedCampaign && (
-                            <span className="px-2 py-1 rounded-lg bg-amber-400/20 text-amber-300 border border-amber-400/45 text-[10px] font-extrabold flex items-center gap-1">
-                              <Flame className="w-3 h-3" />
-                              BOOSTED
+                            <span
+                              title="Boosted"
+                              className="p-0.5 rounded bg-amber-400/20 text-amber-300 border border-amber-400/45 shrink-0"
+                            >
+                              <Flame className="w-2.5 h-2.5" />
                             </span>
                           )}
                           {task.isGiftCampaign && (
-                            <span className="px-2 py-1 rounded-lg bg-purple-400/20 text-purple-300 border border-purple-400/40 text-[10px] font-extrabold flex items-center gap-1">
-                              <Gift className="w-3 h-3" />
-                              FREE GIFT
-                            </span>
-                          )}
-                          {task.targetUrls && task.targetUrls.length > 1 && (
-                            <span className="px-2 py-1 rounded-lg bg-cyan-400/15 text-cyan-300 border border-cyan-400/35 text-[10px] font-extrabold">
-                              {task.targetUrls.length} Clips
+                            <span
+                              title="Free Gift"
+                              className="p-0.5 rounded bg-purple-400/20 text-purple-300 border border-purple-400/40 shrink-0"
+                            >
+                              <Gift className="w-2.5 h-2.5" />
                             </span>
                           )}
                         </div>
 
-                        {/* Bright Green Reward Pill Badge */}
-                        <span className="inline-flex items-center rounded-full px-3 py-1 bg-gradient-to-r from-emerald-400 to-[#10B981] text-[#020617] text-xs sm:text-sm font-extrabold font-mono tabular-nums shadow-md shadow-emerald-500/25 shrink-0">
+                        <span className="inline-flex items-center rounded-md px-1.5 py-0.5 bg-gradient-to-r from-emerald-400 to-[#10B981] text-[#020617] text-[10px] font-extrabold font-mono tabular-nums whitespace-nowrap shrink-0">
                           +{formatPkrFixed(task.rewardPkr)}
                         </span>
                       </div>
 
-                      <div>
-                        <h3 className="text-sm font-extrabold text-white leading-snug">{task.title}</h3>
-                        <p className="text-xs text-slate-400 mt-1 line-clamp-2">{task.description}</p>
+                      {/* Single-line Clamped Title & Subtitle */}
+                      <div className="min-w-0">
+                        <h3 className="text-xs font-bold text-white leading-tight truncate">
+                          {task.title}
+                        </h3>
+                        <p className="text-[10px] text-slate-400 leading-tight truncate mt-0.5">
+                          {task.description}
+                        </p>
                       </div>
                     </div>
 
-                    <div className="pt-2.5 border-t border-white/[0.07] flex items-center justify-between gap-2">
-                      <div className="text-[11px] text-slate-400 min-w-0">
-                        <span className="text-slate-200 font-semibold truncate block">{task.sponsorName}</span>
-                        {task.payoutBreakdownNote && (
-                          <div className="text-[10px] text-slate-500 truncate">{task.payoutBreakdownNote}</div>
-                        )}
-                      </div>
-
+                    {/* Full-Width Compact Action Button */}
+                    <div className="pt-1">
                       {task.isCompleted ? (
-                        <span className="px-3 py-1.5 rounded-xl bg-emerald-400/15 border border-emerald-400/40 text-emerald-400 text-xs font-extrabold flex items-center gap-1 shrink-0">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span className="w-full py-1.5 px-2 rounded-lg bg-emerald-400/15 border border-emerald-400/40 text-emerald-400 text-[11px] font-bold flex items-center justify-center gap-1 whitespace-nowrap">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
                           Completed
                         </span>
                       ) : task.isPendingVerification ? (
-                        <span className="px-3 py-1.5 rounded-xl bg-amber-400/15 border border-amber-400/40 text-amber-300 text-xs font-extrabold flex items-center gap-1 shrink-0">
-                          <Clock className="w-3.5 h-3.5" />
+                        <span className="w-full py-1.5 px-2 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1 whitespace-nowrap">
+                          <Clock className="w-3 h-3 shrink-0" />
                           In Review
                         </span>
                       ) : (
@@ -1320,7 +1318,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                           type="button"
                           disabled={limitReached}
                           onClick={() => onStartTask(task)}
-                          className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer shrink-0 ${
+                          className={`w-full py-1.5 px-2 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap truncate ${
                             limitReached
                               ? 'bg-[#1E293B] text-slate-500 cursor-not-allowed'
                               : 'bg-emerald-400 hover:bg-emerald-300 text-[#020617] shadow-sm shadow-emerald-500/20'
@@ -1331,15 +1329,15 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                       )}
                     </div>
 
-                    {/* Sleek 6px Emerald Green Daily Progress Bar (Always Visible) */}
-                    <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-slate-400 font-medium">Daily Limit:</span>
+                    {/* Sleek Thin Daily Progress Bar */}
+                    <div className="pt-1 space-y-0.5">
+                      <div className="flex items-center justify-between text-[9px] leading-none">
+                        <span className="text-slate-400 font-medium">Daily:</span>
                         <span className="font-mono font-bold text-emerald-400 tabular-nums">
-                          {used}/{max} ({Math.round(pct)}%)
+                          {used}/{max}
                         </span>
                       </div>
-                      <div className="h-[6px] w-full rounded-full bg-[#1E293B] overflow-hidden border border-white/10">
+                      <div className="h-1 w-full rounded-full bg-[#1E293B] overflow-hidden">
                         <div
                           className="h-full rounded-full bg-[#10B981] transition-all duration-300"
                           style={{ width: `${pct}%` }}

@@ -136,6 +136,8 @@ export interface FsUserAccount {
   isSuspended: boolean;
   freeMonetizationEnabled?: boolean;
   freePackageLimit?: number;
+  totalSpentPKR?: number;
+  isBuyer?: boolean;
   lastLoginAt: string;
 }
 
@@ -1646,6 +1648,11 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
           Boolean(userRaw?.isBlocked),
         freeMonetizationEnabled: freeEnabled,
         freePackageLimit: rawLimit,
+        totalSpentPKR: Math.max(
+          0,
+          safeNum(userRaw?.totalSpentPKR, safeNum(accRaw?.totalSpentPKR, 0))
+        ),
+        isBuyer: Boolean(userRaw?.isBuyer) || Boolean(accRaw?.isBuyer),
         lastLoginAt: safeStr(primary.lastLoginAt || secondary.lastLoginAt),
       });
     };

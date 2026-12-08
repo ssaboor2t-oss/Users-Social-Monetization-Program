@@ -16,6 +16,7 @@ import { useAuth } from './context/AuthContext';
 import {
   AuthType,
   BackendAuthSession,
+  CampaignStatus,
   computeGoldenCardStatus,
   DEFAULT_RELEASE_LINKS,
   KycRegistrationData,
@@ -27,6 +28,7 @@ import {
 import { APP_VERSION } from './version';
 import { checkForOtaUpdate, initOtaAutoUpdater } from './services/otaService';
 import { formatPkr } from './utils/crypto';
+import { computeUserRoleBadge } from './utils/userRoleBadge';
 import * as storage from './utils/storage';
 import * as adminApi from './services/adminApi';
 import * as fsService from './services/firestoreService';
@@ -415,6 +417,47 @@ export const App: React.FC = () => {
     returnVoucherBalancePkr: earn.walletState.returnVoucherBalancePKR,
     voucherMaxDiscountPct: earn.platformSettings.voucherMaxDiscountPct,
   });
+
+  const hasApprovedPaidCampaign = useMemo(
+    () =>
+      promote.campaigns.some(
+        (c) =>
+          !c.isGiftCampaign &&
+          c.paymentMethod !== 'FREE_MONETIZATION' &&
+          (c.chargedAmountPKR ?? c.totalPricePkr) > 0 &&
+          (c.status === CampaignStatus.RUNNING || c.status === CampaignStatus.COMPLETED)
+      ),
+    [promote.campaigns]
+  );
+
+  const currentUserRoleBadge = useMemo(
+    () =>
+      computeUserRoleBadge({
+        email: activeSession?.email,
+        role: earn.userAccountMeta.role,
+        isOwner,
+        ownerEmails: earn.platformSettings.ownerEmails,
+        goldenCardTier: goldenCardStatus.tier,
+        totalSpentPKR: earn.userAccountMeta.totalSpentPKR,
+        isBuyer:
+          earn.userAccountMeta.isBuyer ||
+          earn.walletState.hasPurchasedMin200Package === true,
+        hasApprovedPaidPurchase: hasApprovedPaidCampaign,
+        completedTasksCount: earn.walletState.completedTasksCount,
+      }),
+    [
+      activeSession?.email,
+      earn.userAccountMeta.role,
+      earn.userAccountMeta.totalSpentPKR,
+      earn.userAccountMeta.isBuyer,
+      earn.walletState.hasPurchasedMin200Package,
+      earn.walletState.completedTasksCount,
+      earn.platformSettings.ownerEmails,
+      isOwner,
+      goldenCardStatus.tier,
+      hasApprovedPaidCampaign,
+    ]
+  );
 
   useEffect(() => {
     if (!activeSession?.isFirebaseUser || !effectiveUserId) {
@@ -829,22 +872,30 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setCurrentTab('PROFILE')}
-              title={`${activeSession.displayName} • Profile & Security`}
+              title={`${activeSession.displayName} • ${currentUserRoleBadge.label}`}
               aria-label="User Profile"
-              className="w-9 h-9 rounded-full p-[1.5px] bg-gradient-to-br from-amber-400 to-emerald-400 shadow-md shrink-0 cursor-pointer hover:scale-105 transition-transform"
+              className="inline-flex items-center gap-1.5 rounded-full pl-2 pr-0.5 py-0.5 bg-[#0F172A]/90 border border-white/[0.1] hover:border-emerald-400/45 transition cursor-pointer shrink-0"
             >
-              {userPhotoUrl ? (
-                <img
-                  src={userPhotoUrl}
-                  alt={activeSession.displayName}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full rounded-full object-cover bg-[#0B1221]"
-                />
-              ) : (
-                <span className="w-full h-full rounded-full bg-[#0B1221] text-emerald-300 font-extrabold text-xs flex items-center justify-center">
-                  {userInitial}
-                </span>
-              )}
+              <span
+                className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight whitespace-nowrap ${currentUserRoleBadge.badgeClass}`}
+              >
+                <span className="hidden lg:inline">{currentUserRoleBadge.label}</span>
+                <span className="lg:hidden">{currentUserRoleBadge.shortLabel}</span>
+              </span>
+              <span className="w-8 h-8 rounded-full p-[1.5px] bg-gradient-to-br from-amber-400 to-emerald-400 shadow-md shrink-0 flex items-center justify-center">
+                {userPhotoUrl ? (
+                  <img
+                    src={userPhotoUrl}
+                    alt={activeSession.displayName}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full rounded-full object-cover bg-[#0B1221]"
+                  />
+                ) : (
+                  <span className="w-full h-full rounded-full bg-[#0B1221] text-emerald-300 font-extrabold text-xs flex items-center justify-center">
+                    {userInitial}
+                  </span>
+                )}
+              </span>
             </button>
           </div>
         </div>
@@ -1073,6 +1124,7 @@ export const App: React.FC = () => {
               currentUserEmail={activeSession.email}
               isFirebaseUser={activeSession.isFirebaseUser}
               isOwner={isOwner}
+              currentUserRoleBadge={currentUserRoleBadge}
               isSuspended={isSuspended}
               availableBalancePkr={earn.walletState.balancePkr}
               gateways={earn.platformSettings.gateways}
@@ -1093,6 +1145,7 @@ export const App: React.FC = () => {
               supportInfo={earn.supportInfo}
               gateways={earn.platformSettings.gateways}
               isOwner={isOwner}
+              roleBadge={currentUserRoleBadge}
               userId={activeSession.userId}
               userName={activeSession.displayName}
               userEmail={activeSession.email}

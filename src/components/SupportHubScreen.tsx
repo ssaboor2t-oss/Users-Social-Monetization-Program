@@ -22,6 +22,7 @@ import {
   SupportInfo,
 } from '../types/models';
 import * as storage from '../utils/storage';
+import { computeUserRoleBadge, type UserRoleBadgeInfo } from '../utils/userRoleBadge';
 import { NativeAppDownloads } from './NativeAppDownloads';
 
 export type SupportHubSection = 'ALL' | 'PROFILE' | 'DOWNLOAD' | 'RULES' | 'SUPPORT';
@@ -31,6 +32,7 @@ interface SupportHubScreenProps {
   supportInfo: SupportInfo;
   gateways?: OfficialGateway[];
   isOwner?: boolean;
+  roleBadge?: UserRoleBadgeInfo;
   userId: string;
   userName: string;
   userEmail: string;
@@ -52,6 +54,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   supportInfo,
   gateways,
   isOwner = false,
+  roleBadge,
   userId,
   userName,
   userEmail,
@@ -228,7 +231,22 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
           <div className="grid sm:grid-cols-2 gap-2 text-xs">
             <div className="rounded-xl bg-[#1E293B] border border-[#334155] p-2.5">
               <p className="text-slate-400 text-[10px]">Account Holder</p>
-              <p className="font-bold text-white mt-0.5">{kycProfile?.fullName || userName}</p>
+              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                <p className="font-bold text-white leading-tight">
+                  {kycProfile?.fullName || userName}
+                </p>
+                {(() => {
+                  const badge =
+                    roleBadge ?? computeUserRoleBadge({ email: userEmail, isOwner });
+                  return (
+                    <span
+                      className={`inline-flex items-center px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wide whitespace-nowrap ${badge.badgeClass}`}
+                    >
+                      {badge.label}
+                    </span>
+                  );
+                })()}
+              </div>
               <p className="text-slate-400 text-[11px] mt-0.5 truncate">{userEmail || 'Boss Social Member'}</p>
             </div>
 

@@ -65,6 +65,7 @@ import {
 } from '../services/escrowService';
 import { fileToCompressedDataUrl, formatPkr } from '../utils/crypto';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
+import { computeUserRoleBadge, type UserRoleBadgeInfo } from '../utils/userRoleBadge';
 
 export interface EscrowMarketplaceScreenProps {
   currentUid: string;
@@ -77,6 +78,7 @@ export interface EscrowMarketplaceScreenProps {
   gateways?: OfficialGateway[];
   buyerFeePct?: number;
   sellerFeePct?: number;
+  currentUserRoleBadge?: UserRoleBadgeInfo;
   onNotify: (msg: string) => void;
 }
 
@@ -316,6 +318,18 @@ function getDealStatusBadge(status: EscrowDealStatus): { label: string; cls: str
   }
 }
 
+const RoleBadgePill: React.FC<{ badge: UserRoleBadgeInfo; short?: boolean }> = ({
+  badge,
+  short = false,
+}) => (
+  <span
+    title={badge.label}
+    className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wide whitespace-nowrap shrink-0 leading-none ${badge.badgeClass}`}
+  >
+    {short ? badge.shortLabel : badge.label}
+  </span>
+);
+
 export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = ({
   currentUid,
   currentUserName,
@@ -327,6 +341,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
   gateways,
   buyerFeePct = 5,
   sellerFeePct = 5,
+  currentUserRoleBadge,
   onNotify,
 }) => {
   const totalFeePct = Math.round((buyerFeePct + sellerFeePct) * 100) / 100;
@@ -1116,12 +1131,25 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                         </div>
                       </div>
 
-                      {/* Seller Name + Live Presence + Star Rating */}
+                      {/* Seller Name + Role Badge + Live Presence + Star Rating */}
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                           <span className="text-[10px] text-slate-300 font-semibold truncate">
                             {item.sellerName}
                           </span>
+                          <RoleBadgePill
+                            short
+                            badge={
+                              (item.sellerUid === currentUid ||
+                                (cleanEmail.length > 0 &&
+                                  (item.sellerEmail || '').trim().toLowerCase() === cleanEmail)) &&
+                              currentUserRoleBadge
+                                ? currentUserRoleBadge
+                                : computeUserRoleBadge({
+                                    email: item.sellerEmail,
+                                  })
+                            }
+                          />
                           <PresencePill info={presenceMap[item.sellerUid]} compact />
                         </div>
                         {stats.count > 0 ? (
@@ -1241,6 +1269,18 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                             {isBuyer ? deal.sellerEmail : deal.buyerEmail}
                           </span>
                         </span>
+                        <RoleBadgePill
+                          short
+                          badge={computeUserRoleBadge({
+                            email: isBuyer ? deal.sellerEmail : deal.buyerEmail,
+                            isBuyer:
+                              !isBuyer &&
+                              (deal.status === 'ESCROW_HELD' ||
+                                deal.status === 'DELIVERED' ||
+                                deal.status === 'COMPLETED' ||
+                                deal.totalBuyerPaidPKR > 0),
+                          })}
+                        />
                         {counterpartyUid && <PresencePill info={presenceMap[counterpartyUid]} />}
                         <span>
                           • ID: <span className="font-mono text-slate-300">{deal.id}</span>
@@ -1397,6 +1437,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
           currentUserName={currentUserName}
           currentUserEmail={cleanEmail}
           isOwner={isOwner}
+          currentUserRoleBadge={currentUserRoleBadge}
           presenceMap={presenceMap}
           existingReview={reviewsByDealId[activeDeal.id]}
           onClose={() => setActiveDealId(null)}
@@ -2246,6 +2287,7 @@ const EscrowDealRoomModal: React.FC<{
   currentUserName: string;
   currentUserEmail: string;
   isOwner: boolean;
+  currentUserRoleBadge?: UserRoleBadgeInfo;
   presenceMap: Record<string, UserPresenceInfo>;
   existingReview?: SellerReview;
   onClose: () => void;
@@ -2256,6 +2298,7 @@ const EscrowDealRoomModal: React.FC<{
   currentUserName,
   currentUserEmail,
   isOwner,
+  currentUserRoleBadge,
   presenceMap,
   existingReview,
   onClose,
@@ -2265,6 +2308,27 @@ const EscrowDealRoomModal: React.FC<{
   const isSeller =
     deal.sellerUid === currentUid ||
     (currentUserEmail.length > 0 && deal.sellerEmail.toLowerCase() === currentUserEmail);
+
+  const buyerHasPaidEscrow =
+    deal.status === 'ESCROW_HELD' ||
+    deal.status === 'DELIVERED' ||
+    deal.status === 'COMPLETED' ||
+    deal.totalBuyerPaidPKR > 0;
+
+  const buyerRoleBadge =
+    isBuyer && currentUserRoleBadge
+      ? currentUserRoleBadge
+      : computeUserRoleBadge({
+          email: deal.buyerEmail,
+          isBuyer: buyerHasPaidEscrow,
+        });
+
+  const sellerRoleBadge =
+    isSeller && currentUserRoleBadge
+      ? currentUserRoleBadge
+      : computeUserRoleBadge({
+          email: deal.sellerEmail,
+        });
 
   const [messages, setMessages] = useState<EscrowChatMessage[]>([]);
   const [chatText, setChatText] = useState('');
@@ -2539,13 +2603,15 @@ const EscrowDealRoomModal: React.FC<{
 
           <div className="rounded-xl bg-[#020617] border border-white/[0.07] p-3 text-[11px] space-y-1.5 text-slate-300">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 flex-wrap">
                 <strong className="text-white">Buyer:</strong> {deal.buyerName} ({deal.buyerEmail})
+                <RoleBadgePill badge={buyerRoleBadge} short />
                 <PresencePill info={presenceMap[deal.buyerUid]} />
               </span>
               <span className="text-slate-600">•</span>
-              <span className="inline-flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 flex-wrap">
                 <strong className="text-white">Seller:</strong> {deal.sellerName} ({deal.sellerEmail})
+                <RoleBadgePill badge={sellerRoleBadge} short />
                 {deal.sellerUid && <PresencePill info={presenceMap[deal.sellerUid]} />}
               </span>
             </div>
@@ -2935,9 +3001,25 @@ const EscrowDealRoomModal: React.FC<{
                       }`}
                     >
                       {!isSystem && (
-                        <p className="text-[9px] font-extrabold uppercase text-emerald-300">
-                          {m.senderName} ({m.senderRole})
-                        </p>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[9px] font-extrabold uppercase text-emerald-300">
+                            {m.senderName} ({m.senderRole})
+                          </span>
+                          <RoleBadgePill
+                            short
+                            badge={
+                              isMine && currentUserRoleBadge
+                                ? currentUserRoleBadge
+                                : m.senderRole === 'admin'
+                                  ? computeUserRoleBadge({ role: 'admin' })
+                                  : m.senderRole === 'buyer'
+                                    ? buyerRoleBadge
+                                    : m.senderRole === 'seller'
+                                      ? sellerRoleBadge
+                                      : computeUserRoleBadge({})
+                            }
+                          />
+                        </div>
                       )}
                       <p className="leading-relaxed whitespace-pre-wrap break-words">{m.text}</p>
                       {m.attachmentUrl && (
