@@ -77,11 +77,21 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest?
             ): Boolean {
                 val url = request?.url ?: return false
-                if (LOCAL_HOST.equals(url.host, ignoreCase = true)) {
-                    return false
+                if (shouldOpenExternally(url)) {
+                    openExternalUri(url)
+                    return true
                 }
-                openExternalUri(url)
-                return true
+                return false
+            }
+
+            @Deprecated("Legacy WebView fallback")
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                val parsed = url?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return false
+                if (shouldOpenExternally(parsed)) {
+                    openExternalUri(parsed)
+                    return true
+                }
+                return false
             }
         }
 
@@ -163,6 +173,16 @@ class MainActivity : AppCompatActivity() {
         filePathCallback = null
         webView.destroy()
         super.onDestroy()
+    }
+
+    private fun shouldOpenExternally(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        if (scheme in EXTERNAL_APP_SCHEMES) return true
+        if (scheme == "http" || scheme == "https") {
+            val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+            return host.isNotEmpty() && host !in INTERNAL_HOSTS
+        }
+        return scheme !in setOf("about", "blob", "data", "capacitor")
     }
 
     private fun openExternalUri(uri: Uri) {
@@ -271,5 +291,23 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val LOCAL_HOST = "appassets.androidplatform.net"
         private const val LOCAL_ENTRY_URL = "https://appassets.androidplatform.net/index.html"
+        private val INTERNAL_HOSTS = setOf(
+            "users-social-monetization-program-ebon.vercel.app",
+            "localhost",
+            "127.0.0.1",
+            "appassets.androidplatform.net"
+        )
+        private val EXTERNAL_APP_SCHEMES = setOf(
+            "intent",
+            "tiktok",
+            "vnd.youtube",
+            "youtube",
+            "instagram",
+            "fb",
+            "whatsapp",
+            "market",
+            "mailto",
+            "tel"
+        )
     }
 }

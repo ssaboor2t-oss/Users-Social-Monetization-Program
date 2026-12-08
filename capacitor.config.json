@@ -7,7 +7,11 @@
     "url": "https://users-social-monetization-program-ebon.vercel.app",
     "cleartext": true,
     "androidScheme": "https",
-    "allowNavigation": ["*"]
+    "allowNavigation": [
+      "users-social-monetization-program-ebon.vercel.app",
+      "localhost",
+      "127.0.0.1"
+    ]
   },
   "android": {
     "overrideUserAgent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",

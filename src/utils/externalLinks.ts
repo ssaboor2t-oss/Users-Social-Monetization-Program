@@ -238,15 +238,14 @@ function triggerAnchorFallback(url: string, target: '_blank' | '_system' = '_bla
  * Prevents Android WebView "Web connection error" caused by in-WebView navigation.
  */
 export async function openExternalCampaignUrl(rawUrl: string): Promise<boolean> {
+  // Always normalize to a clean https:// (or http://) universal link — never construct raw intent:// strings in JS
   const url = normalizeExternalUrl(rawUrl);
   if (!url || typeof window === 'undefined') {
     return false;
   }
 
-  const isAndroidNative = isAndroidNativeOrWebView();
-
-  if (isAndroidNative) {
-    // 1. If @capacitor/browser native plugin is registered at runtime, use it directly
+  // 1. On Android Capacitor APK: use @capacitor/browser if registered at runtime
+  if (isAndroidNativeOrWebView()) {
     const capWin = window as unknown as CapacitorWindowLike;
     const browserOpen = capWin.Capacitor?.Plugins?.Browser?.open;
     if (typeof browserOpen === 'function') {
@@ -254,34 +253,24 @@ export async function openExternalCampaignUrl(rawUrl: string): Promise<boolean> 
         await browserOpen({ url });
         return true;
       } catch {
-        // Fall through to system intent/window launcher
+        // Fall through to clean window.open('_blank') intercepted by MainActivity BridgeWebViewClient
       }
     }
-
-    // 2. Open outside the Android WebView (`_system` intercepted by MainActivity ACTION_VIEW)
-    try {
-      const opened = window.open(url, '_system', 'noopener,noreferrer');
-      if (opened) {
-        return true;
-      }
-    } catch {
-      // Fall through to anchor click fallback
-    }
-
-    // 3. Programmatic <a target="_blank" rel="noopener noreferrer"> fallback
-    // (triggers Android WebChromeClient.onCreateWindow -> Intent.ACTION_VIEW -> real app/Chrome)
-    return triggerAnchorFallback(url, '_blank');
   }
 
-  // Web & Windows Electron `.exe` (Electron intercepts window.open -> shell.openExternal)
+  // 2. Clean HTTPS universal link via window.open('_blank', 'noopener,noreferrer')
+  //    - Android APK MainActivity intercepts & opens the real installed YouTube/TikTok/IG/FB app or Chrome via Intent.ACTION_VIEW
+  //    - Windows Electron `.exe` intercepts & calls shell.openExternal(url)
+  //    - Web browsers open a clean new tab
   try {
     const opened = window.open(url, '_blank', 'noopener,noreferrer');
     if (opened) {
       return true;
     }
   } catch {
-    // Fall through to anchor fallback
+    // Fall through to anchor click fallback
   }
 
+  // 3. Programmatic <a href="https://..." target="_blank" rel="noopener noreferrer"> fallback
   return triggerAnchorFallback(url, '_blank');
 }

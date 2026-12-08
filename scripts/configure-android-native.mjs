@@ -29,7 +29,11 @@ const nextConfig = {
     url: LIVE_URL,
     cleartext: true,
     androidScheme: 'https',
-    allowNavigation: ['*'],
+    allowNavigation: [
+      'users-social-monetization-program-ebon.vercel.app',
+      'localhost',
+      '127.0.0.1',
+    ],
   },
   android: {
     ...(config.android || {}),
@@ -112,21 +116,96 @@ if (fs.existsSync(androidAppDir)) {
     }
   }
 
-  // 4. Register GoogleAuth and BiometricAuthNative plugins explicitly in MainActivity.java
+  // 4. Register GoogleAuth & BiometricAuthNative plugins + external URL interceptor in MainActivity.java
   const pkgPath = path.join(androidAppDir, 'src', 'main', 'java', ...APP_ID.split('.'));
   fs.mkdirSync(pkgPath, { recursive: true });
   const mainActivityPath = path.join(pkgPath, 'MainActivity.java');
   const mainActivityCode = `package ${APP_ID};
 
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebViewClient;
 import com.codetrixstudio.capacitor.GoogleAuth.GoogleAuth;
 import com.aparajita.capacitor.biometricauth.BiometricAuthNative;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 
 public class MainActivity extends BridgeActivity {
-  private void enforceFreshWebView() {
+  private static final Set<String> INTERNAL_HOSTS = new HashSet<>(Arrays.asList(
+    "users-social-monetization-program-ebon.vercel.app",
+    "localhost",
+    "127.0.0.1",
+    "appassets.androidplatform.net"
+  ));
+
+  private static final Set<String> EXTERNAL_APP_SCHEMES = new HashSet<>(Arrays.asList(
+    "intent",
+    "tiktok",
+    "vnd.youtube",
+    "youtube",
+    "instagram",
+    "fb",
+    "whatsapp",
+    "market",
+    "mailto",
+    "tel"
+  ));
+
+  private boolean shouldOpenExternally(Uri uri) {
+    if (uri == null) return false;
+    String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
+    if (EXTERNAL_APP_SCHEMES.contains(scheme)) {
+      return true;
+    }
+    if ("http".equals(scheme) || "https".equals(scheme)) {
+      String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.ROOT) : "";
+      if (host.isEmpty()) return false;
+      return !INTERNAL_HOSTS.contains(host);
+    }
+    // Any other non-standard custom URL scheme should be handled by Android OS, not WebView
+    return !("about".equals(scheme) || "blob".equals(scheme) || "data".equals(scheme) || "capacitor".equals(scheme));
+  }
+
+  private void launchExternalUrl(String rawUrl) {
+    if (rawUrl == null || rawUrl.trim().isEmpty()) return;
+    try {
+      Uri uri = Uri.parse(rawUrl);
+      String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
+
+      if ("intent".equals(scheme)) {
+        Intent parsed = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME);
+        parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        parsed.addCategory(Intent.CATEGORY_BROWSABLE);
+        try {
+          startActivity(parsed);
+          return;
+        } catch (Exception ignored) {
+          String fallbackUrl = parsed.getStringExtra("browser_fallback_url");
+          if (fallbackUrl != null && !fallbackUrl.trim().isEmpty()) {
+            Intent fallbackIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl));
+            fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(fallbackIntent);
+            return;
+          }
+        }
+      }
+
+      Intent viewIntent = new Intent(Intent.ACTION_VIEW, uri);
+      viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+      startActivity(viewIntent);
+    } catch (Exception ignored) {
+      // No external handler installed for this URI
+    }
+  }
+
+  private void configureWebView() {
     try {
       if (this.bridge != null && this.bridge.getWebView() != null) {
         WebView webView = this.bridge.getWebView();
@@ -134,7 +213,34 @@ public class MainActivity extends BridgeActivity {
         WebSettings settings = webView.getSettings();
         if (settings != null) {
           settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+          settings.setSupportMultipleWindows(false);
         }
+
+        // Intercept all external domains & custom app schemes via Android Intent.ACTION_VIEW
+        this.bridge.setWebViewClient(new BridgeWebViewClient(this.bridge) {
+          @Override
+          public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            Uri uri = request != null ? request.getUrl() : null;
+            if (shouldOpenExternally(uri)) {
+              launchExternalUrl(uri.toString());
+              return true;
+            }
+            return super.shouldOverrideUrlLoading(view, request);
+          }
+
+          @Override
+          @SuppressWarnings("deprecation")
+          public boolean shouldOverrideUrlLoading(WebView view, String url) {
+            if (url != null) {
+              Uri uri = Uri.parse(url);
+              if (shouldOpenExternally(uri)) {
+                launchExternalUrl(url);
+                return true;
+              }
+            }
+            return super.shouldOverrideUrlLoading(view, url);
+          }
+        });
       }
     } catch (Exception ignored) {
       // Non-fatal fallback
@@ -146,12 +252,12 @@ public class MainActivity extends BridgeActivity {
     registerPlugin(GoogleAuth.class);
     registerPlugin(BiometricAuthNative.class);
     super.onCreate(savedInstanceState);
-    enforceFreshWebView();
+    configureWebView();
   }
 }
 `;
   fs.writeFileSync(mainActivityPath, mainActivityCode, 'utf8');
-  console.log('Registered GoogleAuth & BiometricAuthNative plugins + WebView LOAD_NO_CACHE/clearCache in MainActivity.java.');
+  console.log('Registered GoogleAuth & BiometricAuthNative plugins + BridgeWebViewClient external URL interceptor in MainActivity.java.');
 
   // 5. Prioritize google() and mavenCentral() (with Google Maven mirror) before repo.maven.apache.org in android/build.gradle & android/settings.gradle
   const androidDir = path.join(ROOT, 'android');
