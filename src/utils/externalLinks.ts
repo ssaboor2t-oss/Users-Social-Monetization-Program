@@ -19,6 +19,9 @@ export interface PlatformLaunchMeta {
 }
 
 interface CapacitorWindowLike {
+  BossSocialNative?: {
+    openUrl?: (url: string) => boolean;
+  };
   Capacitor?: {
     isNativePlatform?: () => boolean;
     Plugins?: {
@@ -31,11 +34,18 @@ interface CapacitorWindowLike {
 
 /**
  * Safely normalizes any campaign / task URL to an absolute `http:` or `https:` URL.
+ * Extracts the first `http(s)://` URL if a promoter pasted extra caption text around it.
  * Rejects dangerous protocols (`javascript:`, `data:`, `vbscript:`, `file:`).
  */
 export function normalizeExternalUrl(rawUrl: string | null | undefined): string | null {
-  const trimmed = (rawUrl || '').trim();
+  let trimmed = (rawUrl || '').trim();
   if (!trimmed) return null;
+
+  // Extract first http(s):// URL if surrounded by text/spaces (e.g. TikTok share captions)
+  const embeddedMatch = trimmed.match(/https?:\/\/[^\s<>"']+/i);
+  if (embeddedMatch && /\s/.test(trimmed)) {
+    trimmed = embeddedMatch[0].replace(/[),.;!?]+$/, '');
+  }
 
   const lower = trimmed.toLowerCase();
   if (
@@ -244,9 +254,23 @@ export async function openExternalCampaignUrl(rawUrl: string): Promise<boolean> 
     return false;
   }
 
-  // 1. On Android Capacitor APK: use @capacitor/browser if registered at runtime
+  const capWin = window as unknown as CapacitorWindowLike;
+
+  // 1. Direct Android APK Native JS Bridge (bypasses WebView navigation completely -> Intent.ACTION_VIEW -> real app!)
+  const nativeOpenUrl = capWin.BossSocialNative?.openUrl;
+  if (typeof nativeOpenUrl === 'function') {
+    try {
+      const ok = nativeOpenUrl.call(capWin.BossSocialNative, url);
+      if (ok !== false) {
+        return true;
+      }
+    } catch {
+      // Fall through to Capacitor Browser / window.open
+    }
+  }
+
+  // 2. On Android Capacitor APK: use @capacitor/browser if registered at runtime
   if (isAndroidNativeOrWebView()) {
-    const capWin = window as unknown as CapacitorWindowLike;
     const browserOpen = capWin.Capacitor?.Plugins?.Browser?.open;
     if (typeof browserOpen === 'function') {
       try {
@@ -258,7 +282,7 @@ export async function openExternalCampaignUrl(rawUrl: string): Promise<boolean> 
     }
   }
 
-  // 2. Clean HTTPS universal link via window.open('_blank', 'noopener,noreferrer')
+  // 3. Clean HTTPS universal link via window.open('_blank', 'noopener,noreferrer')
   //    - Android APK MainActivity intercepts & opens the real installed YouTube/TikTok/IG/FB app or Chrome via Intent.ACTION_VIEW
   //    - Windows Electron `.exe` intercepts & calls shell.openExternal(url)
   //    - Web browsers open a clean new tab
@@ -271,6 +295,6 @@ export async function openExternalCampaignUrl(rawUrl: string): Promise<boolean> 
     // Fall through to anchor click fallback
   }
 
-  // 3. Programmatic <a href="https://..." target="_blank" rel="noopener noreferrer"> fallback
+  // 4. Programmatic <a href="https://..." target="_blank" rel="noopener noreferrer"> fallback
   return triggerAnchorFallback(url, '_blank');
 }

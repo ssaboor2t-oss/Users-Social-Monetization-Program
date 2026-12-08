@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BadgeCheck,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   ExternalLink,
   ImagePlus,
   Pause,
@@ -188,6 +190,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   );
   const [submitting, setSubmitting] = useState(false);
   const [launchingApp, setLaunchingApp] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   const syncRemainingFromClock = useCallback(() => {
     if (!isVideoTask) {
@@ -309,6 +312,22 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
       }
     } finally {
       window.setTimeout(() => setLaunchingApp(false), 300);
+    }
+  };
+
+  const handleCopyCampaignUrl = async () => {
+    const safeUrl = normalizeExternalUrl(task.targetUrl) || normalizedTargetUrl;
+    if (!safeUrl) return;
+    try {
+      await navigator.clipboard.writeText(safeUrl);
+      setCopiedUrl(true);
+      onMarkExternalLinkOpened();
+      if (isVideoTask) {
+        startOrResumeTimer();
+      }
+      window.setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      setAntiFraudWarning('Link copy nahi ho saka — upar se manual copy kar ke browser mein kholein.');
     }
   };
 
@@ -448,12 +467,32 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
               </p>
             </div>
 
-            <p
-              title={normalizedTargetUrl}
-              className="text-[10px] text-slate-400 font-mono truncate bg-[#0F172A] border border-[#334155] rounded-lg px-2.5 py-1.5"
-            >
-              {normalizedTargetUrl}
-            </p>
+            <div className="flex items-center gap-1.5">
+              <p
+                title={normalizedTargetUrl}
+                className="flex-1 min-w-0 text-[10px] text-slate-400 font-mono truncate bg-[#0F172A] border border-[#334155] rounded-lg px-2.5 py-1.5"
+              >
+                {normalizedTargetUrl}
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleCopyCampaignUrl()}
+                title="Copy campaign link"
+                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#1E293B] hover:bg-[#273549] border border-[#334155] hover:border-emerald-400/50 text-[10px] font-bold text-slate-200 inline-flex items-center gap-1 cursor-pointer transition"
+              >
+                {copiedUrl ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-400" />
+                    <span className="text-emerald-300">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3 text-slate-300" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+            </div>
 
             <button
               type="button"

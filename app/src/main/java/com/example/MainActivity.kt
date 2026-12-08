@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.Message
+import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -52,6 +53,7 @@ class MainActivity : AppCompatActivity() {
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.setSupportMultipleWindows(true)
             settings.javaScriptCanOpenWindowsAutomatically = true
+            addJavascriptInterface(BossSocialNativeBridge(), "BossSocialNative")
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
@@ -185,6 +187,19 @@ class MainActivity : AppCompatActivity() {
         return scheme !in setOf("about", "blob", "data", "capacitor")
     }
 
+    private inner class BossSocialNativeBridge {
+        @JavascriptInterface
+        fun openUrl(rawUrl: String?): Boolean {
+            val cleaned = rawUrl?.trim().orEmpty()
+            if (cleaned.isEmpty()) return false
+            val uri = runCatching { Uri.parse(cleaned) }.getOrNull() ?: return false
+            val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+            if (scheme in setOf("javascript", "file", "data")) return false
+            runOnUiThread { openExternalUri(uri) }
+            return true
+        }
+    }
+
     private fun openExternalUri(uri: Uri) {
         try {
             val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
@@ -300,10 +315,14 @@ class MainActivity : AppCompatActivity() {
         private val EXTERNAL_APP_SCHEMES = setOf(
             "intent",
             "tiktok",
+            "snssdk1233",
+            "snssdk1180",
+            "musically",
             "vnd.youtube",
             "youtube",
             "instagram",
             "fb",
+            "fbapi",
             "whatsapp",
             "market",
             "mailto",

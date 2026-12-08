@@ -14,9 +14,9 @@ export async function sha256File(file: File | Blob): Promise<string> {
     .join('');
 }
 
-export const TARGET_IMAGE_MAX_WIDTH = 720;
-export const TARGET_IMAGE_QUALITY = 0.65;
-export const TARGET_IMAGE_MAX_BYTES = 80 * 1024; // 80 KB strict ceiling
+export const TARGET_IMAGE_MAX_WIDTH = 900;
+export const TARGET_IMAGE_QUALITY = 0.72;
+export const TARGET_IMAGE_MAX_BYTES = 120 * 1024; // 120 KB strict ceiling
 
 export function estimateDataUrlBytes(dataUrl: string): number {
   const commaIdx = dataUrl.indexOf(',');

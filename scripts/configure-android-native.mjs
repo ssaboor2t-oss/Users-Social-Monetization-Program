@@ -98,8 +98,32 @@ if (fs.existsSync(androidAppDir)) {
         '<application\n        android:usesCleartextTraffic="true"'
       );
     }
+    if (!manifest.includes('<queries>')) {
+      const queriesXml = `    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" />
+        </intent>
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.zhiliaoapp.musically" />
+        <package android:name="com.ss.android.ugc.trill" />
+        <package android:name="com.instagram.android" />
+        <package android:name="com.facebook.katana" />
+        <package android:name="com.facebook.lite" />
+        <package android:name="com.whatsapp" />
+        <package android:name="com.android.vending" />
+        <package android:name="com.android.chrome" />
+    </queries>\n\n    <application`;
+      manifest = manifest.replace('<application', queriesXml);
+    }
     fs.writeFileSync(manifestPath, manifest, 'utf8');
-    console.log('Patched AndroidManifest.xml with INTERNET, USE_BIOMETRIC, USE_FINGERPRINT & cleartext.');
+    console.log('Patched AndroidManifest.xml with permissions, cleartext, and Android 11+ <queries> for external apps.');
   }
 
   // 3. Ensure server_client_id string resource exists in res/values/strings.xml
@@ -125,10 +149,14 @@ if (fs.existsSync(androidAppDir)) {
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Message;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
 import com.codetrixstudio.capacitor.GoogleAuth.GoogleAuth;
 import com.aparajita.capacitor.biometricauth.BiometricAuthNative;
@@ -148,10 +176,14 @@ public class MainActivity extends BridgeActivity {
   private static final Set<String> EXTERNAL_APP_SCHEMES = new HashSet<>(Arrays.asList(
     "intent",
     "tiktok",
+    "snssdk1233",
+    "snssdk1180",
+    "musically",
     "vnd.youtube",
     "youtube",
     "instagram",
     "fb",
+    "fbapi",
     "whatsapp",
     "market",
     "mailto",
@@ -169,30 +201,33 @@ public class MainActivity extends BridgeActivity {
       if (host.isEmpty()) return false;
       return !INTERNAL_HOSTS.contains(host);
     }
-    // Any other non-standard custom URL scheme should be handled by Android OS, not WebView
     return !("about".equals(scheme) || "blob".equals(scheme) || "data".equals(scheme) || "capacitor".equals(scheme));
   }
 
-  private void launchExternalUrl(String rawUrl) {
-    if (rawUrl == null || rawUrl.trim().isEmpty()) return;
+  private boolean launchExternalUrl(String rawUrl) {
+    if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+    final String cleaned = rawUrl.trim();
     try {
-      Uri uri = Uri.parse(rawUrl);
+      Uri uri = Uri.parse(cleaned);
       String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
+      if ("javascript".equals(scheme) || "file".equals(scheme) || "data".equals(scheme)) {
+        return false;
+      }
 
       if ("intent".equals(scheme)) {
-        Intent parsed = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME);
+        Intent parsed = Intent.parseUri(cleaned, Intent.URI_INTENT_SCHEME);
         parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         parsed.addCategory(Intent.CATEGORY_BROWSABLE);
         try {
           startActivity(parsed);
-          return;
+          return true;
         } catch (Exception ignored) {
           String fallbackUrl = parsed.getStringExtra("browser_fallback_url");
           if (fallbackUrl != null && !fallbackUrl.trim().isEmpty()) {
             Intent fallbackIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl));
             fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(fallbackIntent);
-            return;
+            return true;
           }
         }
       }
@@ -200,8 +235,18 @@ public class MainActivity extends BridgeActivity {
       Intent viewIntent = new Intent(Intent.ACTION_VIEW, uri);
       viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
       startActivity(viewIntent);
+      return true;
     } catch (Exception ignored) {
-      // No external handler installed for this URI
+      return false;
+    }
+  }
+
+  private class BossSocialNativeBridge {
+    @JavascriptInterface
+    public boolean openUrl(String rawUrl) {
+      final String target = rawUrl;
+      runOnUiThread(() -> launchExternalUrl(target));
+      return true;
     }
   }
 
@@ -213,8 +258,12 @@ public class MainActivity extends BridgeActivity {
         WebSettings settings = webView.getSettings();
         if (settings != null) {
           settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-          settings.setSupportMultipleWindows(false);
+          settings.setSupportMultipleWindows(true);
+          settings.setJavaScriptCanOpenWindowsAutomatically(true);
         }
+
+        // Direct JS -> Android OS Intent.ACTION_VIEW bridge (bypasses WebView navigation completely)
+        webView.addJavascriptInterface(new BossSocialNativeBridge(), "BossSocialNative");
 
         // Intercept all external domains & custom app schemes via Android Intent.ACTION_VIEW
         this.bridge.setWebViewClient(new BridgeWebViewClient(this.bridge) {
@@ -241,6 +290,41 @@ public class MainActivity extends BridgeActivity {
             return super.shouldOverrideUrlLoading(view, url);
           }
         });
+
+        // Also intercept window.open(..., '_blank') / target="_blank" without replacing the main WebView
+        webView.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
+          @Override
+          public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+            if (resultMsg != null && resultMsg.obj instanceof WebView.WebViewTransport) {
+              WebView tempWebView = new WebView(MainActivity.this);
+              tempWebView.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView w, WebResourceRequest req) {
+                  if (req != null && req.getUrl() != null) {
+                    launchExternalUrl(req.getUrl().toString());
+                  }
+                  w.destroy();
+                  return true;
+                }
+
+                @Override
+                @SuppressWarnings("deprecation")
+                public boolean shouldOverrideUrlLoading(WebView w, String url) {
+                  if (url != null) {
+                    launchExternalUrl(url);
+                  }
+                  w.destroy();
+                  return true;
+                }
+              });
+              WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+              transport.setWebView(tempWebView);
+              resultMsg.sendToTarget();
+              return true;
+            }
+            return super.onCreateWindow(view, isDialog, isUserGesture, resultMsg);
+          }
+        });
       }
     } catch (Exception ignored) {
       // Non-fatal fallback
@@ -257,7 +341,7 @@ public class MainActivity extends BridgeActivity {
 }
 `;
   fs.writeFileSync(mainActivityPath, mainActivityCode, 'utf8');
-  console.log('Registered GoogleAuth & BiometricAuthNative plugins + BridgeWebViewClient external URL interceptor in MainActivity.java.');
+  console.log('Registered GoogleAuth, BiometricAuthNative, BossSocialNative JS bridge & external URL interceptor in MainActivity.java.');
 
   // 5. Prioritize google() and mavenCentral() (with Google Maven mirror) before repo.maven.apache.org in android/build.gradle & android/settings.gradle
   const androidDir = path.join(ROOT, 'android');
@@ -385,13 +469,17 @@ public class MainActivity extends BridgeActivity {
 -keep class com.codetrixstudio.capacitor.GoogleAuth.** { *; }
 -keep class com.aparajita.capacitor.biometricauth.** { *; }
 -keep class com.google.android.gms.** { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepattributes JavascriptInterface
 -dontwarn com.google.android.gms.**
 `;
   const existingProguard = fs.existsSync(proguardPath)
     ? fs.readFileSync(proguardPath, 'utf8')
     : '';
-  if (!existingProguard.includes('com.codetrixstudio.capacitor.GoogleAuth')) {
+  if (!existingProguard.includes('JavascriptInterface')) {
     fs.writeFileSync(proguardPath, `${existingProguard.trimEnd()}\n${keepRules}`, 'utf8');
-    console.log('Updated android/app/proguard-rules.pro with Capacitor plugin keep rules.');
+    console.log('Updated android/app/proguard-rules.pro with Capacitor plugin & JavascriptInterface keep rules.');
   }
 }

@@ -1065,11 +1065,11 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                   >
                     <div>
                       {item.proofImageUrl && (
-                        <div className="relative h-40 w-full bg-[#020617] border-b border-white/[0.06] overflow-hidden">
+                        <div className="relative h-48 w-full bg-slate-950/80 border-b border-white/[0.06] flex items-center justify-center p-2 overflow-hidden">
                           <img
                             src={item.proofImageUrl}
                             alt={item.title}
-                            className="w-full h-full object-cover"
+                            className="max-h-full max-w-full w-auto h-auto object-contain drop-shadow-md"
                           />
                           <span
                             className="absolute top-2.5 left-2.5 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md backdrop-blur-md border border-white/15"

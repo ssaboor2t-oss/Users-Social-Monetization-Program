@@ -535,11 +535,11 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
               >
                 <div>
                   {auction.imageUrl ? (
-                    <div className="relative h-44 w-full bg-[#020617] border-b border-white/[0.06] overflow-hidden">
+                    <div className="relative h-48 w-full bg-slate-950/80 border-b border-white/[0.06] flex items-center justify-center p-2 overflow-hidden">
                       <img
                         src={auction.imageUrl}
                         alt={auction.title}
-                        className="w-full h-full object-cover"
+                        className="max-h-full max-w-full w-auto h-auto object-contain drop-shadow-md"
                       />
                       <span
                         className={`absolute top-2.5 left-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md border backdrop-blur-md ${meta.badgeClass}`}
