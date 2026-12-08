@@ -604,7 +604,10 @@ export function useClientCampaigns(params: {
         return;
       }
 
-      const isFreeLaunch = Boolean(paramsSubmit.isFreeGrant) && freeMonetizationEnabled;
+      const isFreeLaunch =
+        freeMonetizationEnabled &&
+        (Boolean(paramsSubmit.isFreeGrant) ||
+          paramsSubmit.paymentMethod === 'FREE_MONETIZATION');
       const isWalletPay = !isFreeLaunch && Boolean(paramsSubmit.isWalletPay);
       if (isWalletPay && !allowEarningsPromotion) {
         setToastMessage('Wallet se promotion filhaal Admin ne band ki hui hai.');
@@ -616,7 +619,11 @@ export function useClientCampaigns(params: {
         freePackageLimit > 0
       ) {
         const usedFreeCount = campaigns.filter(
-          (c) => c.transactionId === FREE_MONETIZATION_TID || c.isGiftCampaign
+          (c) =>
+            c.transactionId === FREE_MONETIZATION_TID ||
+            c.transactionId.toUpperCase().startsWith('FREE-') ||
+            c.paymentMethod === 'FREE_MONETIZATION' ||
+            c.isGiftCampaign
         ).length;
         if (usedFreeCount >= freePackageLimit) {
           setToastMessage(
@@ -655,12 +662,15 @@ export function useClientCampaigns(params: {
 
       const localDocId = `cmp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const resolvedTid = isFreeLaunch
-        ? FREE_MONETIZATION_TID
+        ? paramsSubmit.transactionId.trim().toUpperCase().startsWith('FREE-') &&
+          paramsSubmit.transactionId.trim().toUpperCase() !== FREE_MONETIZATION_TID
+          ? paramsSubmit.transactionId.trim()
+          : `FREE-${Date.now()}`
         : isWalletPay
           ? `WALLET-${localDocId.slice(-10).toUpperCase()}`
           : paramsSubmit.transactionId.trim();
       const resolvedPaymentMethod = isFreeLaunch
-        ? 'Admin Free Grant'
+        ? 'FREE_MONETIZATION'
         : isWalletPay
           ? 'Boss Social Wallet'
           : paramsSubmit.paymentMethod;
@@ -771,105 +781,92 @@ export function useClientCampaigns(params: {
         }
       }
 
-      let firestoreSaved = false;
-      if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
-        try {
-          await fsService.createCampaignInFirestore(
-            {
-              title: `${selectedType.title} Promotion`,
-              channelOrAppName: userName || '@BossClient',
-              targetUrl: newCampaign.targetUrl,
-              targetUrls: cleanedTargetUrls,
-              serviceId: activePlanConfig.serviceId,
-              platform: mapPlatformGroupToApiString(selectedType.platformGroup),
-              targetQuantity: orderedQuantity,
-              currentProgress: 0,
-              basePricePKR: subtotal,
-              taxPercent: taxPct,
-              taxAmountPKR: tax,
-              boostingFeePKR: boost,
-              totalPayablePKR: total,
-              chargedAmountPKR: total,
-              clientName: userName || newCampaign.senderAccountTitle,
-              clientEmail: userEmail || '',
-              paymentMethod: resolvedPaymentMethod,
-              transactionId: newCampaign.transactionId,
-              senderAccountTitle: newCampaign.senderAccountTitle,
-              senderAccountNumber: newCampaign.senderAccountNumber,
-              paymentProofImage: proofImage,
-              paymentReceiptUrl:
-                !isFreeLaunch && paramsSubmit.receiptUri && paramsSubmit.receiptUri.startsWith('http')
-                  ? paramsSubmit.receiptUri
-                  : undefined,
-              isBoostedCampaign: isBoosted,
-              isGiftCampaign: isFreeLaunch,
-              status: 'pending_approval',
-              autoHidden: false,
-              originalTotalPKR: originalTotal,
-              goldenCardDiscountPct: discountCalc.discountPct > 0 ? discountCalc.discountPct : undefined,
-              goldenCardDiscountPKR: discountCalc.discountPKR > 0 ? discountCalc.discountPKR : undefined,
-              goldenCardQuotaUsedPKR:
-                discountCalc.quotaConsumedPKR > 0 ? discountCalc.quotaConsumedPKR : undefined,
-              voucherDiscountPKR:
-                voucherCalc.appliedDiscountPKR > 0 ? voucherCalc.appliedDiscountPKR : undefined,
-              paidViaWallet: isWalletPay || undefined,
-            },
-            localDocId
-          );
-          firestoreSaved = true;
-          void refreshUserCampaigns(true);
-        } catch (err) {
-          console.warn('Firestore pending campaign save warning:', err);
-          if (isWalletPay) {
-            pollingCancelRef.current = true;
-            setCampaigns((prev) => prev.filter((c) => c.id !== localDocId));
-            setAutoApprovalState({ kind: 'idle' });
-            setToastMessage(
-              err instanceof Error
-                ? err.message
-                : 'Wallet payment fail ho gayi. Balance check kar ke dobara try karein.'
-            );
-            return;
-          }
+      const formatSubmitError = (err: unknown): string => {
+        const fbCode =
+          typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+            ? (err as { code: string }).code
+            : '';
+        const fbMsg = err instanceof Error ? err.message : String(err || 'Unknown error');
+        if (fbCode) {
+          return `Campaign submit failed (${fbCode}): ${fbMsg}`;
         }
-      }
+        return `Campaign submit failed: ${fbMsg}`;
+      };
 
-      let serverId = localDocId;
-      let apiSaved = false;
+      let firestoreSaved = false;
+      let lastFirestoreError: unknown = null;
       try {
-        const created = await adminApi.submitCampaignApi({
-          title: `${selectedType.title} Promotion`,
-          channelOrAppName: '@MyChannel',
-          targetUrl: newCampaign.targetUrl,
-          targetUrls: cleanedTargetUrls,
-          serviceId: activePlanConfig.serviceId,
-          targetQuantity: orderedQuantity,
-          clientName: userName || newCampaign.senderAccountTitle,
-          clientEmail: userEmail || 'client@gmail.com',
-          paymentMethod: paramsSubmit.paymentMethod,
-          transactionId: newCampaign.transactionId,
-          senderAccountTitle: newCampaign.senderAccountTitle,
-          senderAccountNumber: newCampaign.senderAccountNumber,
-          paymentProofImage: proofImage,
-          isBoostedCampaign: isBoosted,
-          platform: mapPlatformGroupToApiString(selectedType.platformGroup),
-          planId: activePlanConfig.serviceId,
-          isBoosted,
-          paymentReceiptUrl: paramsSubmit.receiptUri,
-          clientAppVersion: '2.0.0',
-          deviceId: deviceId || undefined,
-        });
-        if (created.id) serverId = created.id;
-        apiSaved = true;
-      } catch {
-        // queued in Firestore if firestoreSaved is true
+        await fsService.createCampaignInFirestore(
+          {
+            title: `${selectedType.title} Promotion`,
+            channelOrAppName: userName || '@BossClient',
+            targetUrl: newCampaign.targetUrl,
+            targetUrls: cleanedTargetUrls,
+            serviceId: activePlanConfig.serviceId,
+            platform: mapPlatformGroupToApiString(selectedType.platformGroup),
+            targetQuantity: orderedQuantity,
+            currentProgress: 0,
+            basePricePKR: subtotal,
+            taxPercent: taxPct,
+            taxAmountPKR: tax,
+            boostingFeePKR: boost,
+            totalPayablePKR: total,
+            chargedAmountPKR: total,
+            amountPaidPKR: isFreeLaunch ? 0 : total,
+            clientName: userName || newCampaign.senderAccountTitle,
+            clientEmail: userEmail || '',
+            userEmail: userEmail || '',
+            paymentMethod: resolvedPaymentMethod,
+            transactionId: newCampaign.transactionId,
+            senderAccountTitle: newCampaign.senderAccountTitle,
+            senderAccountNumber: newCampaign.senderAccountNumber,
+            paymentProofImage: isFreeLaunch ? undefined : proofImage,
+            paymentReceiptUrl:
+              !isFreeLaunch && paramsSubmit.receiptUri && paramsSubmit.receiptUri.startsWith('http')
+                ? paramsSubmit.receiptUri
+                : undefined,
+            isBoostedCampaign: isBoosted,
+            isGiftCampaign: isFreeLaunch,
+            isFreeCampaign: isFreeLaunch,
+            status: 'pending_approval',
+            autoHidden: false,
+            originalTotalPKR: originalTotal,
+            goldenCardDiscountPct: discountCalc.discountPct > 0 ? discountCalc.discountPct : undefined,
+            goldenCardDiscountPKR: discountCalc.discountPKR > 0 ? discountCalc.discountPKR : undefined,
+            goldenCardQuotaUsedPKR:
+              discountCalc.quotaConsumedPKR > 0 ? discountCalc.quotaConsumedPKR : undefined,
+            voucherDiscountPKR:
+              voucherCalc.appliedDiscountPKR > 0 ? voucherCalc.appliedDiscountPKR : undefined,
+            paidViaWallet: isWalletPay || undefined,
+          },
+          localDocId
+        );
+        firestoreSaved = true;
+        void refreshUserCampaigns(true);
+      } catch (err) {
+        lastFirestoreError = err;
+        console.error('Firestore campaign save failed:', err);
       }
 
-      if (!firestoreSaved && !apiSaved) {
+      if (!firestoreSaved) {
         pollingCancelRef.current = true;
         setCampaigns((prev) => prev.filter((c) => c.id !== localDocId));
         setAutoApprovalState({ kind: 'idle' });
-        setToastMessage('Order submit nahi ho saka. Internet aur Google sign-in check kar ke dobara try karein.');
+        setToastMessage(formatSubmitError(lastFirestoreError));
+        return;
+      }
+
+      const serverId = localDocId;
+
+      if (isFreeLaunch) {
+        setAutoApprovalState({
+          kind: 'pending_manual',
+          campaignId: serverId,
+          transactionId: newCampaign.transactionId,
+          reason:
+            'Aapki Free Monetization campaign (Rs. 0 • FREE_MONETIZATION) successfully submit ho gayi hai aur Admin approval ke liye queue mein hai.',
+        });
+        setToastMessage('✅ Free Monetization campaign submitted for Admin approval!');
         return;
       }
 

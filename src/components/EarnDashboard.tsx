@@ -279,6 +279,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
   const [showAllQueuedTasks, setShowAllQueuedTasks] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [showLockTooltip, setShowLockTooltip] = useState(false);
 
   const goldenCardStatus = useMemo(
     () =>
@@ -334,7 +335,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
   };
 
   return (
-    <div className="space-y-3 sm:space-y-4">
+    <div className="space-y-2">
       {sectionMode === 'EARN' && (
         <RomanUrduGuideCard
           sectionTitle="Earn Tasks"
@@ -382,44 +383,46 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
       {/* 1. VIP Wallet Hero Card & Trust Strip (Shown on EARN & WALLET tabs) */}
       {(sectionMode === 'EARN' || sectionMode === 'WALLET') && (
         <>
-          <section className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#064E3B] via-[#0B172A] to-[#020617] border border-emerald-400/35 p-3.5 sm:p-5 shadow-2xl">
-            <div className="pointer-events-none absolute -top-20 -right-20 w-52 h-52 rounded-full bg-emerald-400/15 blur-3xl" />
-            <div className="pointer-events-none absolute -bottom-16 -left-16 w-40 h-40 rounded-full bg-amber-400/10 blur-3xl" />
+          <section className="relative rounded-xl bg-gradient-to-br from-[#064E3B] via-[#0B172A] to-[#020617] border border-emerald-400/35 p-2.5 shadow-lg">
+            <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl">
+              <div className="absolute -top-20 -right-20 w-44 h-44 rounded-full bg-emerald-400/15 blur-3xl" />
+              <div className="absolute -bottom-16 -left-16 w-36 h-36 rounded-full bg-amber-400/10 blur-3xl" />
+            </div>
 
-            <div className="relative flex flex-col gap-2.5">
+            <div className="relative flex flex-col gap-2">
               {/* Row 1: Title & Unlock Status */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
-                  <Wallet className="w-3.5 h-3.5 shrink-0" />
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                  <Wallet className="w-3 h-3 shrink-0" />
                   VIP PKR Wallet
                 </span>
                 {isWithdrawalUnlocked ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-400/20 border border-emerald-400/50 text-[10px] font-extrabold text-emerald-200">
-                    <BadgeCheck className="w-3 h-3" />
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-400/20 border border-emerald-400/50 text-[9px] font-extrabold text-emerald-200">
+                    <BadgeCheck className="w-2.5 h-2.5" />
                     WITHDRAW UNLOCKED
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/15 border border-amber-400/45 text-[10px] font-extrabold text-amber-300">
-                    <Lock className="w-3 h-3" />
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/45 text-[9px] font-extrabold text-amber-300">
+                    <Lock className="w-2.5 h-2.5" />
                     WITHDRAW LOCKED
                   </span>
                 )}
               </div>
 
-              {/* Row 2: Balance + Inline Withdraw CTA (Compact Mobile Layout) */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              {/* Row 2: Balance + Side-by-Side Action Buttons */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="flex items-baseline gap-2 flex-nowrap overflow-x-auto">
-                    <span className="text-2xl sm:text-3xl font-extrabold font-mono text-white tracking-tight tabular-nums whitespace-nowrap shrink-0">
+                  <div className="flex items-baseline gap-1.5 flex-nowrap overflow-x-auto">
+                    <span className="text-xl sm:text-2xl font-black font-mono text-white tracking-tight tabular-nums whitespace-nowrap shrink-0">
                       {formatPkrFixed(walletState.balancePkr)}
                     </span>
                     {walletState.pendingEarningsPkr > 0 && (
-                      <span className="text-[11px] font-bold text-amber-300 tabular-nums whitespace-nowrap shrink-0">
+                      <span className="text-[10px] font-bold text-amber-300 tabular-nums whitespace-nowrap shrink-0">
                         +{formatPkr(walletState.pendingEarningsPkr)} pending
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-300/90 mt-0.5 flex items-center gap-x-1.5 whitespace-nowrap overflow-x-auto">
+                  <p className="text-[10px] text-slate-300/90 mt-0.5 flex items-center gap-x-1 whitespace-nowrap overflow-x-auto leading-tight">
                     <span className="whitespace-nowrap">
                       Lifetime:{' '}
                       <span className="text-white font-bold font-mono tabular-nums">
@@ -447,73 +450,97 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
                   {onOpenDepositModal && (
                     <button
                       type="button"
                       onClick={onOpenDepositModal}
                       disabled={walletState.isSuspended}
-                      className="px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#020617] font-black text-xs inline-flex items-center gap-1 shadow-md shadow-amber-500/20 transition cursor-pointer whitespace-nowrap"
+                      className="flex-1 sm:flex-initial py-1.5 px-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#020617] font-black text-xs inline-flex items-center justify-center gap-1 shadow-sm shadow-amber-500/20 transition cursor-pointer whitespace-nowrap"
                     >
                       <Plus className="w-3.5 h-3.5 shrink-0" />
-                      <span>{sectionMode === 'WALLET' ? 'Add Funds to Wallet' : 'Add Funds'}</span>
+                      <span>Add Funds</span>
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={onOpenWithdrawalSheet}
-                    disabled={walletState.isSuspended || !isWithdrawalUnlocked}
-                    title={isWithdrawalUnlocked ? 'Open PKR Withdrawal' : WITHDRAWAL_LOCK_NOTICE_UR}
-                    className={`px-3 py-2 rounded-xl font-extrabold text-xs flex items-center gap-1.5 transition shrink-0 whitespace-nowrap ${
-                      !isWithdrawalUnlocked || walletState.isSuspended
-                        ? 'bg-[#0F172A]/85 border border-amber-400/45 text-amber-300 opacity-90 cursor-not-allowed'
-                        : walletState.balancePkr >= MASTER_MIN_WITHDRAWAL_PKR
-                          ? 'bg-gradient-to-r from-emerald-400 to-[#10B981] hover:from-emerald-300 hover:to-emerald-400 text-[#020617] shadow-md shadow-emerald-500/25 cursor-pointer'
-                          : 'bg-white/10 hover:bg-white/15 border border-white/20 text-white cursor-pointer'
-                    }`}
+                  <div
+                    className="relative flex-1 sm:flex-initial"
+                    onMouseEnter={() => {
+                      if (!isWithdrawalUnlocked) setShowLockTooltip(true);
+                    }}
+                    onMouseLeave={() => setShowLockTooltip(false)}
                   >
-                    {isWithdrawalUnlocked ? (
-                      <ArrowDownToLine className="w-3.5 h-3.5" />
-                    ) : (
-                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (walletState.isSuspended) return;
+                        if (!isWithdrawalUnlocked) {
+                          setShowLockTooltip((prev) => !prev);
+                          return;
+                        }
+                        onOpenWithdrawalSheet();
+                      }}
+                      disabled={walletState.isSuspended}
+                      aria-disabled={!isWithdrawalUnlocked || walletState.isSuspended}
+                      className={`w-full py-1.5 px-2.5 rounded-lg font-extrabold text-xs flex items-center justify-center gap-1 transition shrink-0 whitespace-nowrap ${
+                        !isWithdrawalUnlocked || walletState.isSuspended
+                          ? 'bg-[#0F172A]/85 border border-amber-400/45 text-amber-300 opacity-95 cursor-pointer'
+                          : walletState.balancePkr >= MASTER_MIN_WITHDRAWAL_PKR
+                            ? 'bg-gradient-to-r from-emerald-400 to-[#10B981] hover:from-emerald-300 hover:to-emerald-400 text-[#020617] shadow-sm shadow-emerald-500/25 cursor-pointer'
+                            : 'bg-white/10 hover:bg-white/15 border border-white/20 text-white cursor-pointer'
+                      }`}
+                    >
+                      {isWithdrawalUnlocked ? (
+                        <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                      )}
+                      <span>{isWithdrawalUnlocked ? 'Withdraw' : 'Locked'}</span>
+                    </button>
+
+                    {!isWithdrawalUnlocked && showLockTooltip && (
+                      <div
+                        role="tooltip"
+                        className="absolute right-0 top-full mt-1.5 z-40 w-max max-w-[260px] rounded-lg border border-amber-400/50 bg-[#0B1221] px-2.5 py-2 text-[11px] leading-snug text-amber-100 shadow-xl break-words whitespace-normal"
+                      >
+                        {WITHDRAWAL_LOCK_NOTICE_UR}
+                      </div>
                     )}
-                    <span>{isWithdrawalUnlocked ? 'Withdraw' : 'Locked'}</span>
-                  </button>
+                  </div>
                 </div>
               </div>
 
               {/* Row 3: Dual Unlock Card (Rs. 200+ Package OR 20 Referrals + 3 Buyers) */}
-              <div className="pt-2 border-t border-white/[0.08] space-y-2">
+              <div className="pt-1.5 border-t border-white/[0.08] space-y-1.5">
                 {isWithdrawalUnlocked ? (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-400/15 border border-emerald-400/35 text-[10px] sm:text-[11px] font-bold text-emerald-200">
-                    <BadgeCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    Dual Unlock Active (Rs. 200+ Package / Team Qualified) • Withdraw Ready
+                  <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-emerald-400/15 border border-emerald-400/35 text-[10px] font-bold text-emerald-200 leading-snug">
+                    <BadgeCheck className="w-3 h-3 text-emerald-400 shrink-0" />
+                    Dual Unlock Active • Withdraw Ready
                   </span>
                 ) : (
                   <>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/10 border border-amber-400/30 text-[10px] sm:text-[11px] font-semibold text-amber-100">
-                        <Lock className="w-3 h-3 text-amber-400 shrink-0" />
-                        <span className="font-extrabold text-amber-300">Dual Unlock:</span>
-                        <span>Rs. 200+ Package</span>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="inline-flex flex-wrap items-center gap-1 px-2 py-1 rounded-lg bg-amber-400/10 border border-amber-400/30 text-[10px] font-semibold text-amber-100 leading-snug">
+                        <Lock className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                        <span className="font-extrabold text-amber-300">Unlock:</span>
+                        <span>Rs. 200+ Pack</span>
                         <span className="text-slate-400 font-bold">OR</span>
                         <span>
-                          Friends: {Math.min(20, totalReferralsCount)}/20 | Buyers: {Math.min(3, qualifiedBuyersCount)}/3
+                          {Math.min(20, totalReferralsCount)}/20 Friends • {Math.min(3, qualifiedBuyersCount)}/3 Buyers
                         </span>
                       </div>
                       {onNavigateToPromote && (
                         <button
                           type="button"
                           onClick={onNavigateToPromote}
-                          className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-[10px] sm:text-[11px] transition shrink-0 whitespace-nowrap cursor-pointer"
+                          className="py-1.5 px-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-xs transition shrink-0 whitespace-nowrap cursor-pointer"
                         >
                           Unlock via Rs. 200+ Pack
                         </button>
                       )}
                     </div>
                     <div className="grid grid-cols-2 gap-2">
-                      <div className="space-y-1">
+                      <div className="space-y-0.5">
                         <div className="flex justify-between text-[10px] text-slate-300 font-mono">
                           <span>Friends</span>
                           <span className="text-emerald-300 font-bold">{totalReferralsCount}/20</span>
@@ -525,7 +552,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                           />
                         </div>
                       </div>
-                      <div className="space-y-1">
+                      <div className="space-y-0.5">
                         <div className="flex justify-between text-[10px] text-slate-300 font-mono">
                           <span>Rs.200+ Buyers</span>
                           <span className="text-amber-300 font-bold">{qualifiedBuyersCount}/3</span>
@@ -589,18 +616,17 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
             );
             const qualified = walletState.balancePkr >= promo10kThresholdPKR;
             return (
-              <section className="rounded-2xl bg-gradient-to-r from-amber-500/15 via-[#17130A] to-emerald-500/15 border border-amber-300/45 p-3.5 sm:p-4 shadow-lg space-y-2.5">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <p className="text-xs text-amber-100 leading-relaxed flex-1 min-w-[220px]">
-                    <strong className="text-amber-200">🎁 2-Month Special Offer:</strong> Apna balance
-                    hold kar ke ek hi baar mein{' '}
-                    <strong className="text-white">{formatPkr(promo10kThresholdPKR)}</strong> ka ikatha
-                    withdrawal lagayein aur{' '}
-                    <strong className="text-emerald-300">{formatPkr(promo10kRewardPKR)}</strong> ka Extra
-                    Bonus payein! <span className="text-amber-200/80">(Valid till 7 Feb 2027)</span>
+              <section className="rounded-xl bg-gradient-to-r from-amber-500/15 via-[#17130A] to-emerald-500/15 border border-amber-300/45 p-2.5 shadow-md space-y-1.5">
+                <div className="flex flex-wrap items-start justify-between gap-1.5">
+                  <p className="text-[11px] text-amber-100 leading-snug flex-1 min-w-[200px]">
+                    <strong className="text-amber-200">🎁 Special Offer:</strong> Ek hi baar mein{' '}
+                    <strong className="text-white">{formatPkr(promo10kThresholdPKR)}</strong> ka withdrawal
+                    lagayein aur{' '}
+                    <strong className="text-emerald-300">{formatPkr(promo10kRewardPKR)}</strong> Extra
+                    Bonus payein! <span className="text-amber-200/80">(Till 7 Feb 2027)</span>
                   </p>
                   <span
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black font-mono tabular-nums shrink-0 border ${
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-black font-mono tabular-nums shrink-0 border ${
                       qualified
                         ? 'bg-emerald-400 text-[#020617] border-emerald-300'
                         : 'bg-black/35 text-amber-200 border-amber-400/35'
@@ -608,10 +634,10 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                   >
                     {qualified
                       ? `✓ READY (+${formatPkr(promo10kRewardPKR)})`
-                      : `Held: ${formatPkr(Math.floor(walletState.balancePkr))} / ${formatPkr(promo10kThresholdPKR)}`}
+                      : `${formatPkr(Math.floor(walletState.balancePkr))} / ${formatPkr(promo10kThresholdPKR)}`}
                   </span>
                 </div>
-                <div className="h-2 w-full rounded-full bg-black/45 overflow-hidden border border-amber-400/20">
+                <div className="h-1.5 w-full rounded-full bg-black/45 overflow-hidden border border-amber-400/20">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 transition-all duration-500"
                     style={{ width: `${heldPct}%` }}
@@ -623,25 +649,23 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
 
           {/* 1c. Separate Non-Withdrawable Return Voucher Credit Card (Wallet Tab) */}
           {sectionMode === 'WALLET' && (
-            <section className="rounded-2xl bg-gradient-to-r from-purple-950/55 via-[#131024] to-[#0B1221] border border-purple-400/40 p-4 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <p className="text-[11px] font-extrabold uppercase tracking-wide text-purple-300 flex items-center gap-1.5">
-                  <Ticket className="w-4 h-4 shrink-0" />
-                  Return Voucher Credit: {formatPkr(walletState.returnVoucherBalancePKR || 0)} (Shopping Discount Only — Non-Withdrawable)
+            <section className="rounded-xl bg-gradient-to-r from-purple-950/55 via-[#131024] to-[#0B1221] border border-purple-400/40 p-2.5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="space-y-0.5 min-w-0">
+                <p className="text-[11px] font-extrabold uppercase tracking-wide text-purple-300 flex items-center gap-1.5 leading-snug">
+                  <Ticket className="w-3.5 h-3.5 shrink-0" />
+                  Return Voucher: {formatPkr(walletState.returnVoucherBalancePKR || 0)} (Non-Withdrawable)
                 </p>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Teeno <strong className="text-white">Win Gifts (Boli)</strong> auction modes mein jo
-                  users nahi jeette un ki 100% spent bid fees wapas Return Voucher Credit mein milti
-                  hain. Isay Withdraw nahi kiya ja sakta — Promote checkout par{' '}
-                  <strong className="text-purple-200">up to {voucherMaxDiscountPct}% OFF</strong> discount
-                  ke liye use karein.
+                <p className="text-[11px] text-slate-300 leading-snug">
+                  <strong className="text-white">Win Gifts (Boli)</strong> mein na jeetne par 100% bid fee
+                  Return Voucher mein milti hai — Promote par{' '}
+                  <strong className="text-purple-200">up to {voucherMaxDiscountPct}% OFF</strong> use karein.
                 </p>
               </div>
               {onNavigateToPromote && (walletState.returnVoucherBalancePKR || 0) > 0 && (
                 <button
                   type="button"
                   onClick={onNavigateToPromote}
-                  className="px-4 py-2.5 rounded-xl bg-purple-400 hover:bg-purple-300 text-[#020617] text-xs font-black shrink-0 cursor-pointer"
+                  className="py-1.5 px-2.5 rounded-lg bg-purple-400 hover:bg-purple-300 text-[#020617] text-xs font-black shrink-0 cursor-pointer whitespace-nowrap"
                 >
                   Use at Checkout →
                 </button>
@@ -651,9 +675,9 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
 
           {/* 1d. Recent Wallet Deposits (walletDeposits) on Wallet Tab */}
           {sectionMode === 'WALLET' && walletDeposits.length > 0 && (
-            <section className="rounded-2xl bg-[#0B1221]/95 border border-white/[0.08] p-4 space-y-2.5 shadow-lg">
-              <h3 className="text-xs font-extrabold text-white flex items-center gap-2">
-                <Plus className="w-4 h-4 text-amber-300" />
+            <section className="rounded-xl bg-[#0B1221]/95 border border-white/[0.08] p-2.5 space-y-2 shadow-md">
+              <h3 className="text-xs font-bold text-white flex items-center gap-1.5">
+                <Plus className="w-3.5 h-3.5 text-amber-300" />
                 Wallet Top-Up Requests ({walletDeposits.length})
               </h3>
               <div className="space-y-2 max-h-52 overflow-y-auto pr-0.5">
@@ -694,11 +718,11 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
 
           {/* 2. Live 24-Hour Withdrawal Processing Banner */}
           {walletState.pendingWithdrawal && (
-            <section className="rounded-2xl bg-[#0B1221] border border-amber-400/50 p-4 shadow-lg space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-xl bg-amber-400/15 border border-amber-400/40 flex items-center justify-center text-amber-400">
-                    <Clock className="w-5 h-5" />
+            <section className="rounded-xl bg-[#0B1221] border border-amber-400/50 p-2.5 shadow-md space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-amber-400/15 border border-amber-400/40 flex items-center justify-center text-amber-400 shrink-0">
+                    <Clock className="w-4 h-4" />
                   </div>
                   <div>
                     <h3 className="text-sm font-extrabold text-white">
@@ -765,95 +789,93 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
             onUseDiscount={onNavigateToPromote}
           />
 
-        <section className="rounded-3xl bg-[#0B1221]/95 border border-white/[0.08] p-4 sm:p-5 space-y-4 shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-emerald-400/15 border border-emerald-400/40 flex items-center justify-center text-emerald-400">
-              <Users className="w-4 h-4" />
+        <section className="rounded-xl bg-[#0B1221]/95 border border-white/[0.08] p-2.5 space-y-2 shadow-lg">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-emerald-400/15 border border-emerald-400/40 flex items-center justify-center text-emerald-400 shrink-0">
+              <Users className="w-3.5 h-3.5" />
             </div>
-            <div>
-              <h3 className="text-sm font-extrabold text-white">
-                Optional Referral Bonus (Rs. 10 + 10% Lifetime)
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-white leading-snug">
+                Referral Bonus (Rs. 10 + 10% Lifetime)
               </h3>
-              <p className="text-[11px] text-slate-400">
-                Rs. 200+ package approve hone ke baad Rs. 100 par withdraw open hai — refer optional extra income ke liye hai
+              <p className="text-[11px] text-slate-400 leading-snug">
+                Rs. 200+ pack ke baad withdraw open hai — refer extra income ke liye hai
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleCopyReferral}
-              title="Copy Referral Code"
-              className="px-3 py-1.5 rounded-lg bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-xs font-mono font-bold text-emerald-400 flex items-center gap-1.5 cursor-pointer"
-            >
-              {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              {referralCode}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleCopyReferral}
+            title="Copy Referral Code"
+            className="py-1.5 px-2.5 rounded-lg bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-xs font-mono font-bold text-emerald-400 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            {copiedCode ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+            {referralCode}
+          </button>
         </div>
 
         {/* Unique Shareable Referral Link + Copy Link & WhatsApp Share */}
-        <div className="rounded-xl bg-[#020617] border border-[#334155]/90 p-3 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
-              <Link2 className="w-3.5 h-3.5 text-emerald-400" />
-              Your Unique Referral Link
+        <div className="rounded-xl bg-[#020617] border border-[#334155]/90 p-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1">
+              <Link2 className="w-3 h-3 text-emerald-400" />
+              Your Referral Link
             </span>
             <span className="text-[10px] font-semibold text-emerald-400">
               Code: <span className="font-mono font-extrabold">{referralCode}</span>
             </span>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-            <div className="flex-1 min-w-0 rounded-lg bg-[#0F172A] border border-[#334155] px-3 py-2 text-[11px] font-mono text-slate-200 truncate select-all">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+            <div className="flex-1 min-w-0 rounded-lg bg-[#0F172A] border border-[#334155] px-2.5 py-1.5 text-[11px] font-mono text-slate-200 truncate select-all">
               {referralLink}
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={handleCopyReferralLink}
-                className="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                className="flex-1 sm:flex-initial py-1.5 px-2.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap"
               >
-                {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedLink ? <Check className="w-3.5 h-3.5 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0" />}
                 {copiedLink ? 'Copied!' : 'Copy Link'}
               </button>
               <a
                 href={whatsappShareUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg bg-[#25D366]/20 hover:bg-[#25D366]/30 border border-[#25D366]/60 text-[#4ADE80] text-xs font-extrabold flex items-center justify-center gap-1.5 transition"
+                className="flex-1 sm:flex-initial py-1.5 px-2.5 rounded-lg bg-[#25D366]/20 hover:bg-[#25D366]/30 border border-[#25D366]/60 text-[#4ADE80] text-xs font-extrabold flex items-center justify-center gap-1 transition whitespace-nowrap"
               >
-                <MessageCircle className="w-3.5 h-3.5" />
+                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
                 Share on WhatsApp
               </a>
             </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-          <div className="rounded-xl bg-[#020617] border border-[#334155]/70 p-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-center">
+          <div className="rounded-xl bg-[#020617] border border-[#334155]/70 p-2">
             <p className="text-[10px] text-slate-400 uppercase font-bold">Invited</p>
-            <p className="text-sm font-extrabold text-white font-mono tabular-nums mt-0.5">
+            <p className="text-sm font-extrabold text-white font-mono tabular-nums">
               {walletState.referralStatus.totalInvited}
             </p>
           </div>
-          <div className="rounded-xl bg-[#020617] border border-[#334155]/70 p-2.5">
+          <div className="rounded-xl bg-[#020617] border border-[#334155]/70 p-2">
             <p className="text-[10px] text-slate-400 uppercase font-bold">Qualified (10+)</p>
-            <p className="text-sm font-extrabold text-emerald-400 font-mono tabular-nums mt-0.5">
+            <p className="text-sm font-extrabold text-emerald-400 font-mono tabular-nums">
               {walletState.referralStatus.qualifiedReferees}
             </p>
           </div>
-          <div className="rounded-xl bg-[#020617] border border-[#334155]/70 p-2.5">
+          <div className="rounded-xl bg-[#020617] border border-[#334155]/70 p-2">
             <p className="text-[10px] text-slate-400 uppercase font-bold">Join Bonus</p>
-            <p className="text-sm font-extrabold text-amber-400 font-mono tabular-nums mt-0.5">
+            <p className="text-sm font-extrabold text-amber-400 font-mono tabular-nums">
               {formatPkr(walletState.referralStatus.joiningBonusUnlockedPkr)}
             </p>
           </div>
-          <div className="rounded-xl bg-[#020617] border border-[#334155]/70 p-2.5">
-            <p className="text-[10px] text-slate-400 uppercase font-bold">10% Commission</p>
-            <p className="text-sm font-extrabold text-emerald-400 font-mono tabular-nums mt-0.5">
+          <div className="rounded-xl bg-[#020617] border border-[#334155]/70 p-2">
+            <p className="text-[10px] text-slate-400 uppercase font-bold">10% Comm.</p>
+            <p className="text-sm font-extrabold text-emerald-400 font-mono tabular-nums">
               {formatPkr(walletState.referralStatus.lifetimeCommissionPkr)}
             </p>
           </div>
@@ -1058,7 +1080,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
               )}
             </div>
 
-            <div data-drag-scroll="x" className="flex items-center gap-2 overflow-x-auto pb-1 select-none">
+            <div data-drag-scroll="x" className="flex items-center gap-1.5 overflow-x-auto pb-1 select-none">
               {Object.values(TaskCategory).map((cat) => {
                 const meta = TASK_CATEGORY_META[cat];
                 const active = selectedCategory === cat;
@@ -1067,20 +1089,20 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                     key={cat}
                     type="button"
                     onClick={() => onSelectCategory(cat)}
-                    className={`shrink-0 px-3.5 py-2 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 min-h-[44px] ${
+                    className={`shrink-0 px-2.5 py-1.5 rounded-lg border text-left transition cursor-pointer flex items-center gap-1.5 ${
                       active
-                        ? 'bg-emerald-400 text-[#020617] border-emerald-400 font-extrabold shadow-md shadow-emerald-500/20'
+                        ? 'bg-emerald-400 text-[#020617] border-emerald-400 font-extrabold shadow-sm shadow-emerald-500/20'
                         : 'bg-[#0B1221] text-slate-200 border-white/[0.08] hover:border-emerald-400/40'
                     }`}
                   >
                     <CategoryIcon
                       category={cat}
-                      className={`w-4 h-4 ${active ? 'text-[#020617]' : 'text-emerald-400'}`}
+                      className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#020617]' : 'text-emerald-400'}`}
                     />
                     <div className="leading-tight">
-                      <div className="text-xs font-bold whitespace-nowrap">{meta.titleEn}</div>
+                      <div className="text-[11px] font-bold whitespace-nowrap">{meta.titleEn}</div>
                       <div
-                        className={`text-[10px] whitespace-nowrap ${
+                        className={`text-[9px] whitespace-nowrap ${
                           active ? 'text-[#020617]/80 font-semibold' : 'text-slate-400'
                         }`}
                       >
@@ -1095,13 +1117,13 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
 
           {/* 4b. Focus Task Queue Banner OR Strict 'Wait for new task' Empty State */}
           {filteredTasks.length === 0 ? (
-            <section className="rounded-2xl bg-[#0B1221]/95 border border-white/[0.08] p-6 sm:p-8 text-center space-y-2 shadow-lg">
-              <div className="w-11 h-11 rounded-2xl bg-[#1E293B] border border-white/[0.08] flex items-center justify-center mx-auto text-slate-400">
-                <Clock className="w-5 h-5" />
+            <section className="rounded-xl bg-[#0B1221]/95 border border-white/[0.08] p-4 text-center space-y-1.5 shadow-md">
+              <div className="w-9 h-9 rounded-xl bg-[#1E293B] border border-white/[0.08] flex items-center justify-center mx-auto text-slate-400">
+                <Clock className="w-4 h-4" />
               </div>
-              <h3 className="text-base font-extrabold text-white">Wait for new task</h3>
-              <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Abhi is category mein koi active real campaign task available nahi hai. Naye advertiser tasks live hote hi yahan show honge.
+              <h3 className="text-sm font-bold text-white">Wait for new task</h3>
+              <p className="text-[11px] leading-snug text-slate-400 max-w-md mx-auto">
+                Abhi is category mein koi active task available nahi hai. Naye advertiser tasks live hote hi yahan show honge.
               </p>
             </section>
           ) : (
@@ -1117,80 +1139,70 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
               const focusLimitReached = focusUsed >= focusMax;
               const focusBadge = getPlatformBadgeClass(focusTask.category);
               return (
-                <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#064E3B]/70 via-[#0B172A] to-[#020617] border-2 border-emerald-400/50 p-5 sm:p-6 shadow-2xl shadow-emerald-950/50 space-y-4">
-                  <div className="pointer-events-none absolute -top-16 -right-16 w-48 h-48 rounded-full bg-emerald-400/15 blur-3xl" />
-                  <div className="relative flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-2.5 py-0.5 rounded-lg bg-emerald-400/20 border border-emerald-400/45 text-[10px] font-extrabold text-emerald-200 uppercase tracking-wide">
-                          Current Task • 1 of {filteredTasks.length}
+                <section className="relative overflow-hidden rounded-xl bg-gradient-to-br from-[#064E3B]/70 via-[#0B172A] to-[#020617] border border-emerald-400/50 p-2.5 shadow-lg space-y-2">
+                  <div className="pointer-events-none absolute -top-16 -right-16 w-40 h-40 rounded-full bg-emerald-400/15 blur-3xl" />
+                  <div className="relative flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-400/20 border border-emerald-400/45 text-[9px] font-extrabold text-emerald-200 uppercase tracking-wide">
+                          Task 1/{filteredTasks.length}
                         </span>
                         <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[10px] font-extrabold uppercase ${focusBadge.badgeClass}`}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-extrabold uppercase ${focusBadge.badgeClass}`}
                         >
                           {focusBadge.label}
                         </span>
                         {focusTask.isBoostedCampaign && (
-                          <span className="px-2 py-0.5 rounded-lg bg-amber-400/20 text-amber-300 border border-amber-400/45 text-[10px] font-extrabold inline-flex items-center gap-1">
-                            <Flame className="w-3 h-3" />
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-400/20 text-amber-300 border border-amber-400/45 text-[9px] font-extrabold inline-flex items-center gap-0.5">
+                            <Flame className="w-2.5 h-2.5" />
                             BOOSTED
                           </span>
                         )}
                       </div>
-                      <h3 className="text-base sm:text-xl font-black text-white leading-snug">
+                      <h3 className="text-sm font-bold text-white leading-snug">
                         {focusTask.title}
                       </h3>
-                      <p className="text-xs text-slate-300 leading-relaxed line-clamp-2">
+                      <p className="text-[11px] text-slate-300 leading-snug line-clamp-1">
                         {focusTask.description}
-                      </p>
-                      <p className="text-[11px] text-amber-200/90">
-                        💡 Bas green button dabayein, task complete karein aur screenshot upload kar ke{' '}
-                        <strong className="text-emerald-300 font-mono">
-                          {formatPkrFixed(focusTask.rewardPkr)}
-                        </strong>{' '}
-                        kamayein.
                       </p>
                     </div>
 
-                    <div className="shrink-0 rounded-2xl bg-black/35 border border-emerald-400/30 px-4 py-2.5 text-left sm:text-right">
-                      <p className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
-                        Reward
-                      </p>
-                      <p className="text-xl sm:text-2xl font-black font-mono text-emerald-400 tabular-nums">
+                    <div className="shrink-0 rounded-lg bg-black/35 border border-emerald-400/30 px-2.5 py-1.5 flex sm:flex-col items-center sm:items-end justify-between gap-2 sm:gap-0">
+                      <p className="text-sm sm:text-base font-black font-mono text-emerald-400 tabular-nums whitespace-nowrap">
                         +{formatPkrFixed(focusTask.rewardPkr)}
                       </p>
-                      <p className="text-[10px] text-slate-400 font-mono tabular-nums">
+                      <p className="text-[10px] text-slate-400 font-mono tabular-nums whitespace-nowrap">
                         Limit: {focusUsed}/{focusMax}
                       </p>
                     </div>
                   </div>
 
-                  <div className="relative flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+                  <div className="relative flex items-center gap-1.5">
                     <button
                       type="button"
                       disabled={focusLimitReached}
                       onClick={() => onStartTask(focusTask)}
-                      className={`flex-1 min-h-[48px] px-5 py-3 rounded-2xl text-sm font-black inline-flex items-center justify-center gap-2 transition cursor-pointer ${
+                      className={`flex-1 py-2 px-3 rounded-lg text-xs font-black inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                         focusLimitReached
                           ? 'bg-[#1E293B] text-slate-500 cursor-not-allowed'
-                          : 'bg-emerald-400 hover:bg-emerald-300 text-[#020617] shadow-lg shadow-emerald-500/25'
+                          : 'bg-emerald-400 hover:bg-emerald-300 text-[#020617] shadow-sm shadow-emerald-500/25'
                       }`}
                     >
-                      <PlayCircle className="w-5 h-5" />
-                      <span>
+                      <PlayCircle className="w-4 h-4 shrink-0" />
+                      <span className="truncate">
                         {focusLimitReached
-                          ? `Daily Limit Reached (${focusUsed}/${focusMax})`
-                          : `▶ Start Task & Earn ${formatPkrFixed(focusTask.rewardPkr)}`}
+                          ? `Limit Reached (${focusUsed}/${focusMax})`
+                          : `Start & Earn ${formatPkrFixed(focusTask.rewardPkr)}`}
                       </span>
                     </button>
                     {filteredTasks.length > 1 && onSkipTask && (
                       <button
                         type="button"
                         onClick={() => onSkipTask(focusTask.id)}
-                        className="min-h-[48px] px-4 py-3 rounded-2xl bg-[#1E293B] hover:bg-[#273549] border border-[#334155] text-cyan-300 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                        className="py-2 px-2.5 rounded-lg bg-[#1E293B] hover:bg-[#273549] border border-[#334155] text-cyan-300 text-xs font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
                       >
-                        <span>Skip Task →</span>
-                        <SkipForward className="w-4 h-4" />
+                        <span>Skip</span>
+                        <SkipForward className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>

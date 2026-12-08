@@ -98,8 +98,10 @@ export interface FsCampaign {
   boostingFeePKR: number;
   totalPayablePKR: number;
   chargedAmountPKR?: number;
+  amountPaidPKR?: number;
   clientName: string;
   clientEmail?: string;
+  userEmail?: string;
   paymentMethod: string;
   transactionId: string;
   senderAccountTitle: string;
@@ -108,6 +110,7 @@ export interface FsCampaign {
   paymentReceiptUrl?: string;
   isBoostedCampaign: boolean;
   isGiftCampaign: boolean;
+  isFreeCampaign?: boolean;
   status: string;
   autoHidden: boolean;
   originalTotalPKR?: number;
@@ -747,8 +750,34 @@ export async function createCampaignInFirestore(
         .slice(0, 10)
     : [];
   const primaryUrl = (cleanTargetUrls[0] || campaign.targetUrl).slice(0, 1000);
+  const isFreeCampaign =
+    Boolean(campaign.isFreeCampaign) ||
+    Boolean(campaign.isGiftCampaign) ||
+    campaign.paymentMethod === 'FREE_MONETIZATION' ||
+    campaign.totalPayablePKR === 0;
+  const resolvedEmail = (campaign.userEmail || campaign.clientEmail || auth.currentUser?.email || '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 160);
+  const resolvedTid = isFreeCampaign
+    ? (campaign.transactionId && campaign.transactionId.trim().toUpperCase().startsWith('FREE-')
+        ? campaign.transactionId.trim()
+        : `FREE-${Date.now()}`
+      ).slice(0, 120)
+    : campaign.transactionId.slice(0, 120);
+  const resolvedPaymentMethod = isFreeCampaign
+    ? 'FREE_MONETIZATION'
+    : campaign.paymentMethod.slice(0, 80);
+  const resolvedAmountPKR = isFreeCampaign
+    ? 0
+    : Math.max(0, campaign.amountPaidPKR ?? campaign.chargedAmountPKR ?? campaign.totalPayablePKR);
+
   const payload: Record<string, unknown> = {
     ownerUid: uid,
+    userId: uid,
+    uid,
+    promoterUid: uid,
+    userEmail: resolvedEmail,
     title: campaign.title.slice(0, 180),
     channelOrAppName: (campaign.channelOrAppName || '@BossClient').slice(0, 140),
     targetUrl: primaryUrl,
@@ -756,18 +785,20 @@ export async function createCampaignInFirestore(
     platform: campaign.platform.slice(0, 60),
     targetQuantity: Math.max(1, Math.round(campaign.targetQuantity)),
     currentProgress: 0,
-    basePricePKR: campaign.basePricePKR,
-    taxAmountPKR: campaign.taxAmountPKR,
-    boostingFeePKR: campaign.boostingFeePKR,
-    totalPayablePKR: campaign.totalPayablePKR,
-    chargedAmountPKR: campaign.chargedAmountPKR ?? campaign.totalPayablePKR,
+    basePricePKR: isFreeCampaign ? 0 : campaign.basePricePKR,
+    taxAmountPKR: isFreeCampaign ? 0 : campaign.taxAmountPKR,
+    boostingFeePKR: isFreeCampaign ? 0 : campaign.boostingFeePKR,
+    totalPayablePKR: isFreeCampaign ? 0 : campaign.totalPayablePKR,
+    chargedAmountPKR: resolvedAmountPKR,
+    amountPaidPKR: resolvedAmountPKR,
     clientName: (campaign.clientName || campaign.senderAccountTitle).slice(0, 120),
-    paymentMethod: campaign.paymentMethod.slice(0, 80),
-    transactionId: campaign.transactionId.slice(0, 120),
+    paymentMethod: resolvedPaymentMethod,
+    transactionId: resolvedTid,
     senderAccountTitle: campaign.senderAccountTitle.slice(0, 120),
     senderAccountNumber: campaign.senderAccountNumber.slice(0, 80),
     isBoostedCampaign: Boolean(campaign.isBoostedCampaign),
-    isGiftCampaign: false,
+    isGiftCampaign: isFreeCampaign,
+    isFreeCampaign,
     status: 'pending_approval',
     autoHidden: false,
     createdAt: serverTimestamp(),
@@ -776,8 +807,10 @@ export async function createCampaignInFirestore(
   if (cleanTargetUrls.length > 0) {
     payload.targetUrls = cleanTargetUrls;
   }
-  if (typeof campaign.taxPercent === 'number') payload.taxPercent = campaign.taxPercent;
-  if (campaign.clientEmail) payload.clientEmail = campaign.clientEmail.slice(0, 160);
+  if (typeof campaign.taxPercent === 'number') {
+    payload.taxPercent = isFreeCampaign ? 0 : campaign.taxPercent;
+  }
+  if (resolvedEmail) payload.clientEmail = resolvedEmail;
   if (campaign.paymentProofImage && campaign.paymentProofImage.length <= 650000) {
     payload.paymentProofImage = campaign.paymentProofImage;
   }
@@ -818,9 +851,10 @@ export async function createCampaignInFirestore(
     .replace(/[^A-Z0-9_-]/g, '')
     .slice(0, 100);
   const isPaidWithTid =
+    !isFreeCampaign &&
     !isWalletPayment &&
     campaign.totalPayablePKR > 0 &&
-    rawTid.toUpperCase() !== 'FREE-MONETIZATION-GRANT' &&
+    !rawTid.toUpperCase().startsWith('FREE-') &&
     normalizedTid.length >= 4;
 
   try {
@@ -931,7 +965,7 @@ export async function createCampaignInFirestore(
     await setDoc(docRef, payload);
     return safeDocId;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `campaigns/${safeDocId}`);
+    handleFirestoreError(error, OperationType.CREATE, `campaigns/${safeDocId}`, false);
     throw error;
   }
 }

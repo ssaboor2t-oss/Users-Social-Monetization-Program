@@ -33,9 +33,9 @@ export const VipGoldenCard: React.FC<VipGoldenCardProps> = ({
 
   return (
     <div
-      className={`relative overflow-hidden rounded-3xl border p-5 sm:p-6 shadow-2xl transition-all ${
+      className={`relative overflow-hidden rounded-xl border p-2.5 shadow-lg transition-all ${
         isVip
-          ? 'border-amber-300/70 bg-gradient-to-br from-[#3b2906] via-[#785310] to-[#261a04] shadow-amber-500/25'
+          ? 'border-amber-300/70 bg-gradient-to-br from-[#3b2906] via-[#785310] to-[#261a04] shadow-amber-500/20'
           : isGold
           ? 'border-amber-400/55 bg-gradient-to-br from-[#2d2107] via-[#5c400e] to-[#1e1505] shadow-amber-500/15'
           : 'border-amber-500/25 bg-gradient-to-br from-[#171923] via-[#211d15] to-[#11131b]'
@@ -44,23 +44,23 @@ export const VipGoldenCard: React.FC<VipGoldenCardProps> = ({
       {/* Animated shimmer glow accents */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute -right-14 -top-14 h-48 w-48 rounded-full blur-3xl ${
+        className={`pointer-events-none absolute -right-14 -top-14 h-36 w-36 rounded-full blur-3xl ${
           isUnlocked ? 'bg-amber-300/30 animate-pulse' : 'bg-amber-500/10'
         }`}
       />
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute -bottom-16 -left-12 h-44 w-44 rounded-full blur-3xl ${
+        className={`pointer-events-none absolute -bottom-16 -left-12 h-32 w-32 rounded-full blur-3xl ${
           isVip ? 'bg-yellow-200/25 animate-pulse' : 'bg-amber-500/10'
         }`}
       />
 
-      <div className="relative z-10 space-y-5">
+      <div className="relative z-10 space-y-2">
         {/* Card Header */}
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <div
-              className={`flex h-12 w-12 items-center justify-center rounded-2xl border shadow-inner ${
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border shadow-inner ${
                 isVip
                   ? 'border-yellow-200/70 bg-gradient-to-br from-yellow-200 via-amber-400 to-yellow-600 text-amber-950'
                   : isGold
@@ -69,18 +69,18 @@ export const VipGoldenCard: React.FC<VipGoldenCardProps> = ({
               }`}
             >
               {isVip ? (
-                <Crown className="h-6 w-6" />
+                <Crown className="h-4 w-4" />
               ) : isGold ? (
-                <Award className="h-6 w-6" />
+                <Award className="h-4 w-4" />
               ) : (
-                <Lock className="h-5 w-5" />
+                <Lock className="h-4 w-4" />
               )}
             </div>
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-amber-200/80">
-                Boss Social Referral Privilege
+            <div className="min-w-0">
+              <p className="text-[9px] font-bold uppercase tracking-wider text-amber-200/80 truncate">
+                Boss Social Privilege
               </p>
-              <h3 className="text-lg sm:text-xl font-black tracking-tight text-white">
+              <h3 className="text-sm font-bold tracking-tight text-white leading-snug truncate">
                 {isVip
                   ? 'VIP Golden Card'
                   : isGold
@@ -88,7 +88,7 @@ export const VipGoldenCard: React.FC<VipGoldenCardProps> = ({
                   : 'VIP Golden Card (Locked)'}
               </h3>
               {(memberName || referralCode) && (
-                <p className="text-xs text-amber-100/70">
+                <p className="text-[10px] text-amber-100/70 truncate leading-tight">
                   {memberName ? memberName : 'Member'}
                   {referralCode ? ` • ID: ${referralCode}` : ''}
                 </p>
@@ -97,95 +97,109 @@ export const VipGoldenCard: React.FC<VipGoldenCardProps> = ({
           </div>
 
           <div
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-xs font-extrabold tracking-wide ${
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-extrabold tracking-wide shrink-0 whitespace-nowrap ${
               isUnlocked
-                ? 'border-yellow-200/70 bg-gradient-to-r from-amber-300 to-yellow-200 text-amber-950 shadow-lg shadow-amber-500/20'
+                ? 'border-yellow-200/70 bg-gradient-to-r from-amber-300 to-yellow-200 text-amber-950 shadow-sm shadow-amber-500/20'
                 : 'border-amber-400/30 bg-black/40 text-amber-200'
             }`}
           >
-            <Sparkles className="h-3.5 w-3.5" />
+            <Sparkles className="h-3 w-3 shrink-0" />
             {isVip ? '8% OFF ACTIVE' : isGold ? '5% OFF ACTIVE' : 'UP TO 8% OFF'}
           </div>
         </div>
 
         {/* Active Quota Bar (when unlocked) */}
         {isUnlocked ? (
-          <div className="rounded-2xl border border-amber-200/25 bg-black/30 p-3.5 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-amber-100 flex items-center gap-1.5">
-                <CheckCircle2 className="h-4 w-4 text-emerald-300" />
-                Active Shopping Discount ({status.discountPct}% OFF)
+          <div className="rounded-lg border border-amber-200/25 bg-black/30 p-2 space-y-1.5">
+            <div className="flex flex-col gap-0.5 text-[11px]">
+              <span className="font-semibold text-amber-100 flex items-center gap-1">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
+                Active Discount ({status.discountPct}% OFF)
               </span>
-              <span className="font-extrabold text-amber-200">
-                Remaining Quota: Rs. {Math.round(status.remainingQuotaPKR).toLocaleString()} / Rs.{' '}
+              <span className="font-extrabold text-amber-200 font-mono tabular-nums">
+                Remaining: Rs. {Math.round(status.remainingQuotaPKR).toLocaleString()} / Rs.{' '}
                 {status.shoppingLimitPKR.toLocaleString()}
               </span>
             </div>
-            <div className="h-2.5 w-full overflow-hidden rounded-full bg-black/50 border border-amber-200/15">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/50 border border-amber-200/15">
               <div
                 className="h-full rounded-full bg-gradient-to-r from-amber-300 via-yellow-200 to-emerald-300 transition-all duration-500"
                 style={{ width: `${quotaPct}%` }}
               />
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-100/75">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-amber-100/75">
               <span>Used: Rs. {Math.round(status.usedShoppingPKR).toLocaleString()}</span>
               {onUseDiscount && status.remainingQuotaPKR > 0 && (
                 <button
                   type="button"
                   onClick={onUseDiscount}
-                  className="font-bold text-amber-200 underline underline-offset-2 hover:text-white"
+                  className="font-bold text-amber-200 underline underline-offset-2 hover:text-white cursor-pointer"
                 >
-                  Promote mein discount use karein →
+                  Promote par use karein →
                 </button>
               )}
             </div>
           </div>
         ) : (
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            <div className="rounded-xl border border-amber-400/25 bg-black/30 px-3.5 py-2.5">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-                Tier 1 • Golden Card
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded-lg border border-amber-400/25 bg-black/30 p-2 min-w-0">
+              <p className="text-[9px] font-bold uppercase tracking-wider text-amber-300 truncate">
+                Tier 1 • Golden
               </p>
-              <p className="mt-0.5 text-sm font-extrabold text-white">5% OFF (Rs. 50,000 tak)</p>
-              <p className="text-[11px] text-slate-300">50 Users + 10 Paid Buyers</p>
+              <p className="mt-0.5 text-xs font-extrabold text-white leading-snug">
+                5% OFF
+              </p>
+              <p className="text-[10px] text-amber-100/80 leading-tight">
+                Up to Rs. 50,000
+              </p>
+              <p className="text-[9px] text-slate-300 mt-0.5 leading-tight">
+                50 Users + 10 Buyers
+              </p>
             </div>
-            <div className="rounded-xl border border-yellow-300/30 bg-amber-500/[0.08] px-3.5 py-2.5">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-yellow-200">
-                Tier 2 • VIP Golden Card
+            <div className="rounded-lg border border-yellow-300/30 bg-amber-500/[0.08] p-2 min-w-0">
+              <p className="text-[9px] font-bold uppercase tracking-wider text-yellow-200 truncate">
+                Tier 2 • VIP Gold
               </p>
-              <p className="mt-0.5 text-sm font-extrabold text-white">8% OFF (Rs. 100,000 tak)</p>
-              <p className="text-[11px] text-slate-300">100 Users + 30 Paid Buyers</p>
+              <p className="mt-0.5 text-xs font-extrabold text-white leading-snug">
+                8% OFF
+              </p>
+              <p className="text-[10px] text-yellow-100/80 leading-tight">
+                Up to Rs. 100,000
+              </p>
+              <p className="text-[9px] text-slate-300 mt-0.5 leading-tight">
+                100 Users + 30 Buyers
+              </p>
             </div>
           </div>
         )}
 
         {/* Milestone Progress Bars */}
-        <div className="space-y-3 rounded-2xl border border-white/10 bg-black/25 p-3.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-amber-100">
+        <div className="space-y-2 rounded-lg border border-white/10 bg-black/25 p-2.5">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-xs font-bold text-amber-100 leading-snug">
               {isVip
                 ? 'Maximum VIP Milestone Completed!'
                 : isGold
-                ? 'Next Upgrade: VIP Golden Card (8% OFF up to Rs. 100,000)'
+                ? 'Upgrade: VIP Golden Card (8% OFF up to Rs. 100,000)'
                 : 'Unlock Golden Card (5% OFF up to Rs. 50,000)'}
             </span>
-            <span className="text-[11px] text-amber-200/80">
-              {isVip ? '100% Unlocked' : `${targetUsers} Users & ${targetBuyers} Buyers`}
+            <span className="text-[10px] font-semibold text-amber-200/80 leading-tight">
+              {isVip ? '100% Unlocked' : `Target: ${targetUsers} Users & ${targetBuyers} Buyers`}
             </span>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5 text-slate-200">
-                  <Users className="h-3.5 w-3.5 text-amber-300" />
-                  Referred Users
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="flex items-center gap-1 text-slate-200 truncate">
+                  <Users className="h-3 w-3 text-amber-300 shrink-0" />
+                  Users
                 </span>
-                <span className="font-bold text-white">
+                <span className="font-bold font-mono text-white shrink-0">
                   {status.referredUsersCount}/{targetUsers}
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-amber-500 to-yellow-300 transition-all duration-500"
                   style={{ width: `${userPct}%` }}
@@ -193,17 +207,17 @@ export const VipGoldenCard: React.FC<VipGoldenCardProps> = ({
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5 text-slate-200">
-                  <ShoppingBag className="h-3.5 w-3.5 text-emerald-300" />
-                  Verified Buyers
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="flex items-center gap-1 text-slate-200 truncate">
+                  <ShoppingBag className="h-3 w-3 text-emerald-300 shrink-0" />
+                  Buyers
                 </span>
-                <span className="font-bold text-white">
+                <span className="font-bold font-mono text-white shrink-0">
                   {status.referredBuyersCount}/{targetBuyers}
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-300 transition-all duration-500"
                   style={{ width: `${buyerPct}%` }}
@@ -214,14 +228,10 @@ export const VipGoldenCard: React.FC<VipGoldenCardProps> = ({
         </div>
 
         {/* Short Roman Urdu Guide */}
-        <p className="text-[11px] leading-relaxed text-amber-100/80">
-          <strong className="text-amber-200">Roman Urdu Guide:</strong> Jab aap ke referral link se{' '}
-          <strong className="text-white">50 users</strong> join karein aur un mein se{' '}
-          <strong className="text-white">10 users</strong> kam az kam 1 approved paid order karein,
-          to aap ka <strong className="text-amber-200">Golden Card (5% OFF, Rs. 50,000 tak)</strong>{' '}
-          automatically unlock ho jata hai. <strong className="text-white">100 users aur 30 buyers</strong>{' '}
-          par <strong className="text-yellow-200">VIP Golden Card (8% OFF, Rs. 100,000 tak)</strong>{' '}
-          milta hai jo Promote checkout par khud-ba-khud lag jata hai.
+        <p className="text-[10px] leading-snug text-amber-100/80">
+          <strong className="text-amber-200">Note:</strong> 50 users + 10 paid buyers par{' '}
+          <strong className="text-amber-200">5% OFF (Rs. 50k tak)</strong> aur 100 users + 30 buyers par{' '}
+          <strong className="text-yellow-200">8% OFF (Rs. 100k tak)</strong> Promote par auto-apply hota hai.
         </p>
       </div>
     </div>

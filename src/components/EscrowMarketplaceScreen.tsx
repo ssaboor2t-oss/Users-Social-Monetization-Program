@@ -544,7 +544,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2">
       <RomanUrduGuideCard
         sectionTitle="Buy & Sell (Safe Escrow)"
         subtitle="YouTube channel, account, website ya koi bhi cheez 100% safe tareeqay se khareedein ya bechein"
@@ -619,22 +619,22 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
         </div>
       )}
 
-      {/* Friendly Colorful Showcase: Physical Saman vs Online / Digital */}
-      <section className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div className="rounded-2xl bg-gradient-to-br from-amber-500/20 via-[#151A2C] to-[#020617] border border-amber-400/45 p-4 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400 text-[#020617] text-[11px] font-black">
-              <Package className="w-3.5 h-3.5" />
-              📦 Physical Saman (Courier Delivery)
-            </span>
-            <Truck className="w-4 h-4 text-amber-300" />
+      {/* Friendly Compact 2-Column Showcase: Physical Saman vs Online / Digital */}
+      <section className="grid grid-cols-2 gap-2">
+        <div className="rounded-xl bg-gradient-to-br from-amber-500/20 via-[#151A2C] to-[#020617] border border-amber-400/45 p-2.5 flex flex-col justify-between gap-2">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-400 text-[#020617] text-[10px] font-black truncate">
+                <Package className="w-3 h-3 shrink-0" />
+                <span className="truncate">📦 Physical Saman</span>
+              </span>
+              <Truck className="w-3.5 h-3.5 text-amber-300 shrink-0 hidden sm:block" />
+            </div>
+            <p className="text-[11px] text-slate-200 leading-snug line-clamp-2">
+              Mobiles, watches, earbuds, fashion, shoes &amp; home parcel delivery.
+            </p>
           </div>
-          <p className="text-xs text-slate-200 leading-relaxed">
-            <strong className="text-white">Ghar par parcel mangwayein ya bhejein:</strong> Mobile
-            Phones, Smart Watches, Earbuds, Electronics, Kapray/Fashion, Shoes, Accessories, Home
-            Items, aur koi bhi Custom Physical Cheez.
-          </p>
-          <div className="flex flex-wrap gap-2 pt-0.5">
+          <div className="grid grid-cols-2 gap-1">
             <button
               type="button"
               onClick={() => {
@@ -642,9 +642,9 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                 setTypeFilter('PHYSICAL');
                 setSelectedCategory(EscrowCategory.ALL);
               }}
-              className="px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-amber-200 text-[11px] font-extrabold cursor-pointer"
+              className="py-1.5 px-1.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-amber-200 text-[11px] font-extrabold cursor-pointer text-center truncate"
             >
-              📦 Physical Saman Dekhein
+              Dekhein
             </button>
             <button
               type="button"
@@ -654,27 +654,27 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                   setShowCreateListing(true);
                 }
               }}
-              className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#020617] text-[11px] font-extrabold cursor-pointer"
+              className="py-1.5 px-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] text-[11px] font-extrabold cursor-pointer text-center truncate"
             >
-              + Physical Saman Bechein
+              + Bechein
             </button>
           </div>
         </div>
 
-        <div className="rounded-2xl bg-gradient-to-br from-cyan-500/20 via-[#0E1A2B] to-[#020617] border border-cyan-400/45 p-4 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-400 text-[#020617] text-[11px] font-black">
-              <Monitor className="w-3.5 h-3.5" />
-              💻 Online / Digital Cheezein (Instant Transfer)
-            </span>
-            <ShieldCheck className="w-4 h-4 text-cyan-300" />
+        <div className="rounded-xl bg-gradient-to-br from-cyan-500/20 via-[#0E1A2B] to-[#020617] border border-cyan-400/45 p-2.5 flex flex-col justify-between gap-2">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-400 text-[#020617] text-[10px] font-black truncate">
+                <Monitor className="w-3 h-3 shrink-0" />
+                <span className="truncate">💻 Online / Digital</span>
+              </span>
+              <ShieldCheck className="w-3.5 h-3.5 text-cyan-300 shrink-0 hidden sm:block" />
+            </div>
+            <p className="text-[11px] text-slate-200 leading-snug line-clamp-2">
+              YouTube, WhatsApp, TikTok, websites, domains &amp; gaming IDs.
+            </p>
           </div>
-          <p className="text-xs text-slate-200 leading-relaxed">
-            <strong className="text-white">Address ki zaroorat nahi:</strong> YouTube Channels,
-            WhatsApp Channels, TikTok / Instagram / Facebook Accounts, Websites / Apps / Domains,
-            Gaming IDs, aur Online Services.
-          </p>
-          <div className="flex flex-wrap gap-2 pt-0.5">
+          <div className="grid grid-cols-2 gap-1">
             <button
               type="button"
               onClick={() => {
@@ -682,9 +682,9 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                 setTypeFilter('DIGITAL');
                 setSelectedCategory(EscrowCategory.ALL);
               }}
-              className="px-3 py-1.5 rounded-xl bg-cyan-400/20 hover:bg-cyan-400/30 border border-cyan-400/50 text-cyan-200 text-[11px] font-extrabold cursor-pointer"
+              className="py-1.5 px-1.5 rounded-lg bg-cyan-400/20 hover:bg-cyan-400/30 border border-cyan-400/50 text-cyan-200 text-[11px] font-extrabold cursor-pointer text-center truncate"
             >
-              💻 Online / Channel Dekhein
+              Dekhein
             </button>
             <button
               type="button"
@@ -694,168 +694,167 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                   setShowCreateListing(true);
                 }
               }}
-              className="px-3 py-1.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-[#020617] text-[11px] font-extrabold cursor-pointer"
+              className="py-1.5 px-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-[#020617] text-[11px] font-extrabold cursor-pointer text-center truncate"
             >
-              + Channel / Account Bechein
+              + Bechein
             </button>
           </div>
         </div>
       </section>
 
-      {/* Hero Banner */}
-      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#064E3B]/65 via-[#0B1221] to-[#020617] border border-emerald-400/30 p-5 shadow-xl space-y-4">
-        <div className="pointer-events-none absolute -top-20 -right-20 w-56 h-56 rounded-full bg-emerald-400/15 blur-3xl" />
-        <div className="relative flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="space-y-1.5">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-400/15 border border-emerald-400/40 text-emerald-300 text-[11px] font-extrabold">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              100% SCAM-PROOF UNIVERSAL ESCROW
+      {/* Compact Hero Banner */}
+      <section className="relative overflow-hidden rounded-xl bg-gradient-to-br from-[#064E3B]/65 via-[#0B1221] to-[#020617] border border-emerald-400/30 p-2.5 shadow-lg space-y-2">
+        <div className="pointer-events-none absolute -top-20 -right-20 w-44 h-44 rounded-full bg-emerald-400/15 blur-3xl" />
+        <div className="relative flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
+          <div className="space-y-0.5 min-w-0">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-400/15 border border-emerald-400/40 text-emerald-300 text-[9px] font-extrabold">
+              <ShieldCheck className="w-3 h-3" />
+              100% SCAM-PROOF ESCROW
             </span>
-            <h2 className="text-lg sm:text-xl font-extrabold text-white">
+            <h2 className="text-sm font-bold text-white leading-snug">
               Buy &amp; Sell Anything Safely (Physical + Online)
             </h2>
-            <p className="text-xs text-slate-300/90 max-w-xl leading-relaxed">
-              Daraz ki tarah asaan shopping + 100% safe escrow! Payment Admin ke paas lock rehti hai
-              jab tak aap apna parcel ya channel check kar ke Confirm na kar dein.
+            <p className="text-[11px] text-slate-300/90 max-w-xl leading-snug">
+              Payment Admin ke paas lock rehti hai jab tak aap parcel ya channel check kar ke Confirm na kar dein.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => {
                 if (ensureCloudReady()) setShowDirectDeal(true);
               }}
-              className="h-11 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-xs inline-flex items-center gap-1.5 shadow-lg shadow-amber-500/20 transition cursor-pointer"
+              className="py-1.5 px-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-xs inline-flex items-center gap-1 shadow-sm shadow-amber-500/20 transition cursor-pointer whitespace-nowrap"
             >
-              <Handshake className="w-4 h-4" />
-              Start Direct Escrow Deal
+              <Handshake className="w-3.5 h-3.5 shrink-0" />
+              Direct Escrow Deal
             </button>
             <button
               type="button"
               onClick={() => {
                 if (ensureCloudReady()) setShowCreateListing(true);
               }}
-              className="h-11 px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-xs inline-flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 transition cursor-pointer"
+              className="py-1.5 px-2.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-xs inline-flex items-center gap-1 shadow-sm shadow-emerald-500/20 transition cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-4 h-4" />
-              Create Public Listing
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              Create Listing
             </button>
           </div>
         </div>
 
         {/* Fee & Protection Summary */}
-        <div className="relative grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-white/[0.08] text-[11px]">
-          <div className="rounded-xl bg-[#020617]/70 border border-white/[0.08] px-3 py-2 flex items-center gap-2">
-            <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span className="text-slate-200">
+        <div className="relative grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1.5 border-t border-white/[0.08] text-[10px]">
+          <div className="rounded-lg bg-[#020617]/70 border border-white/[0.08] px-2 py-1.5 flex items-center gap-1.5">
+            <Lock className="w-3 h-3 text-emerald-400 shrink-0" />
+            <span className="text-slate-200 truncate">
               <strong className="text-white">
-                {buyerFeePct}% Buyer + {sellerFeePct}% Seller
+                {buyerFeePct}% + {sellerFeePct}%
               </strong>{' '}
-              Escrow Fee ({totalFeePct}% Total)
+              Fee ({totalFeePct}% Total)
             </span>
           </div>
-          <div className="rounded-xl bg-[#020617]/70 border border-white/[0.08] px-3 py-2 flex items-center gap-2">
-            <BadgeCheck className="w-4 h-4 text-cyan-400 shrink-0" />
-            <span className="text-slate-200">
-              <strong className="text-white">Buyer-Only Release:</strong> Seller cannot self-complete
+          <div className="rounded-lg bg-[#020617]/70 border border-white/[0.08] px-2 py-1.5 flex items-center gap-1.5">
+            <BadgeCheck className="w-3 h-3 text-cyan-400 shrink-0" />
+            <span className="text-slate-200 truncate">
+              <strong className="text-white">Buyer Release:</strong> No self-complete
             </span>
           </div>
-          <div className="rounded-xl bg-[#020617]/70 border border-white/[0.08] px-3 py-2 flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
-            <span className="text-slate-200">
-              <strong className="text-white">Dispute Freeze:</strong> Admin reviews Deal Room proof
+          <div className="rounded-lg bg-[#020617]/70 border border-white/[0.08] px-2 py-1.5 flex items-center gap-1.5">
+            <ShieldAlert className="w-3 h-3 text-amber-400 shrink-0" />
+            <span className="text-slate-200 truncate">
+              <strong className="text-white">Dispute Freeze:</strong> Admin reviews proof
             </span>
           </div>
         </div>
       </section>
 
-      {/* Crystal-Clear 2 Large Mode Buttons: BUY vs SELL */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {/* Compact 2-Column Mode Cards: BUY vs SELL */}
+      <section className="grid grid-cols-2 gap-2">
         <div
-          className={`rounded-2xl border-2 p-4 transition flex flex-col justify-between gap-3 ${
+          className={`rounded-xl border p-2.5 transition flex flex-col justify-between gap-2 ${
             subTab === 'BROWSE'
-              ? 'border-emerald-400 bg-gradient-to-br from-emerald-500/20 via-[#0B172A] to-[#020617] shadow-lg shadow-emerald-500/15'
+              ? 'border-emerald-400 bg-gradient-to-br from-emerald-500/20 via-[#0B172A] to-[#020617] shadow-sm shadow-emerald-500/15'
               : 'border-white/[0.1] bg-[#0B1221] hover:border-emerald-400/45'
           }`}
         >
           <button
             type="button"
             onClick={() => setSubTab('BROWSE')}
-            className="text-left space-y-1 cursor-pointer"
+            className="text-left space-y-0.5 cursor-pointer"
           >
-            <p className="text-base sm:text-lg font-black text-white">
-              🛒 Buy Karein (Mujhe Khareedna Hai)
+            <p className="text-xs sm:text-sm font-bold text-white leading-snug">
+              🛒 Buy Karein
             </p>
-            <p className="text-xs text-slate-300">
-              Verified sale items dekhein ({publicListings.length}) ya kisi bhi seller ke sath private safe deal shuru karein.
+            <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">
+              Verified items ({publicListings.length}) ya direct safe deal.
             </p>
           </button>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
               onClick={() => setSubTab('BROWSE')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+              className={`py-1.5 px-2 rounded-lg text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
                 subTab === 'BROWSE'
                   ? 'bg-emerald-400 text-[#020617]'
                   : 'bg-white/[0.08] text-white hover:bg-white/[0.14]'
               }`}
             >
-              Sale Items ({publicListings.length})
+              Items ({publicListings.length})
             </button>
             <button
               type="button"
               onClick={() => {
                 if (ensureCloudReady()) setShowDirectDeal(true);
               }}
-              className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#020617] text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+              className="py-1.5 px-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] text-[11px] font-extrabold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
             >
-              <Handshake className="w-3.5 h-3.5" />
-              Apni Deal Shuru Karein (Direct Buy)
+              <Handshake className="w-3 h-3 shrink-0" />
+              Direct Buy
             </button>
           </div>
         </div>
 
         <div
-          className={`rounded-2xl border-2 p-4 transition flex flex-col justify-between gap-3 ${
+          className={`rounded-xl border p-2.5 transition flex flex-col justify-between gap-2 ${
             subTab === 'MY_LISTINGS' || subTab === 'DEALS'
-              ? 'border-amber-400 bg-gradient-to-br from-amber-500/15 via-[#0B172A] to-[#020617] shadow-lg shadow-amber-500/15'
+              ? 'border-amber-400 bg-gradient-to-br from-amber-500/15 via-[#0B172A] to-[#020617] shadow-sm shadow-amber-500/15'
               : 'border-white/[0.1] bg-[#0B1221] hover:border-amber-400/45'
           }`}
         >
           <button
             type="button"
             onClick={() => setSubTab(myListings.length > 0 ? 'MY_LISTINGS' : 'DEALS')}
-            className="text-left space-y-1 cursor-pointer"
+            className="text-left space-y-0.5 cursor-pointer"
           >
-            <p className="text-base sm:text-lg font-black text-white">
-              💰 Sell Karein (Mujhe Bechna Hai)
+            <p className="text-xs sm:text-sm font-bold text-white leading-snug">
+              💰 Sell Karein
             </p>
-            <p className="text-xs text-slate-300">
-              Apna channel, account, website ya gaming ID free list karein aur apne orders manage karein.
+            <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">
+              Free ad lagayein aur apne orders manage karein.
             </p>
           </button>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
               onClick={() => {
                 if (ensureCloudReady()) setShowCreateListing(true);
               }}
-              className="px-3.5 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+              className="py-1.5 px-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-[11px] font-extrabold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5" />
-              Apni Cheez Sale Ke Liye Lagayein
+              <Plus className="w-3 h-3 shrink-0" />
+              Post Ad
             </button>
             <button
               type="button"
               onClick={() => setSubTab(subTab === 'MY_LISTINGS' ? 'DEALS' : 'MY_LISTINGS')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+              className={`py-1.5 px-2 rounded-lg text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
                 subTab === 'MY_LISTINGS' || subTab === 'DEALS'
                   ? 'bg-amber-400 text-[#020617]'
                   : 'bg-white/[0.08] text-white hover:bg-white/[0.14]'
               }`}
             >
-              Mere Ads &amp; Orders ({myListings.length + deals.length})
+              Orders ({myListings.length + deals.length})
             </button>
           </div>
         </div>

@@ -259,11 +259,11 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
     setLaunchingFree(true);
     try {
       await onSubmitOrder({
-        paymentMethod: 'Admin Free Grant',
-        transactionId: 'FREE-MONETIZATION-GRANT',
+        paymentMethod: 'FREE_MONETIZATION',
+        transactionId: `FREE-${Date.now()}`,
         receiptUploaded: false,
         senderAccountNumber: 'FREE-GRANT',
-        senderAccountTitle: 'Admin Free Grant',
+        senderAccountTitle: 'Free Monetization',
         receiptUri: null,
         isFreeGrant: true,
       });
@@ -286,7 +286,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
   const filledLinksCount = targetUrls.filter((u) => u.trim().length > 0).length;
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-2">
       <RomanUrduGuideCard
         sectionTitle="Promote (4-Step Campaign Wizard)"
         subtitle="4 asaan steps mein apna channel, video, app ya website promote karein"
@@ -308,31 +308,31 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
       />
 
       {/* Compact Header Banner + Top Live Orders Shortcut */}
-      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#064E3B]/60 via-[#0B1221] to-[#020617] border border-emerald-400/25 p-3 shadow-xl">
+      <section className="relative overflow-hidden rounded-xl bg-gradient-to-br from-[#064E3B]/60 via-[#0B1221] to-[#020617] border border-emerald-400/25 p-2.5 shadow-lg">
         <div className="relative flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-400/15 border border-emerald-400/40 text-emerald-300 text-[10px] font-extrabold">
-                <Rocket className="w-3 h-3" />
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-400/15 border border-emerald-400/40 text-emerald-300 text-[9px] font-extrabold">
+                <Rocket className="w-2.5 h-2.5" />
                 21 ORGANIC SERVICES
               </span>
               {goldenCardStatus && goldenCardStatus.tier !== 'NONE' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-300/50 text-amber-200 text-[10px] font-black">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-400/15 border border-amber-300/50 text-amber-200 text-[9px] font-black">
                   {goldenCardStatus.tier === 'VIP_GOLD_8' ? '👑 VIP' : '🏅 Gold'} {goldenCardStatus.discountPct}% OFF
                 </span>
               )}
             </div>
-            <h2 className="text-sm sm:text-base font-extrabold text-white mt-1">
+            <h2 className="text-sm font-bold text-white mt-0.5 leading-snug">
               Promote Your Channel, App, or Brand
             </h2>
-            <p className="text-[11px] text-slate-300/90">
-              100% Real Pakistani Users · Pure PKR · Live Rate Sync
+            <p className="text-[11px] leading-snug text-slate-300/90">
+              100% Real Pakistani Users · Pure PKR · Live Rates
             </p>
           </div>
           <button
             type="button"
             onClick={() => setWizardStep(4)}
-            className={`px-3 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer shrink-0 whitespace-nowrap ${
+            className={`py-1.5 px-2.5 rounded-lg text-xs font-extrabold border transition cursor-pointer shrink-0 whitespace-nowrap ${
               wizardStep === 4
                 ? 'bg-emerald-400 text-[#020617] border-emerald-300'
                 : 'bg-amber-400/15 hover:bg-amber-400/25 border-amber-400/50 text-amber-200'
@@ -343,14 +343,14 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
         </div>
       </section>
 
-      {/* Clean Compact 4-Step Wizard Navigation Bar */}
+      {/* Clean Ultra-Compact 4-Step Wizard Navigation Bar */}
       <nav aria-label="Promote wizard steps" className="grid grid-cols-2 lg:grid-cols-4 gap-1.5">
         {(
           [
-            { step: 1 as const, label: 'Package', hint: '1-tap select' },
-            { step: 2 as const, label: 'Link & Qty', hint: 'URL & tadaad' },
-            { step: 3 as const, label: 'Payment', hint: 'Discount & pay' },
-            { step: 4 as const, label: `Live Orders (${campaigns.length})`, hint: 'Progress' },
+            { step: 1 as const, label: 'Package' },
+            { step: 2 as const, label: 'Link & Qty' },
+            { step: 3 as const, label: 'Payment' },
+            { step: 4 as const, label: `Live Orders (${campaigns.length})` },
           ] as const
         ).map((item) => {
           const isCurrent = wizardStep === item.step;
@@ -363,16 +363,16 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                 if (item.step === 3 && !validateStep2()) return;
                 setWizardStep(item.step);
               }}
-              className={`rounded-xl border p-2 text-left transition cursor-pointer flex items-center gap-2 ${
+              className={`rounded-lg border py-1.5 px-2 text-[11px] text-left transition cursor-pointer flex items-center gap-1.5 ${
                 isCurrent
-                  ? 'bg-emerald-400 text-[#020617] border-emerald-300 shadow-sm shadow-emerald-500/20'
+                  ? 'bg-emerald-400 text-[#020617] border-emerald-300 font-extrabold shadow-sm shadow-emerald-500/20'
                   : isDone
-                    ? 'bg-emerald-500/10 text-emerald-200 border-emerald-400/35 hover:bg-emerald-500/15'
-                    : 'bg-[#0B1221] text-slate-300 border-white/[0.08] hover:border-emerald-400/40'
+                    ? 'bg-emerald-500/10 text-emerald-200 border-emerald-400/35 hover:bg-emerald-500/15 font-bold'
+                    : 'bg-[#0B1221] text-slate-300 border-white/[0.08] hover:border-emerald-400/40 font-bold'
               }`}
             >
               <span
-                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[11px] font-black ${
+                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] font-black ${
                   isCurrent
                     ? 'bg-[#020617] text-emerald-300'
                     : isDone
@@ -382,16 +382,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
               >
                 {isDone ? '✓' : item.step}
               </span>
-              <div className="min-w-0 leading-tight">
-                <p className="text-[11px] font-extrabold truncate">{item.label}</p>
-                <p
-                  className={`text-[9px] truncate ${
-                    isCurrent ? 'text-[#020617]/75 font-semibold' : 'text-slate-400'
-                  }`}
-                >
-                  {item.hint}
-                </p>
-              </div>
+              <span className="truncate leading-tight">{item.label}</span>
             </button>
           );
         })}
@@ -423,7 +414,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
           })}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2">
           {filteredServices.map((service) => {
             const active = selectedType.id === service.id;
             const resolved = resolvePlan(service);
@@ -444,48 +435,48 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                   onSelectType(service);
                   setWizardStep(2);
                 }}
-                className={`relative overflow-hidden p-3 rounded-xl backdrop-blur-md border text-left transition-all duration-200 cursor-pointer flex flex-col justify-between gap-2 ${
+                className={`relative overflow-hidden p-2.5 rounded-xl backdrop-blur-md border text-left transition-all duration-200 cursor-pointer flex flex-col justify-between gap-1.5 ${
                   active
-                    ? 'bg-emerald-500/15 border-emerald-400 ring-1 ring-emerald-400/50 shadow-lg shadow-emerald-500/15'
+                    ? 'bg-emerald-500/15 border-emerald-400 ring-1 ring-emerald-400/50 shadow-md shadow-emerald-500/15'
                     : isPopular
-                      ? 'bg-white/[0.05] border-amber-400/45 hover:bg-white/[0.08] hover:border-amber-300 shadow-md'
-                      : 'bg-white/[0.03] border-white/[0.09] hover:bg-white/[0.06] hover:border-emerald-400/40 shadow-md'
+                      ? 'bg-white/[0.05] border-amber-400/45 hover:bg-white/[0.08] hover:border-amber-300 shadow-sm'
+                      : 'bg-white/[0.03] border-white/[0.09] hover:bg-white/[0.06] hover:border-emerald-400/40 shadow-sm'
                 }`}
               >
                 {isPopular && (
-                  <div className="absolute top-0 right-0 bg-gradient-to-r from-amber-400 via-orange-400 to-amber-300 text-[#020617] text-[9px] font-black tracking-wide px-2.5 py-1 rounded-bl-xl shadow-md">
-                    🔥 MOST POPULAR{isStarter200Popular ? ' • Rs. 200+ Starter' : ' • High Retention'}
+                  <div className="absolute top-0 right-0 bg-gradient-to-r from-amber-400 via-orange-400 to-amber-300 text-[#020617] text-[8px] font-black tracking-wide px-2 py-0.5 rounded-bl-lg shadow-sm">
+                    🔥 POPULAR{isStarter200Popular ? ' • Starter' : ''}
                   </div>
                 )}
 
-                <div className={isPopular ? 'pt-4' : ''}>
-                  <div className="flex items-center justify-between gap-2">
+                <div className={isPopular ? 'pt-3' : ''}>
+                  <div className="flex items-center justify-between gap-1.5">
                     <span
-                      className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md"
+                      className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded"
                       style={{ backgroundColor: `${service.brandColor}24`, color: service.brandColor }}
                     >
                       {sanitizeServiceLabel(SERVICE_PLATFORM_LABELS[service.platformGroup])}
                     </span>
-                    <span className="text-[10px] font-mono text-slate-400 line-through tabular-nums">
+                    <span className="text-[10px] font-mono text-slate-400 line-through tabular-nums whitespace-nowrap">
                       {formatPkr(sampleStrike)}
                     </span>
                   </div>
-                  <h3 className="text-sm font-extrabold text-white mt-2 leading-snug">
+                  <h3 className="text-sm font-bold text-white mt-1 leading-snug truncate">
                     {sanitizeServiceLabel(service.title)}
                   </h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">
+                  <p className="text-[11px] leading-snug text-slate-400 truncate">
                     {sanitizeServiceLabel(service.subtitle)}
                   </p>
                 </div>
 
-                <div className="pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-1 text-xs">
+                <div className="pt-1.5 border-t border-white/[0.08] flex items-center justify-between gap-1.5 text-[11px]">
                   <span className="text-slate-300 font-semibold truncate">
                     {service.serviceId === 'static-banner-ad-7d'
-                      ? 'Banner Placement'
-                      : '⚡ Real Pakistani Humans • Non-Drop'}
+                      ? 'Banner Ad'
+                      : '⚡ Real PK • Non-Drop'}
                   </span>
-                  <span className="font-mono font-extrabold text-emerald-400 tabular-nums shrink-0">
-                    {formatPkr(sampleTotal)} / {sampleQty}
+                  <span className="px-1.5 py-0.5 rounded-md bg-emerald-400/15 border border-emerald-400/35 font-mono font-extrabold text-emerald-300 text-[10px] tabular-nums shrink-0 whitespace-nowrap">
+                    {formatPkr(sampleTotal)}/{sampleQty}
                   </span>
                 </div>
               </button>
@@ -497,11 +488,11 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
 
       {/* STEP 2 & STEP 3: Order Configurator + Live Dynamic Pricing / Payment Card */}
       {(wizardStep === 2 || wizardStep === 3) && (
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
         {/* Left: Target URL & Quantity Controls */}
-        <section className={`${wizardStep === 2 ? 'lg:col-span-12' : 'lg:col-span-7 hidden lg:block'} rounded-3xl bg-[#0B1221]/95 backdrop-blur-md border border-white/[0.08] p-5 space-y-4 shadow-xl`}>
-          <p className="text-xs text-amber-200/90 rounded-xl bg-amber-500/[0.07] border border-amber-400/25 px-3 py-2">
-            💡 <strong>Step 2 Guide:</strong> Apni video, channel ya website ka exact link paste karein aur quantity choose kar ke Payment step par jayein.
+        <section className={`${wizardStep === 2 ? 'lg:col-span-12' : 'lg:col-span-7 hidden lg:block'} rounded-xl bg-[#0B1221]/95 backdrop-blur-md border border-white/[0.08] p-2.5 space-y-2 shadow-lg`}>
+          <p className="text-[11px] leading-snug text-amber-200/90 rounded-lg bg-amber-500/[0.07] border border-amber-400/25 px-2.5 py-1.5">
+            💡 <strong>Step 2:</strong> Video, channel ya website ka link paste karein aur quantity choose karein.
           </p>
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-extrabold text-white">
