@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Monitor, RefreshCw, Smartphone, Sparkles } from 'lucide-react';
+import { Download, ExternalLink, Monitor, RefreshCw, Smartphone, Sparkles, X } from 'lucide-react';
 import { DEFAULT_RELEASE_LINKS, ReleaseLinksConfig } from '../types/models';
 import { APP_VERSION } from '../version';
 import { isAndroidNativeOrWebView, openExternalCampaignUrl } from '../utils/externalLinks';
@@ -45,6 +45,8 @@ export const NativeAppDownloads: React.FC<NativeAppDownloadsProps> = ({
   const [isStandalone, setIsStandalone] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
   const [showIOSModal, setShowIOSModal] = useState(false);
+  const [showApkPromptModal, setShowApkPromptModal] = useState(false);
+  const [apkDownloadUrl, setApkDownloadUrl] = useState('');
 
   useEffect(() => {
     const isStandaloneMode =
@@ -104,33 +106,18 @@ export const NativeAppDownloads: React.FC<NativeAppDownloadsProps> = ({
         ? resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL)
         : resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL);
 
+    if (type === 'android' && isAndroidNativeOrWebView()) {
+      setApkDownloadUrl(url);
+      setShowApkPromptModal(true);
+      return;
+    }
+
     if (onNotify) {
       onNotify(
         type === 'android'
           ? `Android APK (v${releaseLinks.version || APP_VERSION}) download browser mein khul rahi hai...`
           : `Windows Setup (.exe) download start ho rahi hai...`
       );
-    }
-
-    // On mobile Android APK / Web, force open via external browser / Intent.ACTION_VIEW so download manager handles .apk file
-    if (type === 'android' && isAndroidNativeOrWebView()) {
-      const capWin = window as unknown as {
-        BossSocialNative?: { openUrl?: (u: string) => boolean };
-      };
-      if (typeof capWin.BossSocialNative?.openUrl === 'function') {
-        try {
-          capWin.BossSocialNative.openUrl(url);
-          return;
-        } catch {
-          // fallback
-        }
-      }
-      try {
-        window.open(url, '_system', 'noopener,noreferrer');
-        return;
-      } catch {
-        // fallback
-      }
     }
 
     void openExternalCampaignUrl(url).then((opened) => {
@@ -145,6 +132,42 @@ export const NativeAppDownloads: React.FC<NativeAppDownloadsProps> = ({
         document.body.removeChild(link);
       }
     });
+  };
+
+  const executeDirectApkDownload = () => {
+    const target = apkDownloadUrl || FALLBACK_ANDROID_APK_URL;
+    setShowApkPromptModal(false);
+
+    // 1. Try native JS bridge
+    const capWin = window as unknown as {
+      BossSocialNative?: { openUrl?: (u: string) => boolean };
+    };
+    if (typeof capWin.BossSocialNative?.openUrl === 'function') {
+      try {
+        const ok = capWin.BossSocialNative.openUrl(target);
+        if (ok) return;
+      } catch {
+        // fallback
+      }
+    }
+
+    // 2. Open via _system / standard window.open
+    try {
+      const opened = window.open(target, '_system', 'noopener,noreferrer');
+      if (opened) return;
+    } catch {
+      // fallback
+    }
+
+    // 3. Fallback direct anchor
+    const link = document.createElement('a');
+    link.href = target;
+    link.setAttribute('download', 'BossSocial.apk');
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
 
   if (variant === 'compact') {
@@ -255,6 +278,52 @@ export const NativeAppDownloads: React.FC<NativeAppDownloadsProps> = ({
           >
             {isIOS ? 'Share → Add to Home' : 'Install PWA 1-Tap'}
           </button>
+        </div>
+      )}
+
+      {/* Mobile APK Download Prompt Modal (Ensures Chrome/Browser Download Manager opens properly) */}
+      {showApkPromptModal && (
+        <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
+          <div className="bg-[#0f172a] border border-emerald-500/50 rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Smartphone className="w-5 h-5 text-emerald-400" />
+                Boss Social APK Download
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowApkPromptModal(false)}
+                className="text-slate-400 hover:text-white p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 text-xs text-slate-300">
+              <p className="font-semibold text-emerald-300">
+                📲 Android APK Download &amp; Install:
+              </p>
+              <p className="leading-relaxed">
+                Neeche <strong className="text-white">"Download APK Now"</strong> button dabate hi download manager start ho jayega aur notification bar mein progress show hogi. Download complete hone par open kar ke <strong className="text-emerald-400">Install</strong> dabayein!
+              </p>
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowApkPromptModal(false)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 hover:text-white text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => executeDirectApkDownload()}
+                className="flex-1 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-500/20"
+              >
+                <ExternalLink className="w-4 h-4" />
+                <span>Download APK Now</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
