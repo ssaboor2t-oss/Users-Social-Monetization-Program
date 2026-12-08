@@ -580,13 +580,10 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                         {auction.title}
                       </h3>
                       {auction.description && (
-                        <p className="text-[11px] text-slate-300/90 mt-1 line-clamp-2 leading-relaxed">
+                        <p className="text-[11px] text-slate-300/90 mt-1 line-clamp-2 leading-snug">
                           {auction.description}
                         </p>
                       )}
-                      <p className="text-[10px] text-amber-200/85 mt-1 leading-relaxed">
-                        {meta.ruleRomanUrdu}
-                      </p>
                     </div>
 
                     {/* Key Metrics Grid */}
