@@ -119,6 +119,7 @@ class MainActivity : AppCompatActivity() {
                             req: WebResourceRequest?
                         ): Boolean {
                             req?.url?.let { openExternalUri(it) }
+                            w?.destroy()
                             return true
                         }
                     }
@@ -166,12 +167,41 @@ class MainActivity : AppCompatActivity() {
 
     private fun openExternalUri(uri: Uri) {
         try {
+            val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+            if (scheme == "intent") {
+                val parsed = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                }
+                try {
+                    startActivity(parsed)
+                    return
+                } catch (_: Exception) {
+                    val fallbackUrl = parsed.getStringExtra("browser_fallback_url")
+                    if (!fallbackUrl.isNullOrBlank()) {
+                        val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(fallbackIntent)
+                        return
+                    }
+                }
+            }
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addCategory(Intent.CATEGORY_BROWSABLE)
             }
             startActivity(intent)
         } catch (_: Exception) {
-            // No handler available on device
+            // Fallback without CATEGORY_BROWSABLE for OEM devices
+            try {
+                val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(fallback)
+            } catch (_: Exception) {
+                // No handler available on device
+            }
         }
     }
 

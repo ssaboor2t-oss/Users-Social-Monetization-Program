@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useMemo, useState } from 'react';
+import { openExternalCampaignUrl } from '../utils/externalLinks';
 import {
   ArrowDownToLine,
   BadgeCheck,
@@ -845,6 +846,10 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                 href={whatsappShareUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternalCampaignUrl(whatsappShareUrl);
+                }}
                 className="flex-1 sm:flex-initial py-1.5 px-2.5 rounded-lg bg-[#25D366]/20 hover:bg-[#25D366]/30 border border-[#25D366]/60 text-[#4ADE80] text-xs font-extrabold flex items-center justify-center gap-1 transition whitespace-nowrap"
               >
                 <MessageCircle className="w-3.5 h-3.5 shrink-0" />
@@ -1030,6 +1035,10 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
                     href={ad.targetUrl}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void openExternalCampaignUrl(ad.targetUrl);
+                    }}
                     className="shrink-0 min-w-[230px] max-w-[280px] rounded-xl bg-[#020617]/90 border border-cyan-400/30 hover:border-cyan-300 p-3 flex items-center justify-between gap-2 transition"
                   >
                     <div className="min-w-0">

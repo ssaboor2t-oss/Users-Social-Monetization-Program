@@ -1,18 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BadgeCheck,
   CheckCircle2,
+  Clock,
   ExternalLink,
   ImagePlus,
   Pause,
   Play,
-  PlayCircle,
   ShieldAlert,
   SkipForward,
   Smartphone,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -31,10 +29,10 @@ import {
   sha256File,
 } from '../utils/crypto';
 import {
-  buildTikTokEmbedUrl,
-  resolveEmbeddedVideoPlayer,
-  resolveTikTokShortUrlVideoId,
-} from '../utils/videoLinks';
+  detectPlatformLaunchMeta,
+  normalizeExternalUrl,
+  openExternalCampaignUrl,
+} from '../utils/externalLinks';
 
 export interface LivePricingRateEntry {
   id: string;
@@ -86,7 +84,6 @@ function checkIsVideoViewTask(task: EarningTask): boolean {
   );
 }
 
-
 export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   task,
   pricingMap,
@@ -109,7 +106,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
       .trim()
       .toLowerCase();
 
-    // 1. Always try the sub-task's own individual serviceId first (never divide by 3)
+    // 1. Always try the sub-task's own individual serviceId first
     if (!isLegacyComboId) {
       const individualRate = matchLivePricingPlan(allPlans, task.serviceId, task.platform, {
         isVideoTask: checkIsVideoViewTask(task),
@@ -151,37 +148,14 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   }, [pricingMap, task]);
 
   const isVideoTask = useMemo(() => checkIsVideoViewTask(task), [task]);
-  const playerInfo = useMemo(
-    () => (isVideoTask ? resolveEmbeddedVideoPlayer(task.targetUrl, task.category) : null),
-    [isVideoTask, task.targetUrl, task.category]
+  const normalizedTargetUrl = useMemo(
+    () => normalizeExternalUrl(task?.targetUrl) || (task?.targetUrl || '').trim(),
+    [task?.targetUrl]
   );
-  const [resolvedShortEmbedUrl, setResolvedShortEmbedUrl] = useState<string | null>(null);
-  const [resolvingShortLink, setResolvingShortLink] = useState(false);
-
-  // Resolve TikTok short links (vm./vt./t/) via oEmbed/noembed; never use hardcoded demo IDs
-  useEffect(() => {
-    setResolvedShortEmbedUrl(null);
-    if (!playerInfo || !playerInfo.needsTikTokShortResolve || !playerInfo.directUrl) {
-      setResolvingShortLink(false);
-      return;
-    }
-    const controller = new AbortController();
-    setResolvingShortLink(true);
-    void resolveTikTokShortUrlVideoId(playerInfo.directUrl, controller.signal)
-      .then((videoId) => {
-        if (!controller.signal.aborted && videoId) {
-          setResolvedShortEmbedUrl(buildTikTokEmbedUrl(videoId));
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setResolvingShortLink(false);
-        }
-      });
-    return () => controller.abort();
-  }, [playerInfo]);
-
-  const activeEmbedUrl = playerInfo?.embedUrl || resolvedShortEmbedUrl;
+  const platformMeta = useMemo(
+    () => detectPlatformLaunchMeta(task?.targetUrl, task?.category, task?.platform),
+    [task?.targetUrl, task?.category, task?.platform]
+  );
 
   const isTaskInvalid =
     !task ||
@@ -194,14 +168,16 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     task.isCompleted ||
     task.isPendingVerification;
 
+  const totalWatchSeconds = Math.max(1, task.durationSeconds || 30);
+  const totalWatchMs = totalWatchSeconds * 1000;
+
+  // Background-safe real wall-clock watch timer refs (Date.now() based; never paused when switching apps)
+  const accumulatedMsRef = useRef<number>(0);
+  const startedAtRef = useRef<number | null>(null);
+
+  const [isTimerRunning, setIsTimerRunning] = useState(false);
   const [remainingSeconds, setRemainingSeconds] = useState(
-    !isTaskInvalid && isVideoTask ? Math.max(1, task.durationSeconds || 30) : 0
-  );
-  const [isVideoPlaying, setIsVideoPlaying] = useState(!isTaskInvalid && isVideoTask);
-  const [isPlayerLoaded, setIsPlayerLoaded] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
-  const [isTabHidden, setIsTabHidden] = useState(
-    typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
+    !isTaskInvalid && isVideoTask ? totalWatchSeconds : 0
   );
   const [antiFraudWarning, setAntiFraudWarning] = useState<string | null>(null);
   const [proofBase64, setProofBase64] = useState<string | null>(null);
@@ -211,23 +187,71 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     task.category !== TaskCategory.APP_DOWNLOAD && task.category !== TaskCategory.PLAY_STORE_TESTER
   );
   const [submitting, setSubmitting] = useState(false);
+  const [launchingApp, setLaunchingApp] = useState(false);
+
+  const syncRemainingFromClock = useCallback(() => {
+    if (!isVideoTask) {
+      setRemainingSeconds(0);
+      return;
+    }
+    const elapsedMs =
+      accumulatedMsRef.current +
+      (startedAtRef.current !== null ? Math.max(0, Date.now() - startedAtRef.current) : 0);
+    const leftMs = Math.max(0, totalWatchMs - elapsedMs);
+    const nextSec = Math.ceil(leftMs / 1000);
+    setRemainingSeconds(nextSec);
+
+    if (leftMs <= 0 && startedAtRef.current !== null) {
+      accumulatedMsRef.current = totalWatchMs;
+      startedAtRef.current = null;
+      setIsTimerRunning(false);
+    }
+  }, [isVideoTask, totalWatchMs]);
+
+  const startOrResumeTimer = useCallback(() => {
+    if (!isVideoTask) return;
+    if (accumulatedMsRef.current >= totalWatchMs) {
+      setRemainingSeconds(0);
+      setIsTimerRunning(false);
+      return;
+    }
+    if (startedAtRef.current === null) {
+      startedAtRef.current = Date.now();
+    }
+    setIsTimerRunning(true);
+    syncRemainingFromClock();
+  }, [isVideoTask, totalWatchMs, syncRemainingFromClock]);
+
+  const pauseTimer = useCallback(() => {
+    if (startedAtRef.current !== null) {
+      accumulatedMsRef.current = Math.min(
+        totalWatchMs,
+        accumulatedMsRef.current + Math.max(0, Date.now() - startedAtRef.current)
+      );
+      startedAtRef.current = null;
+    }
+    setIsTimerRunning(false);
+    syncRemainingFromClock();
+  }, [totalWatchMs, syncRemainingFromClock]);
 
   // Defensive anti-fraud guard: stop/reset timer and close immediately if task is invalid/empty/full
   useEffect(() => {
     if (isTaskInvalid) {
+      accumulatedMsRef.current = 0;
+      startedAtRef.current = null;
+      setIsTimerRunning(false);
       setRemainingSeconds(0);
-      setIsVideoPlaying(false);
       onCancel();
     }
   }, [isTaskInvalid, onCancel]);
 
-  // Reset player & proof state cleanly whenever transitioning to a new task in Auto-Play queue
+  // Reset wall-clock timer & proof state cleanly whenever transitioning to a new task in Auto-Play queue
   useEffect(() => {
     if (isTaskInvalid) return;
+    accumulatedMsRef.current = 0;
+    startedAtRef.current = null;
+    setIsTimerRunning(false);
     setRemainingSeconds(isVideoTask ? Math.max(1, task.durationSeconds || 30) : 0);
-    setIsVideoPlaying(isVideoTask);
-    setIsPlayerLoaded(false);
-    setIsMuted(false);
     setAntiFraudWarning(null);
     setProofBase64(null);
     setProofHash(null);
@@ -236,44 +260,55 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
       task.category !== TaskCategory.APP_DOWNLOAD && task.category !== TaskCategory.PLAY_STORE_TESTER
     );
     setSubmitting(false);
+    setLaunchingApp(false);
   }, [task.id, task.category, task.durationSeconds, isVideoTask, isTaskInvalid]);
 
-  // Mark in-app video session active automatically so video tasks never require leaving the app
+  // Wall-clock sync loop (NEVER pauses when app goes to background so user can watch in real app)
   useEffect(() => {
-    if (!isTaskInvalid && isVideoTask && isVideoPlaying && !hasLaunchedExternalLink) {
-      onMarkExternalLinkOpened();
-    }
-  }, [isTaskInvalid, isVideoTask, isVideoPlaying, hasLaunchedExternalLink, onMarkExternalLinkOpened]);
-
-  // Pause countdown if user switches browser tab / minimizes app
-  useEffect(() => {
-    if (isTaskInvalid || !isVideoTask || typeof document === 'undefined') return;
-    const onVisChange = () => {
-      setIsTabHidden(document.visibilityState === 'hidden');
-    };
-    document.addEventListener('visibilitychange', onVisChange);
-    return () => document.removeEventListener('visibilitychange', onVisChange);
-  }, [isTaskInvalid, isVideoTask]);
-
-  // Strict real-second countdown while video is playing, sound is ON, and (for in-app embeds) tab is visible
-  useEffect(() => {
-    const blockForHiddenTab = Boolean(activeEmbedUrl) && isTabHidden;
-    if (!isVideoTask || !isVideoPlaying || isMuted || blockForHiddenTab || remainingSeconds <= 0) {
+    if (isTaskInvalid || !isVideoTask || !isTimerRunning) {
       return;
     }
-    const id = window.setInterval(() => {
-      setRemainingSeconds((prev) => Math.max(0, prev - 1));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [isVideoTask, isVideoPlaying, isMuted, isTabHidden, activeEmbedUrl, remainingSeconds]);
+    syncRemainingFromClock();
+    const intervalId = window.setInterval(syncRemainingFromClock, 250);
+    const handleReturnToApp = () => {
+      syncRemainingFromClock();
+    };
+    document.addEventListener('visibilitychange', handleReturnToApp);
+    window.addEventListener('focus', handleReturnToApp);
+    window.addEventListener('pageshow', handleReturnToApp);
 
-  const handleMuteToggle = (muted: boolean) => {
-    setIsMuted(muted);
-    if (muted && isVideoTask) {
-      setRemainingSeconds(Math.max(1, task.durationSeconds || 30));
-      setAntiFraudWarning('Audio Mute Detected! Anti-fraud timer reset to full duration.');
-    } else {
-      setAntiFraudWarning(null);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleReturnToApp);
+      window.removeEventListener('focus', handleReturnToApp);
+      window.removeEventListener('pageshow', handleReturnToApp);
+    };
+  }, [isTaskInvalid, isVideoTask, isTimerRunning, syncRemainingFromClock]);
+
+  const handleOpenInRealApp = async () => {
+    onClearVerificationError();
+    setAntiFraudWarning(null);
+
+    const safeUrl = normalizeExternalUrl(task.targetUrl);
+    if (!safeUrl) {
+      setAntiFraudWarning('Is campaign ka link invalid hai. Skip button se agla task kholein.');
+      return;
+    }
+
+    setLaunchingApp(true);
+    try {
+      onMarkExternalLinkOpened();
+      if (isVideoTask) {
+        startOrResumeTimer();
+      }
+      const opened = await openExternalCampaignUrl(safeUrl);
+      if (!opened) {
+        setAntiFraudWarning(
+          'External app launch nahi ho saki. Dobara button dabayein ya browser check karein.'
+        );
+      }
+    } finally {
+      window.setTimeout(() => setLaunchingApp(false), 300);
     }
   };
 
@@ -295,15 +330,15 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     }
   };
 
-  const totalWatchSeconds = Math.max(1, task.durationSeconds || 30);
   const watchedProgressPercent = isVideoTask
     ? Math.min(100, Math.round(((totalWatchSeconds - remainingSeconds) / totalWatchSeconds) * 100))
     : 100;
 
+  const isWatchCompleted = !isVideoTask || remainingSeconds === 0;
   const canVerify =
-    (isVideoTask || hasLaunchedExternalLink) &&
+    hasLaunchedExternalLink &&
     Boolean(proofHash) &&
-    (!isVideoTask || (!isMuted && remainingSeconds === 0)) &&
+    isWatchCompleted &&
     appInstalledConfirmed &&
     !submitting;
 
@@ -311,10 +346,20 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     return null;
   }
 
+  const primaryButtonText = launchingApp
+    ? `Opening ${platformMeta.appLabel}...`
+    : isVideoTask
+      ? hasLaunchedExternalLink && (isTimerRunning || remainingSeconds === 0)
+        ? `▶ Re-open in ${platformMeta.appLabel}`
+        : `▶ Open in ${platformMeta.appLabel} & Start Watch`
+      : hasLaunchedExternalLink
+        ? `▶ Re-open in ${platformMeta.appLabel}`
+        : `▶ Open in ${platformMeta.appLabel}`;
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
       <div className="w-full max-w-lg rounded-2xl bg-[#0F172A] border border-emerald-400/50 shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col">
-        <div className="px-5 py-3.5 border-b border-[#334155] flex items-center justify-between gap-2">
+        <div className="px-4 sm:px-5 py-3 border-b border-[#334155] flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[11px] font-extrabold uppercase text-emerald-400">
@@ -338,14 +383,14 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
           </button>
         </div>
 
-        <div className="p-4 sm:p-5 space-y-3.5 overflow-y-auto">
-          <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-amber-400/25 bg-amber-500/[0.07] p-2.5 text-[10px]">
+        <div className="p-3.5 sm:p-4 space-y-3 overflow-y-auto">
+          <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-amber-400/25 bg-amber-500/[0.07] p-2 text-[10px]">
             <div className="rounded-lg bg-black/25 px-2 py-1.5">
-              <span className="font-extrabold text-amber-300">1. Open / Watch</span>
+              <span className="font-extrabold text-amber-300">1. Open App</span>
               <p className="text-slate-200 leading-tight mt-0.5">
                 {isVideoTask
-                  ? `${totalWatchSeconds}s video dekhein`
-                  : 'Link open kar ke task karein'}
+                  ? `${platformMeta.name} mein ${totalWatchSeconds}s dekhein`
+                  : `${platformMeta.name} mein task karein`}
               </p>
             </div>
             <div className="rounded-lg bg-black/25 px-2 py-1.5">
@@ -354,183 +399,127 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
             </div>
             <div className="rounded-lg bg-black/25 px-2 py-1.5">
               <span className="font-extrabold text-emerald-300">3. Claim Reward</span>
-              <p className="text-slate-200 leading-tight mt-0.5">Submit par click kar ke kamayein</p>
+              <p className="text-slate-200 leading-tight mt-0.5">Wapis aa kar claim dabayein</p>
             </div>
           </div>
 
-          <p className="text-xs text-slate-300 leading-relaxed">{task.description}</p>
-
-          {/* Step 1: Embedded In-App Video Player (for Video/View/Watchtime) OR External Link (for Non-Video) */}
-          {isVideoTask && playerInfo ? (
-            <div className="rounded-xl bg-[#020617] border border-emerald-500/35 p-3 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
-                  <PlayCircle className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Step 1: {playerInfo.platformLabel}</span>
-                </span>
-                <span
-                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${
-                    isVideoPlaying && !isMuted
-                      ? 'bg-emerald-400/15 border-emerald-400/40 text-emerald-300'
-                      : 'bg-amber-400/15 border-amber-400/40 text-amber-300'
-                  }`}
-                >
-                  {resolvingShortLink
-                    ? 'Resolving Link...'
-                    : !activeEmbedUrl
-                      ? 'Direct Link Active'
-                      : isVideoPlaying
-                        ? isPlayerLoaded
-                          ? 'Playing In-App'
-                          : 'Loading Player...'
-                        : 'Paused'}
-                </span>
-              </div>
-
-              {activeEmbedUrl ? (
-                <div
-                  className={`relative w-full rounded-xl overflow-hidden bg-black border border-[#334155] ${
-                    playerInfo.isVertical ? 'h-[320px] sm:h-[360px]' : 'aspect-video'
-                  }`}
-                >
-                  <iframe
-                    key={activeEmbedUrl}
-                    src={activeEmbedUrl}
-                    title={task.title}
-                    onLoad={() => setIsPlayerLoaded(true)}
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                    allowFullScreen
-                    referrerPolicy="strict-origin-when-cross-origin"
-                    className="w-full h-full border-0"
-                  />
-                </div>
-              ) : (
-                <div className="rounded-xl bg-[#0F172A] border border-emerald-400/30 p-4 space-y-3 text-center">
-                  <p className="text-xs font-extrabold text-white">
-                    {resolvingShortLink
-                      ? 'Exact campaign video resolve ho rahi hai...'
-                      : 'Open Exact Campaign Link'}
-                  </p>
-                  <p className="text-[11px] text-slate-300 leading-relaxed">
-                    {playerInfo.fallbackHint ||
-                      'Is link ka exact embed ID available nahi hai. Neeche button se direct exact campaign video open karein — watch timer chal raha hai.'}
-                  </p>
-                  <p className="text-[10px] text-slate-400 font-mono truncate bg-[#020617] border border-[#334155] rounded-lg px-2.5 py-1.5">
-                    {playerInfo.directUrl || task.targetUrl}
-                  </p>
-                  <a
-                    href={playerInfo.directUrl || task.targetUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => {
-                      setIsVideoPlaying(true);
-                      onMarkExternalLinkOpened();
-                    }}
-                    className="w-full h-10 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-xs flex items-center justify-center gap-2 transition"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                    Open Exact Campaign Link
-                  </a>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <a
-                  href={playerInfo.directUrl || task.targetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={onMarkExternalLinkOpened}
-                  className="text-[11px] text-emerald-300 hover:text-emerald-200 font-semibold inline-flex items-center gap-1 underline-offset-2 hover:underline"
-                >
-                  <ExternalLink className="w-3 h-3 shrink-0" />
-                  <span>Open Exact Link</span>
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setIsVideoPlaying((prev) => !prev)}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#1E293B] border border-[#334155] hover:border-emerald-400/50 text-[11px] font-bold text-slate-200 flex items-center gap-1 cursor-pointer shrink-0"
-                >
-                  {isVideoPlaying ? (
-                    <>
-                      <Pause className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Pause Timer</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Resume Play</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="rounded-xl bg-[#020617] border border-[#334155] p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-white">
-                  Step 1: Open Target Page
-                </span>
-                {hasLaunchedExternalLink && (
-                  <span className="text-[11px] font-bold text-emerald-400 flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Opened
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 truncate font-mono">{task.targetUrl}</p>
-              <a
-                href={task.targetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={onMarkExternalLinkOpened}
-                className="w-full h-10 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-xs flex items-center justify-center gap-2 transition"
-              >
-                <ExternalLink className="w-4 h-4" />
-                Open Target Page
-              </a>
-            </div>
+          {task.description && (
+            <p className="text-[11px] text-slate-300 leading-snug">{task.description}</p>
           )}
 
-          {/* Step 2 (Strict Real-Time Video Watch Timer — No Demo Buttons) */}
+          {/* Step 1: Direct Real-App Task Card (100% Authentic Views, Follows & Reviews) */}
+          <div className="rounded-xl bg-[#020617] border border-emerald-500/40 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center text-lg shadow-md shrink-0 ${platformMeta.iconBgClass}`}
+                  aria-hidden="true"
+                >
+                  {platformMeta.emoji}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-extrabold text-white">
+                      Step 1: Open in {platformMeta.appLabel}
+                    </span>
+                    <span
+                      className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded border ${platformMeta.accentClass}`}
+                    >
+                      {platformMeta.badgeText}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-emerald-300/90 font-semibold mt-0.5">
+                    100% Real App Engagement • Direct Launch
+                  </p>
+                </div>
+              </div>
+
+              {hasLaunchedExternalLink && (
+                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-emerald-400/15 border border-emerald-400/40 text-emerald-300 inline-flex items-center gap-1 shrink-0">
+                  <CheckCircle2 className="w-3 h-3" /> Opened
+                </span>
+              )}
+            </div>
+
+            <div className="rounded-lg bg-emerald-500/[0.08] border border-emerald-400/25 px-3 py-2">
+              <p className="text-[11px] text-slate-100 leading-relaxed font-medium">
+                📲 Video / Channel ko asli app mein kholne ke liye neeche green button dabayein —
+                poora time dekh kar aur Follow/Subscribe/Like kar ke screenshot lein!
+              </p>
+            </div>
+
+            <p
+              title={normalizedTargetUrl}
+              className="text-[10px] text-slate-400 font-mono truncate bg-[#0F172A] border border-[#334155] rounded-lg px-2.5 py-1.5"
+            >
+              {normalizedTargetUrl}
+            </p>
+
+            <button
+              type="button"
+              disabled={launchingApp}
+              onClick={() => void handleOpenInRealApp()}
+              className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 active:scale-[0.99] text-[#020617] font-extrabold text-xs sm:text-[13px] shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-70"
+            >
+              <span>{primaryButtonText}</span>
+              <ExternalLink className="w-4 h-4 shrink-0" />
+            </button>
+          </div>
+
+          {/* Step 2: Background-Safe Real-Clock Video Watch Timer (Date.now() based) */}
           {isVideoTask && (
-            <div className="rounded-xl bg-[#1E293B] border border-[#334155] p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-extrabold text-white">
+            <div className="rounded-xl bg-[#1E293B] border border-[#334155] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-white inline-flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   Step 2: Watch Timer ({totalWatchSeconds}s)
                 </span>
-                <span className="text-sm font-mono font-extrabold text-amber-400 tabular-nums">
-                  {remainingSeconds === 0 ? 'Completed' : formatSecondsMmSs(remainingSeconds)}
+                <span
+                  className={`text-sm font-mono font-extrabold tabular-nums ${
+                    remainingSeconds === 0 ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  {remainingSeconds === 0 ? 'Completed ✓' : formatSecondsMmSs(remainingSeconds)}
                 </span>
               </div>
 
-              <div className="h-1.5 w-full rounded-full bg-[#020617] overflow-hidden">
+              <div className="h-2 w-full rounded-full bg-[#020617] overflow-hidden">
                 <div
-                  className="h-full bg-[#10B981] transition-all duration-300"
+                  className="h-full bg-gradient-to-r from-emerald-500 to-emerald-300 transition-all duration-300"
                   style={{ width: `${watchedProgressPercent}%` }}
                 />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleMuteToggle(!isMuted)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border flex items-center gap-1 cursor-pointer ${
-                    isMuted
-                      ? 'bg-red-950/60 border-red-400 text-red-300'
-                      : 'bg-[#020617] border-[#334155] text-slate-200'
-                  }`}
-                >
-                  {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                  {isMuted ? 'Muted (Timer Reset & Paused)' : 'Volume ON'}
-                </button>
-                <span className="text-[10px] text-slate-400 font-medium">
-                  {Boolean(activeEmbedUrl) && isTabHidden
-                    ? 'Tab hidden — timer paused'
-                    : !isVideoPlaying
-                      ? 'Video paused'
-                      : remainingSeconds > 0
-                        ? 'Live watchtime active'
-                        : 'Watchtime verified'}
+                <span className="text-[10px] text-slate-300 font-medium leading-snug">
+                  {remainingSeconds === 0
+                    ? '✅ Watchtime poora ho gaya — ab screenshot upload karein!'
+                    : isTimerRunning
+                      ? `🟢 Background mein timer chal raha hai — ${platformMeta.name} mein video dekhein`
+                      : hasLaunchedExternalLink
+                        ? '⏸ Timer paused — Resume dabayein ya dobara app kholein'
+                        : `👆 Upar green button dabate hi ${totalWatchSeconds}s timer start ho jayega`}
                 </span>
+
+                {hasLaunchedExternalLink && remainingSeconds > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => (isTimerRunning ? pauseTimer() : startOrResumeTimer())}
+                    className="px-2 py-1 rounded-lg bg-[#020617] border border-[#334155] hover:border-emerald-400/50 text-[10px] font-bold text-slate-200 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    {isTimerRunning ? (
+                      <>
+                        <Pause className="w-3 h-3 text-amber-400" />
+                        <span>Pause</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3 h-3 text-emerald-400" />
+                        <span>Resume</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -557,9 +546,9 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
             </label>
           )}
 
-          {/* Unfollow Rs. 50 Fine Notice (Production — No Test Button) */}
+          {/* Unfollow Rs. 50 Fine Notice */}
           {task.isFollowOrSubscribeTask && (
-            <div className="rounded-xl bg-amber-400/10 border border-amber-400/40 p-3 flex items-start gap-2">
+            <div className="rounded-xl bg-amber-400/10 border border-amber-400/40 p-2.5 flex items-start gap-2">
               <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <p className="text-[11px] text-amber-200 leading-snug">
                 Anti-Fraud Policy: Later unfollowing or unsubscribing deducts{' '}
@@ -569,12 +558,12 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
           )}
 
           {/* Step 3: Real Gallery Screenshot Proof (SHA-256 Duplicate Guard) */}
-          <div className="rounded-xl bg-[#020617] border border-[#334155] p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between">
+          <div className="rounded-xl bg-[#020617] border border-[#334155] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-extrabold text-white">
                 Step {isVideoTask ? '3' : '2'}: Upload Screenshot Proof (SHA-256 Guard)
               </span>
-              {proofHash && <BadgeCheck className="w-4 h-4 text-emerald-400" />}
+              {proofHash && <BadgeCheck className="w-4 h-4 text-emerald-400 shrink-0" />}
             </div>
 
             {proofLabel && (
@@ -603,7 +592,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
           )}
         </div>
 
-        <div className="px-5 py-3.5 border-t border-[#334155] flex items-center gap-2">
+        <div className="px-4 sm:px-5 py-3 border-t border-[#334155] flex items-center gap-2">
           <button
             type="button"
             onClick={onCancel}
@@ -638,7 +627,13 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
             }}
             className="flex-1 h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] text-xs font-extrabold transition cursor-pointer"
           >
-            {submitting ? 'Verifying SHA-256...' : `Verify & Claim ${formatPkr(displayRewardPkr)}`}
+            {submitting
+              ? 'Verifying SHA-256...'
+              : isVideoTask && remainingSeconds > 0
+                ? hasLaunchedExternalLink
+                  ? `Wait ${formatSecondsMmSs(remainingSeconds)} to Claim`
+                  : `Open ${platformMeta.name} First`
+                : `Verify & Claim ${formatPkr(displayRewardPkr)}`}
           </button>
         </div>
       </div>

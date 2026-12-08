@@ -66,6 +66,7 @@ import {
 import { fileToCompressedDataUrl, formatPkr } from '../utils/crypto';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
 import { computeUserRoleBadge, type UserRoleBadgeInfo } from '../utils/userRoleBadge';
+import { openExternalCampaignUrl } from '../utils/externalLinks';
 
 export interface EscrowMarketplaceScreenProps {
   currentUid: string;
@@ -1107,6 +1108,10 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                             href={item.previewUrl}
                             target="_blank"
                             rel="noopener noreferrer"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              void openExternalCampaignUrl(item.previewUrl || '');
+                            }}
                             className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 hover:underline"
                           >
                             <ExternalLink className="w-3 h-3" /> Preview Link
