@@ -2,18 +2,21 @@ import React, { useEffect, useState } from 'react';
 import { Download, Monitor, RefreshCw, Smartphone, Sparkles } from 'lucide-react';
 import { DEFAULT_RELEASE_LINKS, ReleaseLinksConfig } from '../types/models';
 import { APP_VERSION } from '../version';
+import { openExternalCampaignUrl } from '../utils/externalLinks';
 
 const FALLBACK_ANDROID_APK_URL =
-  'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/latest/download/BossSocial.apk';
+  'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/download/latest-build/BossSocial.apk';
 const FALLBACK_WINDOWS_EXE_URL =
-  'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/latest/download/BossSocial-Setup.exe';
+  'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/download/latest-build/BossSocial-Setup.exe';
 
 function resolveDownloadUrl(rawUrl: string | undefined, fallbackUrl: string): string {
   const trimmed = (rawUrl || '').trim();
   if (
     !trimmed ||
     trimmed.includes('github.com/bosssocial/') ||
-    trimmed.includes('github.com/ssaboor2t/boss-social/')
+    trimmed.includes('github.com/ssaboor2t/boss-social/') ||
+    trimmed.endsWith('/releases/latest') ||
+    trimmed.endsWith('/releases/latest/')
   ) {
     return fallbackUrl;
   }
@@ -100,22 +103,29 @@ export const NativeAppDownloads: React.FC<NativeAppDownloadsProps> = ({
       type === 'android'
         ? resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL)
         : resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL);
+
     if (onNotify) {
       onNotify(
         type === 'android'
-          ? `Android APK (v${releaseLinks.version || APP_VERSION}) download ho rahi hai...`
-          : `Windows Setup (.exe) download ho rahi hai...`
+          ? `Android APK (v${releaseLinks.version || APP_VERSION}) download start ho rahi hai...`
+          : `Windows Setup (.exe) download start ho rahi hai...`
       );
     }
-    // Direct download trigger
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', type === 'android' ? 'BossSocial.apk' : 'BossSocial-Setup.exe');
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+
+    // 1. Open via robust external URL launcher so Android APK / Windows Electron / Web opens direct download cleanly
+    void openExternalCampaignUrl(url).then((opened) => {
+      if (!opened) {
+        // 2. Direct anchor click fallback
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', type === 'android' ? 'BossSocial.apk' : 'BossSocial-Setup.exe');
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+    });
   };
 
   if (variant === 'compact') {
