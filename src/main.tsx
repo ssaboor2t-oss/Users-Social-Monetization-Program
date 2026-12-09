@@ -8,6 +8,14 @@ import './index.css';
 
 installDragToScroll();
 
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator && !window.location.protocol.startsWith('capacitor:')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      // Ignore registration errors in restricted webviews
+    });
+  });
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>

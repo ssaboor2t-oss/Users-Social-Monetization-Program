@@ -14,7 +14,6 @@ import {
   Wallet,
 } from 'lucide-react';
 import {
-  AUCTION_MODE_META,
   AuctionBid,
   AuctionItem,
   AuctionMode,
@@ -27,6 +26,8 @@ import {
 } from '../services/auctionService';
 import { formatPkr, formatPkrFixed } from '../utils/crypto';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
+import { db } from '../firebase';
+import { collection, getDocs, query, where } from 'firebase/firestore';
 
 const WinnerPrizeClaimForm: React.FC<{
   auction: AuctionItem;
@@ -167,10 +168,14 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
   const [myBids, setMyBids] = useState<AuctionBid[]>([]);
   const [filterTab, setFilterTab] = useState<FilterTab>('ALL');
   const [bidInputs, setBidInputs] = useState<Record<string, string>>({});
+  const [comboSelected, setComboSelected] = useState<Record<string, boolean>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [lowBalanceAuctionId, setLowBalanceAuctionId] = useState<string | null>(null);
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Live auction bids map for real-time private bid status badge evaluation
+  const [auctionAllBidsMap, setAuctionAllBidsMap] = useState<Record<string, Array<{ bidAmount: number; userId: string }>>>({});
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -189,6 +194,35 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
     };
   }, [currentUid, isFirebaseUser]);
 
+  // Fetch all live auction active bids for real-time accuracy of user bid badges
+  useEffect(() => {
+    if (!isFirebaseUser || auctions.length === 0) return;
+    const fetchAllBids = async () => {
+      try {
+        const liveAuctionIds = auctions.filter((a) => a.status === 'LIVE').map((a) => a.id);
+        if (liveAuctionIds.length === 0) return;
+        const map: Record<string, Array<{ bidAmount: number; userId: string }>> = {};
+        for (const auctionId of liveAuctionIds) {
+          const qBids = query(collection(db, 'auctionBids'), where('auctionId', '==', auctionId));
+          const snap = await getDocs(qBids);
+          map[auctionId] = snap.docs.map((d: { data: () => Record<string, unknown> }) => {
+            const data = d.data();
+            return {
+              bidAmount: Math.floor(Number(data.bidAmount) || 0),
+              userId: String(data.userId || data.ownerUid || ''),
+            };
+          });
+        }
+        setAuctionAllBidsMap(map);
+      } catch {
+        // ignore fetch failures
+      }
+    };
+    void fetchAllBids();
+    const timer = window.setInterval(fetchAllBids, 4000);
+    return () => window.clearInterval(timer);
+  }, [auctions, isFirebaseUser]);
+
   const enteredAuctionIds = useMemo(
     () => new Set(myBids.map((b) => b.auctionId)),
     [myBids]
@@ -205,15 +239,19 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
     });
   }, [auctions, filterTab]);
 
+  const completedAuctions = useMemo(
+    () => auctions.filter((a) => a.status === 'ENDED' && (a.winnerName || a.winningBidAmount)),
+    [auctions]
+  );
+
   const handleIntegerInputChange = (auctionId: string, raw: string) => {
-    // Strip ALL non-digit characters (blocks ".", ",", "-", "e", spaces)
     const digitsOnly = raw.replace(/[^0-9]/g, '');
     setBidInputs((prev) => ({ ...prev, [auctionId]: digitsOnly }));
     setCardErrors((prev) => ({ ...prev, [auctionId]: '' }));
     setLowBalanceAuctionId(null);
   };
 
-  const handlePlaceBid = async (auction: AuctionItem) => {
+  const handlePlaceBid = async (auction: AuctionItem, isCombo = false) => {
     setCardErrors((prev) => ({ ...prev, [auction.id]: '' }));
     setLowBalanceAuctionId(null);
 
@@ -229,6 +267,64 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
       return;
     }
 
+    const hasAlreadyEntered = enteredAuctionIds.has(auction.id);
+    const entryFeeNow = !hasAlreadyEntered && auction.entryFeePKR > 0 ? auction.entryFeePKR : 0;
+    const baseBidFee = auction.bidFeePKR;
+
+    if (isCombo) {
+      // 3-Bid Smart Combo Pack (15% fee discount on 3 bids)
+      const comboBidFee = Math.round(baseBidFee * 3 * 0.85 * 100) / 100;
+      const totalComboFee = Math.round((comboBidFee + entryFeeNow) * 100) / 100;
+
+      if (walletBalancePkr + 0.001 < totalComboFee) {
+        setLowBalanceAuctionId(auction.id);
+        return;
+      }
+
+      // Pick 3 random distinct whole numbers between min and max
+      const minN = auction.minBidNumber;
+      const maxN = auction.maxBidNumber;
+      const pool: number[] = [];
+      for (let i = minN; i <= maxN; i++) pool.push(i);
+      // Shuffle pool
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      const comboNumbers = pool.slice(0, 3);
+      if (comboNumbers.length < 3) {
+        setCardErrors((prev) => ({ ...prev, [auction.id]: 'Not enough number range for combo pack.' }));
+        return;
+      }
+
+      setSubmittingId(auction.id);
+      try {
+        for (let idx = 0; idx < comboNumbers.length; idx++) {
+          const num = comboNumbers[idx];
+          const isFirst = idx === 0;
+          await placeAuctionBid({
+            auction,
+            bidAmount: num,
+            hasAlreadyEntered: hasAlreadyEntered || !isFirst,
+            userName: currentUserName,
+            userEmail: currentUserEmail,
+          });
+        }
+        onNotify(`🎉 3-Bid Combo Pack placed successfully! Numbers #${comboNumbers.join(', #')} placed with 15% discount!`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Combo bid submit nahi ho saki.';
+        if (msg.startsWith('INSUFFICIENT_BALANCE:')) {
+          setLowBalanceAuctionId(auction.id);
+        } else {
+          setCardErrors((prev) => ({ ...prev, [auction.id]: msg }));
+        }
+      } finally {
+        setSubmittingId(null);
+      }
+      return;
+    }
+
+    // Single Bid
     const rawVal = (bidInputs[auction.id] || '').trim();
     if (!rawVal || !/^\d+$/.test(rawVal)) {
       setCardErrors((prev) => ({
@@ -246,9 +342,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
       return;
     }
 
-    const hasAlreadyEntered = enteredAuctionIds.has(auction.id);
-    const totalFee =
-      auction.bidFeePKR + (!hasAlreadyEntered && auction.entryFeePKR > 0 ? auction.entryFeePKR : 0);
+    const totalFee = baseBidFee + entryFeeNow;
 
     if (walletBalancePkr + 0.001 < totalFee) {
       setLowBalanceAuctionId(auction.id);
@@ -267,7 +361,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
       setBidInputs((prev) => ({ ...prev, [auction.id]: '' }));
       onNotify(
         res.extendedBy60s
-          ? `✅ Bid #${parsedBid} placed! Rs. ${res.deductedPKR} deducted & Sniper Timer +1 min extended!`
+          ? `✅ Bid #${parsedBid} placed! Rs. ${res.deductedPKR} deducted & Timer +1 min extended!`
           : `✅ Bid #${parsedBid} placed successfully! Rs. ${res.deductedPKR} Wallet se deduct hua.`
       );
     } catch (err) {
@@ -282,20 +376,59 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
     }
   };
 
+  // Evaluate real-time private bid status badge for each user bid in an auction
+  const evaluateBidStatus = (
+    auctionId: string,
+    bidAmount: number
+  ): { label: string; className: string } => {
+    const allBids = auctionAllBidsMap[auctionId];
+    if (!allBids || allBids.length === 0) {
+      return { label: 'Unique & Currently Leading', className: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50' };
+    }
+
+    // Count frequency of each bid number across all bids
+    const freqMap: Record<number, number> = {};
+    for (const b of allBids) {
+      freqMap[b.bidAmount] = (freqMap[b.bidAmount] || 0) + 1;
+    }
+
+    const count = freqMap[bidAmount] || 0;
+    if (count > 1) {
+      return { label: 'Duplicate Number — Not Unique', className: 'bg-red-500/20 text-red-200 border-red-400/50' };
+    }
+
+    // Find all unique bids (freq == 1)
+    const uniqueBids = Object.entries(freqMap)
+      .filter(([, c]) => c === 1)
+      .map(([amt]) => Number(amt))
+      .sort((x, y) => x - y);
+
+    if (uniqueBids.length === 0) {
+      return { label: 'Unique & Currently Leading', className: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50' };
+    }
+
+    const lowestUnique = uniqueBids[0];
+    if (bidAmount === lowestUnique) {
+      return { label: 'Unique & Currently Leading', className: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50' };
+    }
+
+    return { label: 'Unique, But Not Lowest', className: 'bg-amber-500/20 text-amber-200 border-amber-400/50' };
+  };
+
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       {/* Simple User-Friendly Roman Urdu Guide */}
       <RomanUrduGuideCard
         sectionTitle="Win Gifts (Boli) — Asaan Guide"
-        subtitle="Rs. 0 entry fee • 1–500 poora number • Sab se chhota unique number jeetta hai!"
+        subtitle="Rs. 0 entry fee • Lowest Unique Bid (Sab se chhota akela poora number jeetta hai) • 100% Return Voucher!"
         steps={[
           {
-            title: '3 Aasaan Categories (Rs. 0 Entry)',
-            detail: 'Chota Inam Rs. 50/bid • Normal Inam Rs. 100/bid • Bara Inam Rs. 200/bid. Jitni marzi multiple bids lagayein!',
+            title: '3 Asaan Categories (Rs. 0 Entry)',
+            detail: 'Auction 1, Auction 2, aur Auction 3. Sab mein lowest unique whole-number bid rule lagta hai. 3-Bid Smart Pack se 15% discount bhi payein!',
           },
           {
-            title: 'Lowest Unique Bid Wins (1–500)',
-            detail: 'Sirf poora number (1 se 500) chunein. Sab se chhota akela (unique) number lagane wala user winner hota hai.',
+            title: 'Lowest Unique Bid Wins & Real-Time Status',
+            detail: 'Sirf poora number (1 se 500) chunein. Meri Bids mein live status dekhein: Green (Leading), Amber (Unique but not lowest), ya Red (Duplicate).',
           },
           {
             title: '24h–48h Delivery & Return Voucher',
@@ -311,14 +444,14 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
           <div className="space-y-0.5 min-w-0">
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/45 text-amber-200 text-[9px] font-extrabold">
               <Gift className="w-2.5 h-2.5" />
-              RS. 0 ENTRY • 24H–48H DELIVERY
+              RS. 0 ENTRY • LOWEST UNIQUE BID WINS
             </span>
             <h2 className="text-sm font-bold text-white flex items-center gap-1.5 leading-snug">
               <Gavel className="w-3.5 h-3.5 text-amber-300 shrink-0" />
               Win Gifts (Boli)
             </h2>
             <p className="text-[11px] text-slate-300 leading-snug">
-              Chota Rs. 50 • Normal Rs. 100 • Bara Rs. 200 — 100% Return Voucher!
+              Auction 1 • Auction 2 • Auction 3 — Lowest Unique Bid Rule &amp; 100% Return Voucher!
             </p>
           </div>
 
@@ -374,22 +507,22 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
         </div>
       </section>
 
-      {/* Compact Mode Filter Tabs */}
+      {/* Compact Mode Filter Tabs ("Auction 1", "Auction 2", "Auction 3") */}
       <div data-drag-scroll="x" className="flex items-center gap-1.5 overflow-x-auto pb-1 select-none">
         {(
           [
             { id: 'ALL' as const, label: `All (${auctions.length})` },
             {
               id: 'SNIPER_2H' as const,
-              label: `Chota Inam Rs. 50 (${auctions.filter((a) => a.mode === 'SNIPER_2H').length})`,
+              label: `Auction 1 (${auctions.filter((a) => a.mode === 'SNIPER_2H').length})`,
             },
             {
               id: 'REVERSE_COUNT' as const,
-              label: `Normal Rs. 100 (${auctions.filter((a) => a.mode === 'REVERSE_COUNT').length})`,
+              label: `Auction 2 (${auctions.filter((a) => a.mode === 'REVERSE_COUNT').length})`,
             },
             {
               id: 'WEEKLY_MEGA' as const,
-              label: `Bara Inam Rs. 200 (${auctions.filter((a) => a.mode === 'WEEKLY_MEGA').length})`,
+              label: `Auction 3 (${auctions.filter((a) => a.mode === 'WEEKLY_MEGA').length})`,
             },
             { id: 'MY_BIDS' as const, label: `Meri Bids (${myBids.length})` },
           ] as const
@@ -412,13 +545,16 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
         })}
       </div>
 
-      {/* MY BIDS VIEW */}
+      {/* MY BIDS VIEW WITH REAL-TIME PRIVATE BID STATUS BADGES */}
       {filterTab === 'MY_BIDS' ? (
-        <section className="rounded-xl bg-[#0B1221] border border-white/[0.08] p-2.5 space-y-2 shadow-lg">
-          <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-            <Trophy className="w-4 h-4 text-amber-300" />
-            My Placed Bids ({myBids.length})
-          </h3>
+        <section className="rounded-xl bg-[#0B1221] border border-white/[0.08] p-3 space-y-3 shadow-lg">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
+              <Trophy className="w-4 h-4 text-amber-300" />
+              My Placed Bids &amp; Real-Time Status ({myBids.length})
+            </h3>
+            <span className="text-[10px] text-emerald-300 font-semibold">100% Private to You</span>
+          </div>
           {myBids.length === 0 ? (
             <p className="text-[11px] leading-snug text-slate-400 py-4 text-center">
               Aap ne abhi tak koi bid nahi lagayi. Kisi bhi LIVE auction par apna lucky poora number
@@ -427,18 +563,20 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
           ) : (
             <div className="space-y-2">
               {myBids.map((bid) => {
-                const modeMeta = AUCTION_MODE_META[bid.mode];
+                const statusBadge = evaluateBidStatus(bid.auctionId, bid.bidAmount);
                 return (
                   <div
                     key={bid.id}
                     className="rounded-2xl bg-[#020617] border border-white/[0.08] p-3.5 flex flex-wrap items-center justify-between gap-3"
                   >
-                    <div className="min-w-0 space-y-1">
+                    <div className="min-w-0 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${modeMeta.badgeClass}`}
-                        >
-                          {modeMeta.shortLabel}
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-md border bg-amber-400/15 border-amber-400/40 text-amber-300">
+                          {bid.mode === 'SNIPER_2H'
+                            ? 'Auction 1'
+                            : bid.mode === 'REVERSE_COUNT'
+                              ? 'Auction 2'
+                              : 'Auction 3'}
                         </span>
                         <span
                           className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${
@@ -446,14 +584,14 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                               ? 'bg-emerald-400/20 text-emerald-300 border-emerald-400/45'
                               : bid.status === 'LOST_REFUNDED_VOUCHER'
                                 ? 'bg-purple-400/20 text-purple-200 border-purple-400/45'
-                                : 'bg-cyan-400/15 text-cyan-200 border-cyan-400/35'
+                                : statusBadge.className
                           }`}
                         >
                           {bid.status === 'WON'
                             ? '🏆 WINNER!'
                             : bid.status === 'LOST_REFUNDED_VOUCHER'
                               ? '🎟️ 100% Voucher Returned'
-                              : 'LIVE BID'}
+                              : statusBadge.label}
                         </span>
                       </div>
                       <p className="text-xs font-extrabold text-white truncate">
@@ -499,15 +637,16 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
       ) : (
         <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
           {visibleAuctions.map((auction) => {
-            const meta = AUCTION_MODE_META[auction.mode];
             const timer = formatRemainingTime(auction.endsAtMillis, nowMs);
             const countPct = auction.targetBidCount
               ? Math.min(100, Math.round((auction.totalBids / auction.targetBidCount) * 100))
               : 0;
+            const isTargetReached = auction.targetBidCount ? auction.totalBids >= auction.targetBidCount : false;
             const isClosed =
               auction.status !== 'LIVE' ||
               timer.isExpired ||
-              (auction.targetBidCount ? auction.totalBids >= auction.targetBidCount : false);
+              (auction.endsAtMillis && timer.isExpired && (!auction.targetBidCount || isTargetReached));
+
             const hasEntered = enteredAuctionIds.has(auction.id);
             const userAuctionBids = myBids.filter((b) => b.auctionId === auction.id);
             const userAuctionBidsCount = userAuctionBids.length;
@@ -519,8 +658,19 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
             const bidVal = bidInputs[auction.id] ?? '';
             const cardErr = cardErrors[auction.id];
             const showLowBal = lowBalanceAuctionId === auction.id;
-            const totalFeeNow =
-              auction.bidFeePKR + (!hasEntered && auction.entryFeePKR > 0 ? auction.entryFeePKR : 0);
+            const isComboActive = Boolean(comboSelected[auction.id]);
+            const baseBidFee = auction.bidFeePKR;
+            const entryFeeNow = !hasEntered && auction.entryFeePKR > 0 ? auction.entryFeePKR : 0;
+            const comboTotalFee = Math.round((Math.round(baseBidFee * 3 * 0.85 * 100) / 100 + entryFeeNow) * 100) / 100;
+            const singleTotalFee = Math.round((baseBidFee + entryFeeNow) * 100) / 100;
+            const totalFeeNow = isComboActive ? comboTotalFee : singleTotalFee;
+
+            const modeDisplayLabel =
+              auction.mode === 'SNIPER_2H'
+                ? 'Auction 1'
+                : auction.mode === 'REVERSE_COUNT'
+                  ? 'Auction 2'
+                  : 'Auction 3';
 
             return (
               <div
@@ -541,10 +691,8 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                         alt={auction.title}
                         className="max-h-full max-w-full w-auto h-auto object-contain drop-shadow-md"
                       />
-                      <span
-                        className={`absolute top-2.5 left-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md border backdrop-blur-md ${meta.badgeClass}`}
-                      >
-                        {meta.shortLabel}
+                      <span className="absolute top-2.5 left-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md border backdrop-blur-md bg-amber-400/15 border-amber-400/40 text-amber-300">
+                        {modeDisplayLabel}
                       </span>
                       <span className="absolute top-2.5 right-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-emerald-950/90 text-emerald-300 border border-emerald-400/45">
                         {auction.entryFeePKR > 0
@@ -561,10 +709,8 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                       ) : (
                         <Gift className="w-10 h-10 text-cyan-300/80" />
                       )}
-                      <span
-                        className={`absolute top-2.5 left-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${meta.badgeClass}`}
-                      >
-                        {meta.shortLabel}
+                      <span className="absolute top-2.5 left-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md border bg-amber-400/15 border-amber-400/40 text-amber-300">
+                        {modeDisplayLabel}
                       </span>
                       <span className="absolute top-2.5 right-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-400/40">
                         {auction.entryFeePKR > 0
@@ -604,7 +750,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                       </div>
                     </div>
 
-                    {/* Live Countdown Timer (SNIPER_2H & WEEKLY_MEGA or any with endsAt) */}
+                    {/* Live Countdown Timer */}
                     {auction.endsAtMillis && (
                       <div
                         className={`rounded-xl border px-3 py-2 flex items-center justify-between text-xs ${
@@ -625,22 +771,14 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                       </div>
                     )}
 
-                    {/* Bid Count Progress Bar (REVERSE_COUNT & WEEKLY_MEGA) */}
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
-                        <span className="text-slate-400">
-                          Total Bids:{' '}
-                          <strong className="text-white">{auction.totalBids.toLocaleString()}</strong>
-                          {auction.targetBidCount
-                            ? ` / ${auction.targetBidCount.toLocaleString()}`
-                            : ''}
+                    {/* Progress Bar & Bilingual Message (ZERO Bid Counts Hidden Everywhere) */}
+                    <div className="space-y-1.5">
+                      <p className="text-[10px] text-slate-300 font-medium leading-relaxed">
+                        As soon as this line completes, the timer will end and the winner will be announced<br />
+                        <span className="text-[9px] text-slate-400 font-normal">
+                          جیسے ہی یہ لائن مکمل ہوگی، ٹائمر ختم ہو جائے گا اور ونر کا اعلان کر دیا جائے گا
                         </span>
-                        {userAuctionBidsCount > 0 && (
-                          <span className="text-emerald-300 font-bold">
-                            Your Bids: {userAuctionBidsCount}
-                          </span>
-                        )}
-                      </div>
+                      </p>
                       {auction.targetBidCount && (
                         <div className="h-2 rounded-full bg-[#1E293B] overflow-hidden border border-white/10">
                           <div
@@ -651,26 +789,31 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                       )}
                     </div>
 
-                    {/* Meri Bids Chip List (shows all unlimited bids placed by current user) */}
+                    {/* Meri Bids Chip List with Real-Time Private Status Badges */}
                     {userAuctionBidsCount > 0 && (
-                      <div className="rounded-lg bg-emerald-500/10 border border-emerald-400/30 px-2.5 py-1.5 space-y-1">
-                        <p className="text-[10px] font-extrabold text-emerald-300">
-                          Meri Bids ({userAuctionBidsCount}):
-                        </p>
-                        <div className="flex flex-wrap gap-1">
-                          {userAuctionBids.slice(0, 12).map((b) => (
-                            <span
-                              key={b.id}
-                              className="px-1.5 py-0.5 rounded bg-[#020617] border border-emerald-400/40 text-[10px] font-mono font-bold text-amber-300"
-                            >
-                              #{b.bidAmount}
-                            </span>
-                          ))}
-                          {userAuctionBids.length > 12 && (
-                            <span className="text-[10px] text-slate-300 font-bold">
-                              +{userAuctionBids.length - 12} more
-                            </span>
-                          )}
+                      <div className="rounded-lg bg-emerald-500/10 border border-emerald-400/30 px-2.5 py-2 space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <p className="text-[10px] font-extrabold text-emerald-300">
+                            Meri Bids ({userAuctionBidsCount}):
+                          </p>
+                          <span className="text-[9px] text-emerald-400 font-semibold">Real-Time Status</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {userAuctionBids.slice(0, 12).map((b) => {
+                            const badge = evaluateBidStatus(auction.id, b.bidAmount);
+                            return (
+                              <span
+                                key={b.id}
+                                title={badge.label}
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#020617] border text-[10px] font-mono font-bold ${badge.className}`}
+                              >
+                                <span>#{b.bidAmount}</span>
+                                <span className="text-[8px] opacity-80 uppercase tracking-tighter">
+                                  {badge.label.includes('Leading') ? '🟢 Lead' : badge.label.includes('Not Lowest') ? '🟡 Unique' : '🔴 Dup'}
+                                </span>
+                              </span>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -678,13 +821,13 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                     {/* Universal Return Voucher Pill */}
                     <div className="rounded-lg bg-purple-500/10 border border-purple-400/30 px-2.5 py-1.5 text-[10px] font-semibold text-purple-200 flex items-center gap-1.5">
                       <Sparkles className="w-3 h-3 text-purple-300 shrink-0" />
-                      <span>24h–48h Delivery • 100% Return Voucher for non-winners</span>
+                      <span>24h–48h Delivery • Lowest Unique Bid Wins • 100% Return Voucher</span>
                     </div>
                   </div>
                 </div>
 
-                {/* Bid Controls Footer */}
-                <div className="p-3 border-t border-white/[0.08] bg-[#070D19]/75 space-y-2">
+                {/* Bid Controls Footer with 3-Bid Smart Combo Pack */}
+                <div className="p-3 border-t border-white/[0.08] bg-[#070D19]/75 space-y-2.5">
                   {auction.status === 'ENDED' && (auction.winnerName || isCurrentUserWinner) ? (
                     <div className="space-y-2">
                       <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/40 p-2.5 text-center">
@@ -720,28 +863,48 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                     </div>
                   ) : (
                     <>
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            pattern="[0-9]*"
-                            value={bidVal}
-                            onKeyDown={(e) => {
-                              if (e.key === '.' || e.key === ',' || e.key === '-' || e.key === 'e' || e.key === 'E') {
-                                e.preventDefault();
-                              }
-                            }}
-                            onChange={(e) => handleIntegerInputChange(auction.id, e.target.value)}
-                            placeholder={`${auction.minBidNumber} – ${auction.maxBidNumber}`}
-                            aria-label={`Whole number bid between ${auction.minBidNumber} and ${auction.maxBidNumber}`}
-                            className="w-28 sm:w-32 h-11 px-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-amber-400 outline-none text-sm font-mono font-black text-white text-center"
-                          />
+                      {/* Smart Mode Toggle: Single vs 3-Bid Combo Pack */}
+                      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#020617] border border-white/10 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setComboSelected((p) => ({ ...p, [auction.id]: false }))}
+                          className={`py-1.5 px-2 rounded-lg font-bold transition cursor-pointer ${
+                            !isComboActive
+                              ? 'bg-amber-400 text-[#020617] shadow-sm'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          Single Bid
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setComboSelected((p) => ({ ...p, [auction.id]: true }))}
+                          className={`py-1.5 px-2 rounded-lg font-bold transition cursor-pointer ${
+                            isComboActive
+                              ? 'bg-gradient-to-r from-purple-500 to-indigo-500 text-white shadow-sm'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          🔥 3-Bid Pack (-15%)
+                        </button>
+                      </div>
+
+                      {isComboActive ? (
+                        <div className="space-y-2">
+                          <div className="rounded-xl bg-purple-500/10 border border-purple-400/35 p-2.5 text-xs space-y-1 text-purple-200">
+                            <p className="font-extrabold text-white flex items-center gap-1">
+                              <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+                              3-Bid Smart Combo Pack (Save 15%)
+                            </p>
+                            <p className="text-[10px] leading-snug">
+                              1 click mein 3 alag random lucky whole numbers (1–500) place honge aur total fee par 15% discount milega!
+                            </p>
+                          </div>
                           <button
                             type="button"
                             disabled={submittingId === auction.id}
-                            onClick={() => void handlePlaceBid(auction)}
-                            className="flex-1 h-11 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-300 hover:opacity-95 disabled:opacity-60 text-[#020617] text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            onClick={() => void handlePlaceBid(auction, true)}
+                            className="w-full h-11 rounded-xl bg-gradient-to-r from-purple-500 via-indigo-500 to-purple-600 hover:opacity-95 disabled:opacity-60 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-purple-500/25"
                           >
                             {submittingId === auction.id ? (
                               <Loader2 className="w-4 h-4 animate-spin" />
@@ -750,16 +913,53 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                             )}
                             <span>
                               {submittingId === auction.id
-                                ? 'Placing...'
-                                : `Place Bid (${formatPkr(totalFeeNow)})`}
+                                ? 'Placing Combo...'
+                                : `Place 3-Bid Smart Pack (${formatPkr(comboTotalFee)})`}
                             </span>
                           </button>
                         </div>
-                        <p className="text-[10px] text-amber-200/85 leading-snug">
-                          ⚠️ Sirf poora number ({auction.minBidNumber} se {auction.maxBidNumber} ke
-                          darmiyan) likhein — point (jaise 5.3) allowed nahi hai.
-                        </p>
-                      </div>
+                      ) : (
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              pattern="[0-9]*"
+                              value={bidVal}
+                              onKeyDown={(e) => {
+                                if (e.key === '.' || e.key === ',' || e.key === '-' || e.key === 'e' || e.key === 'E') {
+                                  e.preventDefault();
+                                }
+                              }}
+                              onChange={(e) => handleIntegerInputChange(auction.id, e.target.value)}
+                              placeholder={`${auction.minBidNumber} – ${auction.maxBidNumber}`}
+                              aria-label={`Whole number bid between ${auction.minBidNumber} and ${auction.maxBidNumber}`}
+                              className="w-28 sm:w-32 h-11 px-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-amber-400 outline-none text-sm font-mono font-black text-white text-center"
+                            />
+                            <button
+                              type="button"
+                              disabled={submittingId === auction.id}
+                              onClick={() => void handlePlaceBid(auction, false)}
+                              className="flex-1 h-11 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-300 hover:opacity-95 disabled:opacity-60 text-[#020617] text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              {submittingId === auction.id ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Gavel className="w-4 h-4" />
+                              )}
+                              <span>
+                                {submittingId === auction.id
+                                  ? 'Placing...'
+                                  : `Place Bid (${formatPkr(singleTotalFee)})`}
+                              </span>
+                            </button>
+                          </div>
+                          <p className="text-[10px] text-amber-200/85 leading-snug">
+                            ⚠️ Sirf poora number ({auction.minBidNumber} se {auction.maxBidNumber} ke
+                            darmiyan) likhein — point (jaise 5.3) allowed nahi hai.
+                          </p>
+                        </div>
+                      )}
 
                       {showLowBal && (
                         <div className="rounded-xl bg-amber-500/15 border border-amber-400/50 p-2.5 space-y-2 text-[11px] text-amber-100">
@@ -791,6 +991,51 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
           })}
         </section>
       )}
+
+      {/* RECENT WINNERS PROOF WALL (Completed Auctions Showcase Strip) */}
+      {completedAuctions.length > 0 && (
+        <section className="mt-4 rounded-2xl bg-[#0B1221] border border-amber-400/30 p-3.5 space-y-2.5 shadow-xl">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs sm:text-sm font-extrabold text-white flex items-center gap-1.5">
+              <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+              Recent Winners Proof Wall ({completedAuctions.length})
+            </h3>
+            <span className="text-[10px] text-amber-300 font-bold">100% Verified Settlements</span>
+          </div>
+          <div data-drag-scroll="x" className="flex items-center gap-2.5 overflow-x-auto pb-1">
+            {completedAuctions.map((item) => {
+              const maskedName = item.winnerName
+                ? item.winnerName.split(' ')[0] + ' ' + (item.winnerName.split(' ')[1]?.[0] || '') + '.'
+                : 'Boss Winner';
+              return (
+                <div
+                  key={item.id}
+                  className="shrink-0 w-64 rounded-xl bg-[#020617] border border-amber-400/25 p-3 flex items-center gap-3 shadow-md"
+                >
+                  <div className="w-12 h-12 rounded-lg bg-slate-950 border border-white/10 overflow-hidden shrink-0 flex items-center justify-center p-1">
+                    {item.imageUrl ? (
+                      <img src={item.imageUrl} alt={item.title} className="max-h-full max-w-full object-contain" />
+                    ) : (
+                      <Trophy className="w-6 h-6 text-amber-400" />
+                    )}
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <span className="text-[9px] font-extrabold px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 uppercase">
+                      Won Prize
+                    </span>
+                    <p className="text-xs font-extrabold text-white truncate">{item.title}</p>
+                    <p className="text-[10px] text-amber-200 font-semibold truncate">
+                      {maskedName} • <span className="font-mono text-amber-300">#{item.winningBidAmount || 'N/A'}</span>
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
 };
+
+export default WinGiftsAuctionScreen;
