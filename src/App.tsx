@@ -382,6 +382,13 @@ export const App: React.FC = () => {
     return earn.platformSettings.ownerEmails.includes(normalizedSessionEmail);
   }, [normalizedSessionEmail, earn.platformSettings.ownerEmails]);
 
+  const normalizedUserRole = (earn.userAccountMeta.role || '').trim().toLowerCase();
+  const isAdmin =
+    !isOwner &&
+    (normalizedUserRole === 'admin' ||
+      normalizedUserRole === 'superadmin' ||
+      normalizedUserRole === 'super_admin');
+
   const effectiveFreeMonetization = earn.freeMonetizationEnabled || isOwner;
 
   const goldenCardStatus = useMemo(
@@ -1157,6 +1164,8 @@ export const App: React.FC = () => {
               currentUserEmail={activeSession.email}
               isFirebaseUser={activeSession.isFirebaseUser}
               isOwner={isOwner}
+              isAdmin={isAdmin}
+              ownerEmails={earn.platformSettings.ownerEmails}
               currentUserRoleBadge={currentUserRoleBadge}
               isSuspended={isSuspended}
               availableBalancePkr={earn.walletState.balancePkr}
@@ -1178,6 +1187,7 @@ export const App: React.FC = () => {
               supportInfo={earn.supportInfo}
               gateways={earn.platformSettings.gateways}
               isOwner={isOwner}
+              isAdmin={isAdmin}
               roleBadge={currentUserRoleBadge}
               userId={activeSession.userId}
               userName={activeSession.displayName}

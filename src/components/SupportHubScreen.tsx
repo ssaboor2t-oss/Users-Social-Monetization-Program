@@ -32,6 +32,7 @@ interface SupportHubScreenProps {
   supportInfo: SupportInfo;
   gateways?: OfficialGateway[];
   isOwner?: boolean;
+  isAdmin?: boolean;
   roleBadge?: UserRoleBadgeInfo;
   userId: string;
   userName: string;
@@ -54,6 +55,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   supportInfo,
   gateways,
   isOwner = false,
+  isAdmin = false,
   roleBadge,
   userId,
   userName,
@@ -115,15 +117,23 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
             </div>
           </div>
 
-          {isOwner && (
+          {isOwner ? (
             <div className="rounded-xl bg-amber-400/15 border border-amber-400/45 p-2.5 flex items-center gap-2">
               <BadgeCheck className="w-4 h-4 text-amber-400 shrink-0" />
               <div>
-                <p className="text-xs font-extrabold text-amber-300">Official Owner / Admin</p>
+                <p className="text-xs font-extrabold text-amber-300">Official Owner</p>
                 <p className="text-[10px] text-amber-100/80">Verified platform owner session active</p>
               </div>
             </div>
-          )}
+          ) : (isAdmin || roleBadge?.key === 'ADMIN') ? (
+            <div className="rounded-xl bg-sky-400/15 border border-sky-400/45 p-2.5 flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-sky-300 shrink-0" />
+              <div>
+                <p className="text-xs font-extrabold text-sky-200">Verified Admin / Moderator</p>
+                <p className="text-[10px] text-sky-100/80">Official sub-admin &amp; support session active</p>
+              </div>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <a

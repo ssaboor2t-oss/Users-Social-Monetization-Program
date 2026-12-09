@@ -41,9 +41,27 @@
               window.location.hostname === 'appassets.androidplatform.net'
           );
 
-          // Inside Android APK / Capacitor native WebView, unregister any Service Workers & clear caches
-          // so Vercel always serves the freshest index.html and JS chunks immediately on every open.
-          if (isNativeWebView) {
+          const host = (window.location.hostname || '').toLowerCase();
+          let inIframe = false;
+          try {
+            inIframe = window.self !== window.top;
+          } catch (e) {
+            inIframe = true;
+          }
+          const isDevOrPreview =
+            inIframe ||
+            host === 'localhost' ||
+            host === '127.0.0.1' ||
+            host === '::1' ||
+            host.endsWith('.usercontent.goog') ||
+            ((host.endsWith('.web.app') || host.endsWith('.firebaseapp.com')) &&
+              host.indexOf('--') !== -1) ||
+            (host.endsWith('.run.app') &&
+              (host.indexOf('ais-dev-') === 0 || host.indexOf('ais-pre-') === 0));
+
+          // Inside Android APK / Capacitor native WebView OR dev/preview/iframe hosts,
+          // unregister stale Service Workers and skip SW registration / controllerchange auto-reloads.
+          if (isNativeWebView || isDevOrPreview) {
             navigator.serviceWorker
               .getRegistrations()
               .then((regs) => Promise.all(regs.map((r) => r.unregister())))

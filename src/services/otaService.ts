@@ -14,6 +14,7 @@ declare global {
 
 const APP_START_TIME = Date.now();
 const LAST_RELOAD_KEY = 'boss_social_last_ota_reload_at';
+const LAST_RELOADED_VERSION_KEY = 'boss_social_last_ota_reloaded_version';
 const BUILD_TS_KEY = 'app_build_ts';
 const VERCEL_LIVE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
 
@@ -22,6 +23,60 @@ interface VersionJsonResponse {
   buildTime?: string;
   timestamp?: number;
   name?: string;
+}
+
+/**
+ * Detects local development, AI Studio preview iframes, Firebase preview channels,
+ * or *.usercontent.goog / *.run.app preview hosts so background OTA polling & SW
+ * registration never trigger white-screen / auto-reload loops during previews.
+ */
+export function isPreviewOrDevEnvironment(): boolean {
+  try {
+    if (import.meta.env.DEV) return true;
+  } catch {
+    // Ignore env access issues
+  }
+  if (typeof window === 'undefined') return false;
+  try {
+    if (Capacitor.isNativePlatform()) return false;
+  } catch {
+    // Ignore Capacitor check issues
+  }
+  try {
+    if (window.self !== window.top) return true;
+  } catch {
+    // Cross-origin iframe access throws SecurityError -> inside preview iframe
+    return true;
+  }
+  const host = (window.location.hostname || '').toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host.endsWith('.usercontent.goog') ||
+    ((host.endsWith('.web.app') || host.endsWith('.firebaseapp.com')) && host.includes('--')) ||
+    (host.endsWith('.run.app') && (host.startsWith('ais-dev-') || host.startsWith('ais-pre-')))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function getLastReloadedVersion(): string {
+  try {
+    return sessionStorage.getItem(LAST_RELOADED_VERSION_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function markReloadedVersion(versionKey: string): void {
+  if (!versionKey) return;
+  try {
+    sessionStorage.setItem(LAST_RELOADED_VERSION_KEY, versionKey);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 function readStoredBuildTs(): string {
@@ -70,12 +125,20 @@ async function unregisterServiceWorkersAndClearCaches(): Promise<void> {
 
 /**
  * Purges Service Worker + Cache API and forces a live cache-busted reload.
+ * Never reloads more than once in the same session for the same target version.
  */
 export async function clearCachesAndReload(
   reason = 'Updating to latest version...',
   versionTag?: string
 ): Promise<void> {
+  const targetVersionKey = (versionTag || '').trim() || String(Date.now());
+  if (versionTag && getLastReloadedVersion() === targetVersionKey) {
+    console.log(`[OTA Update] Skipping duplicate reload for version ${targetVersionKey}`);
+    return;
+  }
+
   console.log(`[OTA Update] Triggering instant reload: ${reason}`);
+  markReloadedVersion(targetVersionKey);
   try {
     sessionStorage.setItem(LAST_RELOAD_KEY, String(Date.now()));
   } catch {
@@ -84,7 +147,7 @@ export async function clearCachesAndReload(
 
   await unregisterServiceWorkersAndClearCaches();
 
-  const cacheBuster = encodeURIComponent(versionTag || String(Date.now()));
+  const cacheBuster = encodeURIComponent(targetVersionKey);
   setTimeout(() => {
     const isNative = Capacitor.isNativePlatform();
     const isLocalWebView =
@@ -96,10 +159,10 @@ export async function clearCachesAndReload(
         window.location.protocol === 'file:');
 
     if (isLocalWebView || window.location.origin === VERCEL_LIVE_URL) {
-      window.location.replace(`${VERCEL_LIVE_URL}/?v=${cacheBuster}`);
+      window.location.replace(`${VERCEL_LIVE_URL}/?_ota=${cacheBuster}`);
     } else {
       const nextUrl = new URL(window.location.href);
-      nextUrl.searchParams.set('v', versionTag || String(Date.now()));
+      nextUrl.searchParams.set('_ota', targetVersionKey);
       window.location.replace(nextUrl.toString());
     }
   }, 150);
@@ -107,8 +170,7 @@ export async function clearCachesAndReload(
 
 /**
  * Checks remote version.json for newer build / deployment.
- * Compares `localStorage.getItem('app_build_ts')`, `APP_BUILD_TIMESTAMP`, and `APP_VERSION`
- * against live Vercel `version.json?t=<now>`, unregistering stale Service Workers on mismatch.
+ * Disabled automatically inside dev/preview/iframe environments unless manual === true.
  */
 export async function checkForOtaUpdate(
   manual = false,
@@ -118,6 +180,15 @@ export async function checkForOtaUpdate(
   message: string;
   remoteVersion?: string;
 }> {
+  const isDevOrPreview = isPreviewOrDevEnvironment();
+  if (!manual && isDevOrPreview) {
+    return {
+      hasUpdate: false,
+      message: '',
+      remoteVersion: APP_VERSION,
+    };
+  }
+
   let firestoreReachable = false;
   let vercelReachable = false;
   let freshLinks: ReleaseLinksConfig | null = null;
@@ -128,14 +199,15 @@ export async function checkForOtaUpdate(
     if (freshLinks) {
       firestoreReachable = true;
       onLinksUpdated?.(freshLinks);
+      const forceTag =
+        typeof freshLinks.forceOtaRefreshAt === 'number' ? String(freshLinks.forceOtaRefreshAt) : '';
       if (
         typeof freshLinks.forceOtaRefreshAt === 'number' &&
-        freshLinks.forceOtaRefreshAt > APP_START_TIME
+        freshLinks.forceOtaRefreshAt > APP_START_TIME &&
+        (!isDevOrPreview || manual) &&
+        getLastReloadedVersion() !== forceTag
       ) {
-        void clearCachesAndReload(
-          'Admin instant live update triggered',
-          String(freshLinks.forceOtaRefreshAt)
-        );
+        void clearCachesAndReload('Admin instant live update triggered', forceTag);
         return {
           hasUpdate: true,
           message: 'New Over-The-Air update deployed! Reloading...',
@@ -154,7 +226,6 @@ export async function checkForOtaUpdate(
       typeof window !== 'undefined' &&
       (isNative ||
         window.location.hostname === 'appassets.androidplatform.net' ||
-        window.location.hostname === 'localhost' ||
         window.location.protocol === 'capacitor:' ||
         window.location.protocol === 'ionic:' ||
         window.location.protocol === 'file:');
@@ -180,7 +251,7 @@ export async function checkForOtaUpdate(
       const storedBuildTs = readStoredBuildTs();
       const localBuildKey = storedBuildTs || (typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : APP_BUILD_TIME);
 
-      // Guard against infinite reload loop within 15 seconds for the same session
+      // Guard against infinite reload loop within 15 seconds AND never reload twice for the same version
       let lastReloadAt = 0;
       try {
         lastReloadAt = Number(sessionStorage.getItem(LAST_RELOAD_KEY) || 0) || 0;
@@ -188,6 +259,10 @@ export async function checkForOtaUpdate(
         lastReloadAt = 0;
       }
       const inReloadCooldown = Date.now() - lastReloadAt < 15_000;
+      const targetVersionKey = remoteBuildKey || remoteVersion || String(remoteTimestamp || '');
+      const alreadyReloadedSameVersion = Boolean(
+        targetVersionKey && getLastReloadedVersion() === targetVersionKey
+      );
 
       const isNewerBuild = remoteTimestamp > localTimestamp;
       const isDifferentVersion = Boolean(remoteVersion && remoteVersion !== localVersion);
@@ -199,14 +274,19 @@ export async function checkForOtaUpdate(
         writeStoredBuildTs(remoteBuildKey);
       }
 
-      if ((isNewerBuild || isDifferentVersion || isDifferentBuildTs) && !inReloadCooldown) {
+      if (
+        (isNewerBuild || isDifferentVersion || isDifferentBuildTs) &&
+        !inReloadCooldown &&
+        !alreadyReloadedSameVersion &&
+        (!isDevOrPreview || manual)
+      ) {
         console.log(
           `[OTA Update] New build detected! Local: ${localVersion} (${localBuildKey}), Remote: ${remoteVersion} (${remoteBuildKey})`
         );
         if (remoteBuildKey) {
           writeStoredBuildTs(remoteBuildKey);
         }
-        const bustTag = remote.buildTime || String(remoteTimestamp || Date.now());
+        const bustTag = targetVersionKey || String(Date.now());
         void clearCachesAndReload(`New version ${remoteVersion || bustTag} available`, bustTag);
         return {
           hasUpdate: true,
@@ -241,9 +321,10 @@ export async function checkForOtaUpdate(
 
 /**
  * Initializes automatic background listeners for OTA updates:
+ * - Automatically disabled in dev/preview/iframe environments to prevent white-screen reload loops.
  * - Immediate non-blocking boot check (and SW purge inside Capacitor native WebView)
  * - Tab visibility change (e.g. user returns to app)
- * - Window focus
+ * - Window focus / pageshow / online / Capacitor resume
  * - 5-minute background polling
  * - Real-time Firestore forceOtaRefreshAt (<1s reload)
  */
@@ -251,11 +332,52 @@ export function initOtaAutoUpdater(
   onReleaseLinksChange?: (links: ReleaseLinksConfig) => void,
   onNotify?: (msg: string) => void
 ): () => void {
-  let isChecking = false;
+  const isDevOrPreview = isPreviewOrDevEnvironment();
 
-  if (Capacitor.isNativePlatform()) {
+  if (Capacitor.isNativePlatform() || isDevOrPreview) {
     void unregisterServiceWorkersAndClearCaches();
   }
+
+  // Real-time Firestore listener for release links (and Admin forceOtaRefreshAt on production only)
+  let lastKnownForceAt = 0;
+  try {
+    const savedLast = sessionStorage.getItem(LAST_RELOAD_KEY);
+    if (savedLast) lastKnownForceAt = Number(savedLast) || 0;
+  } catch {
+    // Ignore
+  }
+
+  const unsubscribeFs = observePlatformReleaseLinks((links) => {
+    if (onReleaseLinksChange) {
+      onReleaseLinksChange(links);
+    }
+
+    if (isDevOrPreview) return;
+
+    const forceAt = links.forceOtaRefreshAt;
+    const forceTag = typeof forceAt === 'number' ? String(forceAt) : '';
+    if (
+      typeof forceAt === 'number' &&
+      forceAt > APP_START_TIME &&
+      forceAt > lastKnownForceAt &&
+      getLastReloadedVersion() !== forceTag
+    ) {
+      lastKnownForceAt = forceAt;
+      console.log('[OTA] Admin forceOtaRefreshAt received:', forceAt);
+      if (onNotify) {
+        onNotify('Live Over-The-Air update deployed by Admin! Reloading...');
+      }
+      void clearCachesAndReload('Admin instant live update triggered', forceTag);
+    }
+  });
+
+  if (isDevOrPreview) {
+    return () => {
+      unsubscribeFs();
+    };
+  }
+
+  let isChecking = false;
 
   const triggerCheck = async (manual = false) => {
     if (isChecking) return;
@@ -325,32 +447,6 @@ export function initOtaAutoUpdater(
   const intervalTimer = window.setInterval(() => {
     void triggerCheck(false);
   }, 5 * 60 * 1000);
-
-  // Firestore real-time listener for release links & Admin forceOtaRefreshAt (<1s)
-  let lastKnownForceAt = 0;
-  try {
-    const savedLast = sessionStorage.getItem(LAST_RELOAD_KEY);
-    if (savedLast) lastKnownForceAt = Number(savedLast) || 0;
-  } catch {
-    // Ignore
-  }
-
-  const unsubscribeFs = observePlatformReleaseLinks((links) => {
-    if (onReleaseLinksChange) {
-      onReleaseLinksChange(links);
-    }
-
-    // Check forceOtaRefreshAt from Admin (<1s instant reload)
-    const forceAt = links.forceOtaRefreshAt;
-    if (typeof forceAt === 'number' && forceAt > APP_START_TIME && forceAt > lastKnownForceAt) {
-      lastKnownForceAt = forceAt;
-      console.log('[OTA] Admin forceOtaRefreshAt received:', forceAt);
-      if (onNotify) {
-        onNotify('Live Over-The-Air update deployed by Admin! Reloading...');
-      }
-      void clearCachesAndReload('Admin instant live update triggered');
-    }
-  });
 
   return () => {
     window.clearTimeout(initialTimer);

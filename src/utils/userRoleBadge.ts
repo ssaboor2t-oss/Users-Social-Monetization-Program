@@ -1,4 +1,4 @@
-export type UserRoleBadgeKey = 'OWNER_ADMIN' | 'VIP_BUYER_EARNER' | 'VIP_BUYER' | 'EARNER';
+export type UserRoleBadgeKey = 'OWNER' | 'ADMIN' | 'VIP_BUYER_EARNER' | 'VIP_BUYER' | 'EARNER';
 
 export interface UserRoleBadgeInfo {
   key: UserRoleBadgeKey;
@@ -21,7 +21,7 @@ export interface UserRoleBadgeInput {
 }
 
 const OWNER_EMAIL_CANONICAL = 'ssaboor2t@gmail.com';
-const ADMIN_ROLES = new Set(['admin', 'owner', 'superadmin', 'super_admin']);
+const ADMIN_ONLY_ROLES = new Set(['admin', 'superadmin', 'super_admin']);
 const GOLDEN_TIERS = new Set(['GOLD_5', 'VIP_GOLD_8']);
 
 /**
@@ -36,19 +36,29 @@ export function computeUserRoleBadge(input: UserRoleBadgeInput): UserRoleBadgeIn
     ? input.ownerEmails.map((e) => (e || '').trim().toLowerCase())
     : [];
 
-  const isAdminOrOwner =
+  const isTrueOwner =
     Boolean(input.isOwner) ||
     email === OWNER_EMAIL_CANONICAL ||
     (email.length > 0 && extraOwners.includes(email)) ||
-    ADMIN_ROLES.has(role);
+    role === 'owner';
 
-  if (isAdminOrOwner) {
+  if (isTrueOwner) {
     return {
-      key: 'OWNER_ADMIN',
-      label: '👑 OWNER / ADMIN',
+      key: 'OWNER',
+      label: '👑 OWNER',
       shortLabel: '👑 OWNER',
       badgeClass:
         'bg-gradient-to-r from-amber-400/25 via-yellow-300/20 to-amber-500/25 border border-amber-300/65 text-amber-200 shadow-sm shadow-amber-500/15',
+    };
+  }
+
+  if (ADMIN_ONLY_ROLES.has(role)) {
+    return {
+      key: 'ADMIN',
+      label: '🛡️ ADMIN',
+      shortLabel: '🛡️ ADMIN',
+      badgeClass:
+        'bg-gradient-to-r from-sky-500/25 via-indigo-400/20 to-cyan-500/25 border border-sky-300/65 text-sky-200 shadow-sm shadow-sky-500/15',
     };
   }
 

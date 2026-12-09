@@ -74,6 +74,8 @@ export interface EscrowMarketplaceScreenProps {
   currentUserEmail: string;
   isFirebaseUser: boolean;
   isOwner: boolean;
+  isAdmin?: boolean;
+  ownerEmails?: string[];
   isSuspended: boolean;
   availableBalancePkr: number;
   gateways?: OfficialGateway[];
@@ -337,6 +339,8 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
   currentUserEmail,
   isFirebaseUser,
   isOwner,
+  isAdmin = false,
+  ownerEmails,
   isSuspended,
   availableBalancePkr,
   gateways,
@@ -1152,6 +1156,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                                 ? currentUserRoleBadge
                                 : computeUserRoleBadge({
                                     email: item.sellerEmail,
+                                    ownerEmails,
                                   })
                             }
                           />
@@ -1278,6 +1283,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                           short
                           badge={computeUserRoleBadge({
                             email: isBuyer ? deal.sellerEmail : deal.buyerEmail,
+                            ownerEmails,
                             isBuyer:
                               !isBuyer &&
                               (deal.status === 'ESCROW_HELD' ||
@@ -1442,6 +1448,8 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
           currentUserName={currentUserName}
           currentUserEmail={cleanEmail}
           isOwner={isOwner}
+          isAdmin={isAdmin}
+          ownerEmails={ownerEmails}
           currentUserRoleBadge={currentUserRoleBadge}
           presenceMap={presenceMap}
           existingReview={reviewsByDealId[activeDeal.id]}
@@ -2292,6 +2300,8 @@ const EscrowDealRoomModal: React.FC<{
   currentUserName: string;
   currentUserEmail: string;
   isOwner: boolean;
+  isAdmin?: boolean;
+  ownerEmails?: string[];
   currentUserRoleBadge?: UserRoleBadgeInfo;
   presenceMap: Record<string, UserPresenceInfo>;
   existingReview?: SellerReview;
@@ -2303,6 +2313,8 @@ const EscrowDealRoomModal: React.FC<{
   currentUserName,
   currentUserEmail,
   isOwner,
+  isAdmin = false,
+  ownerEmails,
   currentUserRoleBadge,
   presenceMap,
   existingReview,
@@ -2325,6 +2337,7 @@ const EscrowDealRoomModal: React.FC<{
       ? currentUserRoleBadge
       : computeUserRoleBadge({
           email: deal.buyerEmail,
+          ownerEmails,
           isBuyer: buyerHasPaidEscrow,
         });
 
@@ -2333,6 +2346,7 @@ const EscrowDealRoomModal: React.FC<{
       ? currentUserRoleBadge
       : computeUserRoleBadge({
           email: deal.sellerEmail,
+          ownerEmails,
         });
 
   const [messages, setMessages] = useState<EscrowChatMessage[]>([]);
@@ -2410,7 +2424,7 @@ const EscrowDealRoomModal: React.FC<{
         dealId: deal.id,
         senderName: currentUserName,
         senderEmail: currentUserEmail,
-        senderRole: isBuyer ? 'buyer' : isSeller ? 'seller' : isOwner ? 'admin' : 'buyer',
+        senderRole: isBuyer ? 'buyer' : isSeller ? 'seller' : isOwner || isAdmin ? 'admin' : 'buyer',
         text: chatText,
         attachmentUrl: chatAttachment || undefined,
       });
@@ -3016,7 +3030,11 @@ const EscrowDealRoomModal: React.FC<{
                               isMine && currentUserRoleBadge
                                 ? currentUserRoleBadge
                                 : m.senderRole === 'admin'
-                                  ? computeUserRoleBadge({ role: 'admin' })
+                                  ? computeUserRoleBadge({
+                                      role: 'admin',
+                                      email: m.senderEmail,
+                                      ownerEmails,
+                                    })
                                   : m.senderRole === 'buyer'
                                     ? buyerRoleBadge
                                     : m.senderRole === 'seller'
