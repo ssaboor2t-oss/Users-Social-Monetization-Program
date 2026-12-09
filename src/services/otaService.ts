@@ -6,6 +6,12 @@ import {
   observePlatformReleaseLinks,
 } from './firestoreService';
 
+declare global {
+  const __APP_VERSION__: string;
+  const __APP_BUILD_TIME__: string;
+  const __APP_BUILD_TIMESTAMP__: number;
+}
+
 const APP_START_TIME = Date.now();
 const LAST_RELOAD_KEY = 'boss_social_last_ota_reload_at';
 const BUILD_TS_KEY = 'app_build_ts';
@@ -169,8 +175,10 @@ export async function checkForOtaUpdate(
       const remoteVersion = (remote.version || '').trim();
       const remoteBuildKey = String(remote.buildTime || remote.timestamp || remoteVersion || '').trim();
 
+      const localTimestamp = typeof __APP_BUILD_TIMESTAMP__ !== 'undefined' ? __APP_BUILD_TIMESTAMP__ : APP_BUILD_TIMESTAMP;
+      const localVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : APP_VERSION;
       const storedBuildTs = readStoredBuildTs();
-      const localBuildKey = storedBuildTs || APP_BUILD_TIME;
+      const localBuildKey = storedBuildTs || (typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : APP_BUILD_TIME);
 
       // Guard against infinite reload loop within 15 seconds for the same session
       let lastReloadAt = 0;
@@ -181,10 +189,10 @@ export async function checkForOtaUpdate(
       }
       const inReloadCooldown = Date.now() - lastReloadAt < 15_000;
 
-      const isNewerBuild = remoteTimestamp > APP_BUILD_TIMESTAMP;
-      const isDifferentVersion = Boolean(remoteVersion && remoteVersion !== APP_VERSION);
+      const isNewerBuild = remoteTimestamp > localTimestamp;
+      const isDifferentVersion = Boolean(remoteVersion && remoteVersion !== localVersion);
       const isDifferentBuildTs = Boolean(
-        remoteBuildKey && storedBuildTs && remoteBuildKey !== localBuildKey
+        remoteBuildKey && localBuildKey && remoteBuildKey !== localBuildKey
       );
 
       if (remoteBuildKey && !storedBuildTs && !isNewerBuild && !isDifferentVersion) {
@@ -193,7 +201,7 @@ export async function checkForOtaUpdate(
 
       if ((isNewerBuild || isDifferentVersion || isDifferentBuildTs) && !inReloadCooldown) {
         console.log(
-          `[OTA Update] New build detected! Local: ${APP_VERSION} (${localBuildKey}), Remote: ${remoteVersion} (${remoteBuildKey})`
+          `[OTA Update] New build detected! Local: ${localVersion} (${localBuildKey}), Remote: ${remoteVersion} (${remoteBuildKey})`
         );
         if (remoteBuildKey) {
           writeStoredBuildTs(remoteBuildKey);
@@ -281,6 +289,38 @@ export function initOtaAutoUpdater(
   };
   window.addEventListener('focus', handleFocus);
 
+  // Check on pageshow (e.g. back/forward cache restore)
+  const handlePageShow = (e: PageTransitionEvent) => {
+    if (e.persisted) {
+      void triggerCheck(false);
+    }
+  };
+  window.addEventListener('pageshow', handlePageShow);
+
+  // Check on network online restoration
+  const handleOnline = () => {
+    void triggerCheck(false);
+  };
+  window.addEventListener('online', handleOnline);
+
+  // Check on Capacitor app resume
+  let capListener: { remove: () => void } | null = null;
+  try {
+    const cap = (window as unknown as { Capacitor?: { Plugins?: { App?: { addListener: (evt: string, cb: (state: unknown) => void) => Promise<{ remove: () => void }> } } } }).Capacitor;
+    if (cap?.Plugins?.App?.addListener) {
+      void cap.Plugins.App.addListener('appStateChange', (state: unknown) => {
+        const st = state as { isActive?: boolean };
+        if (st?.isActive) {
+          void triggerCheck(false);
+        }
+      }).then((l) => {
+        capListener = l;
+      }).catch(() => {});
+    }
+  } catch {
+    // Ignore capacitor errors
+  }
+
   // Background interval every 5 minutes
   const intervalTimer = window.setInterval(() => {
     void triggerCheck(false);
@@ -317,6 +357,15 @@ export function initOtaAutoUpdater(
     window.clearInterval(intervalTimer);
     document.removeEventListener('visibilitychange', handleVisibility);
     window.removeEventListener('focus', handleFocus);
+    window.removeEventListener('pageshow', handlePageShow);
+    window.removeEventListener('online', handleOnline);
+    if (capListener && typeof capListener.remove === 'function') {
+      try {
+        capListener.remove();
+      } catch {
+        // ignore
+      }
+    }
     unsubscribeFs();
   };
 }

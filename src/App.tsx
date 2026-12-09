@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  BadgeCheck,
   Briefcase,
   CheckCircle2,
   Gift,
@@ -1024,25 +1023,6 @@ export const App: React.FC = () => {
                 ({earn.supportInfo.email})
               </p>
             </div>
-          </div>
-        )}
-
-        {/* Optional Google Cloud Sync Link Banner for OTP / Guest Users */}
-        {!activeSession.isFirebaseUser && (
-          <div className="rounded-2xl bg-[#0B1221] border border-amber-400/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-slate-200">
-              {activeSession.isDemoGuest
-                ? 'Demo Guest Preview active — Link Google or create a Verified ID to save real PKR earnings & campaigns.'
-                : 'Direct Firestore cloud backup ke liye Google account link karein (Optional).'}
-            </p>
-            <button
-              type="button"
-              onClick={() => void handleLinkGoogle()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-xs px-3 py-1.5 transition-colors cursor-pointer"
-            >
-              <BadgeCheck className="w-3.5 h-3.5" />
-              <span>Link Google</span>
-            </button>
           </div>
         )}
 

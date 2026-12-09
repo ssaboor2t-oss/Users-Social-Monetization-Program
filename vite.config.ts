@@ -1,6 +1,14 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+const pkgVersion = pkg.version || '2.1.0';
+const now = new Date();
+const nowIso = now.toISOString();
+const nowTimestamp = now.getTime();
 
 const resolvedAppsScriptUrl = (
   process.env.VITE_GOOGLE_APPS_SCRIPT_URL ||
@@ -12,6 +20,9 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   define: {
     'import.meta.env.VITE_GOOGLE_APPS_SCRIPT_URL': JSON.stringify(resolvedAppsScriptUrl),
+    __APP_VERSION__: JSON.stringify(pkgVersion),
+    __APP_BUILD_TIME__: JSON.stringify(nowIso),
+    __APP_BUILD_TIMESTAMP__: nowTimestamp,
   },
   server: {
     host: '0.0.0.0',

@@ -44,3 +44,17 @@ export const OTA_CHANNEL = 'production';
 `;
 fs.writeFileSync(versionTsPath, tsContent);
 console.log(`[Version] Generated ${versionTsPath}`);
+
+// 3. Stamp CACHE_VERSION into public/sw.js
+const swPath = path.join(publicDir, 'sw.js');
+if (fs.existsSync(swPath)) {
+  let swContent = fs.readFileSync(swPath, 'utf8');
+  const newCacheVersion = `v${version}-${timestamp}-ota`;
+  swContent = swContent.replace(
+    /const CACHE_VERSION\s*=\s*['"][^'"]+['"];/,
+    `const CACHE_VERSION = '${newCacheVersion}';`
+  );
+  fs.writeFileSync(swPath, swContent, 'utf8');
+  console.log(`[Version] Stamped CACHE_VERSION = '${newCacheVersion}' into public/sw.js`);
+}
+
