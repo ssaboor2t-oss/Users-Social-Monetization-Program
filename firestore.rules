@@ -457,8 +457,32 @@ service cloud.firestore {
               .hasOnly(['name', 'phone', 'address', 'submittedAt'])
           && nonEmptyStr(request.resource.data.winnerClaimDetails.name, 2, 120)
           && nonEmptyStr(request.resource.data.winnerClaimDetails.phone, 7, 40)
-          && nonEmptyStr(request.resource.data.winnerClaimDetails.address, 6, 320));
+          && nonEmptyStr(request.resource.data.winnerClaimDetails.address, 6, 320))
+        // 3. Ranked multi-winner claim map update when winnerUids includes caller
+        || (isSignedIn()
+          && resource.data.get('winnerUids', []) is list
+          && request.auth.uid in resource.data.get('winnerUids', [])
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['winnerClaims', 'updatedAt'])
+          && request.resource.data.winnerClaims is map
+          && request.resource.data.winnerClaims.diff(resource.data.get('winnerClaims', {}))
+              .affectedKeys().hasOnly([request.auth.uid]));
       allow create, delete: if false;
+
+      match /winnerClaims/{claimUid} {
+        allow read, write: if isAdmin();
+        allow get: if isSelf(claimUid);
+        allow list: if isSelf(claimUid);
+        allow create, update: if isSelf(claimUid)
+          && exists(/databases/$(database)/documents/auctions/$(auctionId))
+          && get(/databases/$(database)/documents/auctions/$(auctionId)).data.status == 'ENDED'
+          && request.resource.data.keys().hasOnly(['uid', 'rank', 'prizeTitle', 'name', 'phone', 'address', 'submittedAt', 'updatedAt'])
+          && request.resource.data.uid == request.auth.uid
+          && nonEmptyStr(request.resource.data.name, 2, 120)
+          && nonEmptyStr(request.resource.data.phone, 7, 40)
+          && nonEmptyStr(request.resource.data.address, 6, 320);
+        allow delete: if false;
+      }
     }
 
     match /auctionBids/{bidId} {
@@ -511,30 +535,32 @@ service cloud.firestore {
     // =========================================================================
     function isDealParticipant(data) {
       return isSignedIn()
-        && (data.buyerUid == request.auth.uid
-            || data.sellerUid == request.auth.uid
-            || (authEmail() != '' && data.sellerEmail is string && data.sellerEmail.lower() == authEmail()));
+        && (data.get('buyerUid', '') == request.auth.uid
+            || data.get('sellerUid', '') == request.auth.uid
+            || (authEmail() != '' && data.sellerEmail is string && data.sellerEmail != '' && data.sellerEmail.lower() == authEmail())
+            || (authEmail() != '' && data.buyerEmail is string && data.buyerEmail != '' && data.buyerEmail.lower() == authEmail()));
+    }
+
+    function isDealBuyer(data) {
+      return isSignedIn()
+        && data.get('sellerUid', '') != request.auth.uid
+        && (data.get('buyerUid', '') == request.auth.uid
+            || (authEmail() != '' && data.buyerEmail is string && data.buyerEmail != '' && data.buyerEmail.lower() == authEmail()));
     }
 
     function isDealSeller(data) {
       return isSignedIn()
-        && data.buyerUid != request.auth.uid
-        && (data.sellerUid == request.auth.uid
-            || (authEmail() != '' && data.sellerEmail is string && data.sellerEmail.lower() == authEmail()));
+        && data.get('buyerUid', '') != request.auth.uid
+        && (data.get('sellerUid', '') == request.auth.uid
+            || (authEmail() != '' && data.sellerEmail is string && data.sellerEmail != '' && data.sellerEmail.lower() == authEmail()));
     }
 
     match /escrowDeals/{dealId} {
       allow read, write: if isAdmin();
       allow get, list: if isDealParticipant(resource.data);
 
-      // CREATE: Buyer only, strict self-dealing block, optional physical courier address
+      // CREATE: Buyer initiates paid escrow OR Seller sends AWAITING_BUYER_PAYMENT deal request
       allow create: if isSignedIn()
-        && request.resource.data.buyerUid == request.auth.uid
-        && (!('sellerUid' in request.resource.data) || request.resource.data.sellerUid != request.auth.uid)
-        && isValidEmailStr(request.resource.data.buyerEmail)
-        && isValidEmailStr(request.resource.data.sellerEmail)
-        && request.resource.data.sellerEmail.lower() != request.resource.data.buyerEmail.lower()
-        && (authEmail() == '' || request.resource.data.sellerEmail.lower() != authEmail())
         && nonEmptyStr(request.resource.data.title, 3, 180)
         && posNum(request.resource.data.askingPricePKR)
         && request.resource.data.askingPricePKR >= 100
@@ -546,22 +572,89 @@ service cloud.firestore {
         && request.resource.data.settled == false
         && request.resource.data.sellerCredited == false
         && request.resource.data.commissionRecorded == false
-        && (
-          (request.resource.data.paymentSource == 'BANK_TRANSFER' && request.resource.data.status == 'PAYMENT_VERIFYING')
-          || (request.resource.data.paymentSource == 'WALLET_BALANCE' && request.resource.data.status == 'ESCROW_HELD')
-        )
         && (!('isPhysical' in request.resource.data) || request.resource.data.isPhysical is bool)
         && (!('buyerCity' in request.resource.data) || safeStr(request.resource.data.buyerCity, 100))
         && (!('buyerAddress' in request.resource.data) || safeStr(request.resource.data.buyerAddress, 360))
         && (!('buyerPhone' in request.resource.data) || safeStr(request.resource.data.buyerPhone, 40))
-        && (!('paymentProofImage' in request.resource.data) || safeStr(request.resource.data.paymentProofImage, 750000));
+        && (!('paymentProofImage' in request.resource.data) || safeStr(request.resource.data.paymentProofImage, 750000))
+        && (
+          // Path A: Buyer creates and pays into Escrow
+          (request.resource.data.buyerUid == request.auth.uid
+            && request.resource.data.get('sellerUid', '') != request.auth.uid
+            && (isValidEmailStr(request.resource.data.get('buyerEmail', ''))
+                || request.resource.data.get('buyerEmail', '') == '')
+            && (
+              (isValidEmailStr(request.resource.data.get('sellerEmail', ''))
+                && (request.resource.data.get('buyerEmail', '') == ''
+                    || request.resource.data.sellerEmail.lower() != request.resource.data.buyerEmail.lower())
+                && (authEmail() == '' || request.resource.data.sellerEmail.lower() != authEmail()))
+              || (nonEmptyStr(request.resource.data.get('sellerUid', ''), 6, 128)
+                  && request.resource.data.sellerUid != request.auth.uid
+                  && safeStr(request.resource.data.get('sellerEmail', ''), 160))
+            )
+            && (
+              (request.resource.data.paymentSource == 'BANK_TRANSFER' && request.resource.data.status == 'PAYMENT_VERIFYING')
+              || (request.resource.data.paymentSource == 'WALLET_BALANCE' && request.resource.data.status == 'ESCROW_HELD')
+            ))
+          ||
+          // Path B: Seller initiates Deal Request awaiting Buyer payment
+          (request.resource.data.sellerUid == request.auth.uid
+            && request.resource.data.get('buyerUid', '') != request.auth.uid
+            && request.resource.data.status in ['AWAITING_BUYER_PAYMENT', 'awaiting_buyer_payment']
+            && (isValidEmailStr(request.resource.data.get('sellerEmail', ''))
+                || request.resource.data.get('sellerEmail', '') == '')
+            && (
+              (isValidEmailStr(request.resource.data.get('buyerEmail', ''))
+                && (request.resource.data.get('sellerEmail', '') == ''
+                    || request.resource.data.buyerEmail.lower() != request.resource.data.sellerEmail.lower())
+                && (authEmail() == '' || request.resource.data.buyerEmail.lower() != authEmail()))
+              || (nonEmptyStr(request.resource.data.get('buyerUid', ''), 6, 128)
+                  && request.resource.data.buyerUid != request.auth.uid
+                  && safeStr(request.resource.data.get('buyerEmail', ''), 160))
+            ))
+        );
 
-      // UPDATE: 4 strict, mutually exclusive transitions (NEVER allows PAYMENT_VERIFYING -> ESCROW_HELD by non-admin)
+      // UPDATE: Strict, mutually exclusive transitions (NEVER allows PAYMENT_VERIFYING -> ESCROW_HELD by non-admin)
       allow update: if
-        // 1. Seller binds their sellerUid on a Direct Private deal created by email
-        (isDealSeller(resource.data)
-          && !('sellerUid' in resource.data)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sellerUid', 'updatedAt'])
+        // 0. Buyer accepts & pays a Seller-initiated AWAITING_BUYER_PAYMENT deal request
+        (isDealBuyer(resource.data)
+          && resource.data.status in ['AWAITING_BUYER_PAYMENT', 'awaiting_buyer_payment']
+          && resource.data.settled == false
+          && resource.data.sellerCredited == false
+          && request.resource.data.buyerUid == request.auth.uid
+          && request.resource.data.get('sellerUid', '') != request.auth.uid
+          && (
+            (request.resource.data.paymentSource == 'BANK_TRANSFER' && request.resource.data.status == 'PAYMENT_VERIFYING')
+            || (request.resource.data.paymentSource == 'WALLET_BALANCE' && request.resource.data.status == 'ESCROW_HELD')
+          )
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'buyerUid',
+            'buyerName',
+            'buyerEmail',
+            'buyerCity',
+            'buyerAddress',
+            'buyerPhone',
+            'paymentSource',
+            'paymentMethod',
+            'transactionId',
+            'normalizedTid',
+            'senderAccountTitle',
+            'senderAccountNumber',
+            'paymentProofImage',
+            'status',
+            'orderCreatedAt',
+            'deliveryDeadlineAt',
+            'updatedAt'
+          ])
+          && (!('buyerCity' in request.resource.data) || safeStr(request.resource.data.buyerCity, 100))
+          && (!('buyerAddress' in request.resource.data) || safeStr(request.resource.data.buyerAddress, 360))
+          && (!('buyerPhone' in request.resource.data) || safeStr(request.resource.data.buyerPhone, 40))
+          && (!('paymentProofImage' in request.resource.data) || safeStr(request.resource.data.paymentProofImage, 750000)))
+
+        // 1. Seller binds their sellerUid (and sellerEmail if blank) on a Direct Private deal
+        || (isDealSeller(resource.data)
+          && (!('sellerUid' in resource.data) || resource.data.sellerUid == '' || !('sellerEmail' in resource.data) || resource.data.sellerEmail == '')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sellerUid', 'sellerEmail', 'updatedAt'])
           && request.resource.data.sellerUid == request.auth.uid)
 
         // 2. Seller submits one-time handover / courier tracking proof (ESCROW_HELD -> DELIVERED)
@@ -642,7 +735,8 @@ service cloud.firestore {
             (exists(/databases/$(database)/documents/escrowDeals/$(dealId))
               && isDealParticipant(get(/databases/$(database)/documents/escrowDeals/$(dealId)).data))
             || (existsAfter(/databases/$(database)/documents/escrowDeals/$(dealId))
-              && getAfter(/databases/$(database)/documents/escrowDeals/$(dealId)).data.buyerUid == request.auth.uid)
+              && (getAfter(/databases/$(database)/documents/escrowDeals/$(dealId)).data.get('buyerUid', '') == request.auth.uid
+                  || getAfter(/databases/$(database)/documents/escrowDeals/$(dealId)).data.get('sellerUid', '') == request.auth.uid))
           );
         allow update, delete: if false;
       }
@@ -692,7 +786,7 @@ service cloud.firestore {
         && safeStr(request.resource.data.comment, 500)
         && safeStr(request.resource.data.buyerName, 120)
         && safeStr(request.resource.data.sellerUid, 128)
-        && isValidEmailStr(request.resource.data.sellerEmail);
+        && (isValidEmailStr(request.resource.data.sellerEmail) || nonEmptyStr(request.resource.data.sellerUid, 6, 128));
       allow update, delete: if false;
     }
 

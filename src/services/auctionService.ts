@@ -8,6 +8,7 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
   Timestamp,
   Unsubscribe,
   updateDoc,
@@ -19,7 +20,9 @@ import {
   AuctionBid,
   AuctionItem,
   AuctionMode,
+  AuctionPrizeTier,
   AuctionStatus,
+  AuctionWinnerClaimDetails,
   DEFAULT_AUCTION_BID_FEE_PKR,
   WalletDeposit,
   WalletDepositStatus,
@@ -217,6 +220,70 @@ export function observeUserWalletDeposits(
 
 /* ==================== 3-MODE LIVE AUCTIONS (auctions & auctionBids) ==================== */
 
+function parseClaimDetails(raw: unknown): AuctionWinnerClaimDetails | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const phone = safeStr(obj.phone);
+  const name = safeStr(obj.name);
+  const address = safeStr(obj.address);
+  if (!phone && !name && !address) return undefined;
+  return {
+    name,
+    phone,
+    address,
+    submittedAtMillis: obj.submittedAt ? toMillis(obj.submittedAt) : undefined,
+  };
+}
+
+function parsePrizeTiers(rawList: unknown): AuctionPrizeTier[] | undefined {
+  if (!Array.isArray(rawList) || rawList.length === 0) return undefined;
+  const tiers: AuctionPrizeTier[] = [];
+  rawList.slice(0, 10).forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const item = entry as Record<string, unknown>;
+    const rank = Math.max(1, Math.min(10, Math.floor(safeNum(item.rank, idx + 1))));
+    const title = safeStr(item.title || item.prizeName || item.name, `Prize #${rank}`);
+    const prizeName = safeStr(item.prizeName || item.title || item.name) || undefined;
+    const prizeValuePKR = Math.max(0, safeNum(item.prizeValuePKR ?? item.valuePKR ?? item.value, 0));
+    const imgRaw = item.imageUrl ?? item.prizeImageUrl ?? item.photoUrl;
+    const imageUrl = typeof imgRaw === 'string' && imgRaw.trim() ? imgRaw.trim() : undefined;
+    const winnerId =
+      typeof item.winnerId === 'string' && item.winnerId.trim()
+        ? item.winnerId.trim()
+        : typeof item.winnerUid === 'string' && item.winnerUid.trim()
+          ? item.winnerUid.trim()
+          : undefined;
+    const winnerUid =
+      typeof item.winnerUid === 'string' && item.winnerUid.trim()
+        ? item.winnerUid.trim()
+        : winnerId;
+    const winnerName =
+      typeof item.winnerName === 'string' && item.winnerName.trim()
+        ? item.winnerName.trim()
+        : undefined;
+    const winningBidAmount =
+      typeof item.winningBidAmount === 'number' && Number.isFinite(item.winningBidAmount)
+        ? Math.floor(item.winningBidAmount)
+        : undefined;
+
+    tiers.push({
+      rank,
+      title,
+      prizeName,
+      prizeValuePKR,
+      imageUrl,
+      winnerName,
+      winnerId,
+      winnerUid,
+      winningBidAmount,
+      winnerClaimDetails: parseClaimDetails(item.winnerClaimDetails),
+    });
+  });
+
+  if (tiers.length === 0) return undefined;
+  return tiers.sort((a, b) => a.rank - b.rank);
+}
+
 export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): Unsubscribe {
   const q = query(collection(db, 'auctions'), orderBy('createdAt', 'desc'), limit(50));
   return onSnapshot(
@@ -229,6 +296,43 @@ export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): 
         const minBid = Math.max(1, Math.floor(safeNum(raw.minBidNumber, 1)));
         const maxBid = Math.max(minBid, Math.floor(safeNum(raw.maxBidNumber, 500)));
         const endsAtMillis = raw.endsAt ? toMillis(raw.endsAt, 0) || undefined : undefined;
+        const prizes = parsePrizeTiers(raw.prizes);
+        const winners = parsePrizeTiers(raw.winners);
+
+        const rawDiscount = raw.comboPackDiscountPercent;
+        const parsedDiscount =
+          typeof rawDiscount === 'number' && Number.isFinite(rawDiscount)
+            ? rawDiscount
+            : typeof rawDiscount === 'string' &&
+                rawDiscount.trim() !== '' &&
+                Number.isFinite(Number(rawDiscount))
+              ? Number(rawDiscount)
+              : 15;
+        const comboPackDiscountPercent = Math.min(90, Math.max(0, Math.round(parsedDiscount * 100) / 100));
+
+        const winnerClaims: Record<string, AuctionWinnerClaimDetails> | undefined =
+          raw.winnerClaims && typeof raw.winnerClaims === 'object'
+            ? Object.entries(raw.winnerClaims as Record<string, unknown>).reduce<
+                Record<string, AuctionWinnerClaimDetails>
+              >((acc, [k, v]) => {
+                const parsed = parseClaimDetails(v);
+                if (parsed) acc[k] = parsed;
+                return acc;
+              }, {})
+            : undefined;
+
+        const winnerUids = Array.isArray(raw.winnerUids)
+          ? raw.winnerUids.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+          : undefined;
+
+        const inferredWinnerCount = Math.max(
+          1,
+          Math.min(
+            10,
+            Math.floor(safeNum(raw.winnerCount, prizes?.length || winners?.length || 1))
+          )
+        );
+
         return {
           id: d.id,
           title: safeStr(raw.title, 'Boss Social Gift Auction'),
@@ -241,6 +345,12 @@ export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): 
               : typeof raw.prizeImageUrl === 'string' && raw.prizeImageUrl.trim()
                 ? raw.prizeImageUrl.trim()
                 : undefined,
+          prizes,
+          winners,
+          winnerCount: inferredWinnerCount,
+          winnerUids,
+          winnerClaims,
+          comboPackDiscountPercent,
           mode,
           status: normalizeAuctionStatus(raw.status),
           entryFeePKR: Math.max(0, safeNum(raw.entryFeePKR, 0)),
@@ -274,17 +384,7 @@ export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): 
                 : undefined,
           winningBidAmount:
             typeof raw.winningBidAmount === 'number' ? Math.floor(raw.winningBidAmount) : undefined,
-          winnerClaimDetails:
-            raw.winnerClaimDetails && typeof raw.winnerClaimDetails === 'object'
-              ? {
-                  name: safeStr((raw.winnerClaimDetails as Record<string, unknown>).name),
-                  phone: safeStr((raw.winnerClaimDetails as Record<string, unknown>).phone),
-                  address: safeStr((raw.winnerClaimDetails as Record<string, unknown>).address),
-                  submittedAtMillis: (raw.winnerClaimDetails as Record<string, unknown>).submittedAt
-                    ? toMillis((raw.winnerClaimDetails as Record<string, unknown>).submittedAt)
-                    : undefined,
-                }
-              : undefined,
+          winnerClaimDetails: parseClaimDetails(raw.winnerClaimDetails),
           vouchersDistributed: Boolean(raw.vouchersDistributed),
           createdAtMillis: toMillis(raw.createdAt),
         };
@@ -476,11 +576,171 @@ export async function placeAuctionBid(params: {
   return { bidId, extendedBy60s, deductedPKR: totalDeductPKR };
 }
 
+/**
+ * Atomically places a 3-Bid Smart Combo Pack using the auction's dynamic `comboPackDiscountPercent` (default 15%).
+ */
+export async function placeAuctionComboBids(params: {
+  auction: AuctionItem;
+  bidAmounts: number[];
+  hasAlreadyEntered?: boolean;
+  userName?: string;
+  userEmail?: string;
+}): Promise<{ bidIds: string[]; extendedBy60s: boolean; deductedPKR: number; discountPercent: number }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser?.uid) {
+    throw new Error('Bid lagane ke liye verified account se sign in karein.');
+  }
+  const uid = currentUser.uid;
+  const { auction, bidAmounts } = params;
+
+  if (auction.status !== 'LIVE') {
+    throw new Error('Yeh auction abhi LIVE nahi hai.');
+  }
+  if (!Array.isArray(bidAmounts) || bidAmounts.length !== 3) {
+    throw new Error('3-Bid Pack ke liye 3 numbers zaroori hain.');
+  }
+  const minN = Math.max(1, Math.floor(auction.minBidNumber ?? 1));
+  const maxN = Math.max(minN, Math.floor(auction.maxBidNumber ?? 500));
+  for (const num of bidAmounts) {
+    if (!Number.isInteger(num) || num < minN || num > maxN) {
+      throw new Error(`Sab bid numbers ${minN} se ${maxN} ke darmiyan poore numbers hone chahiye.`);
+    }
+  }
+  if (new Set(bidAmounts).size !== 3) {
+    throw new Error('Teenon bid numbers alag (distinct) hone chahiye — ek hi number dobara nahi likh sakte.');
+  }
+  if (auction.targetBidCount && auction.totalBids >= auction.targetBidCount) {
+    throw new Error('Is auction ka target bid count poora ho chuka hai.');
+  }
+  const nowMs = Date.now();
+  if (auction.endsAtMillis && auction.endsAtMillis <= nowMs) {
+    throw new Error('Is auction ka waqt khatam ho chuka hai.');
+  }
+
+  const baseBidFee = Math.max(1, Math.round(auction.bidFeePKR * 100) / 100);
+  const discountPercent = Math.min(90, Math.max(0, auction.comboPackDiscountPercent ?? 15));
+  const comboBidsFeePKR = Math.max(0, Math.round(baseBidFee * 3 * (1 - discountPercent / 100)));
+  const entryFeePKR =
+    !params.hasAlreadyEntered && (auction.entryFeePKR ?? 0) > 0
+      ? Math.round(auction.entryFeePKR * 100) / 100
+      : 0;
+  const totalDeductPKR = Math.round((comboBidsFeePKR + entryFeePKR) * 100) / 100;
+
+  const walletRef = doc(db, 'userWallets', uid);
+  const walletSnap = await getDoc(walletRef);
+  const currentBal = walletSnap.exists() ? safeNum(walletSnap.data()?.balancePKR, 0) : 0;
+  if (currentBal + 0.001 < totalDeductPKR) {
+    throw new Error(
+      `INSUFFICIENT_BALANCE: Available Rs. ${currentBal.toFixed(0)}, Required Rs. ${totalDeductPKR.toFixed(0)}.`
+    );
+  }
+
+  const bidIds = bidAmounts.map(() => `bid_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`);
+  const lastBidId = bidIds[bidIds.length - 1];
+  const auctionRef = doc(db, 'auctions', auction.id);
+
+  const cleanName = (params.userName || currentUser.displayName || 'Boss Member').trim().slice(0, 120);
+  const cleanEmail = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
+
+  const nextBal = Math.max(0, Math.round((currentBal - totalDeductPKR) * 100) / 100);
+  const batch = writeBatch(db);
+
+  batch.update(walletRef, {
+    balancePKR: nextBal,
+    lastAuctionBidId: lastBidId,
+    updatedAt: serverTimestamp(),
+  });
+
+  const mirrorRefs = [
+    doc(db, 'wallets', uid),
+    doc(db, 'users', uid),
+    doc(db, 'userAccounts', uid),
+    doc(db, 'userAccounts', `usr_${uid}`),
+  ];
+  const mirrorSnaps = await Promise.all(mirrorRefs.map((ref) => getDoc(ref).catch(() => null)));
+  mirrorSnaps.forEach((snap, idx) => {
+    if (!snap || !snap.exists()) return;
+    const mBal = safeNum(snap.data()?.balancePKR, -1);
+    if (mBal >= totalDeductPKR - 0.001) {
+      batch.update(mirrorRefs[idx], {
+        balancePKR: Math.max(0, Math.round((mBal - totalDeductPKR) * 100) / 100),
+        lastAuctionBidId: lastBidId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  });
+
+  const perBidRecordedFee = Math.round((comboBidsFeePKR / 3) * 100) / 100;
+  bidAmounts.forEach((num, idx) => {
+    batch.set(doc(db, 'auctionBids', bidIds[idx]), {
+      auctionId: auction.id,
+      auctionTitle: auction.title.slice(0, 180),
+      mode: auction.mode,
+      userId: uid,
+      ownerUid: uid,
+      userName: cleanName,
+      userEmail: cleanEmail,
+      bidAmount: num,
+      bidFeePKR: perBidRecordedFee,
+      entryFeePKR: idx === 0 ? entryFeePKR : 0,
+      totalChargedPKR: idx === 0 ? totalDeductPKR : 0,
+      isComboPack: true,
+      comboDiscountPercent: discountPercent,
+      status: 'ACTIVE',
+      createdAt: serverTimestamp(),
+    });
+  });
+
+  let extendedBy60s = false;
+  const auctionUpdate: Record<string, unknown> = {
+    totalBids: increment(bidAmounts.length),
+    lastBidId,
+    lastBidAt: serverTimestamp(),
+    lastBidderUid: uid,
+    lastBidderName: cleanName,
+    updatedAt: serverTimestamp(),
+  };
+  if (auction.mode !== 'REVERSE_COUNT') {
+    auctionUpdate.lastBidAmount = bidAmounts[bidAmounts.length - 1];
+  }
+  if (
+    auction.mode === 'SNIPER_2H' &&
+    auction.endsAtMillis &&
+    auction.endsAtMillis - nowMs > 0 &&
+    auction.endsAtMillis - nowMs <= 60_000
+  ) {
+    auctionUpdate.endsAt = Timestamp.fromMillis(auction.endsAtMillis + 60_000);
+    extendedBy60s = true;
+  }
+  batch.update(auctionRef, auctionUpdate);
+
+  await batch.commit();
+  return { bidIds, extendedBy60s, deductedPKR: totalDeductPKR, discountPercent };
+}
+
+export async function fetchMyAuctionWinnerClaim(
+  auctionId: string,
+  uid: string
+): Promise<AuctionWinnerClaimDetails | null> {
+  if (!auctionId || !uid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'auctions', auctionId, 'winnerClaims', uid));
+    if (!snap.exists()) return null;
+    return parseClaimDetails(snap.data()) || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function submitAuctionWinnerClaim(params: {
   auctionId: string;
   name: string;
   phone: string;
   address: string;
+  rank?: number;
+  prizeTitle?: string;
+  isPrimaryWinner?: boolean;
+  isInWinnerUids?: boolean;
 }): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) {
@@ -498,14 +758,44 @@ export async function submitAuctionWinnerClaim(params: {
   if (cleanAddress.length < 6) {
     throw new Error('Barah-e-karam apna City aur mukammal address likhein.');
   }
-  await updateDoc(doc(db, 'auctions', params.auctionId), {
-    winnerClaimDetails: {
+
+  // Always write to winnerClaims subcollection keyed by caller UID
+  await setDoc(
+    doc(db, 'auctions', params.auctionId, 'winnerClaims', uid),
+    {
+      uid,
+      rank: Math.max(1, Math.min(10, Math.floor(params.rank || 1))),
+      prizeTitle: (params.prizeTitle || 'Auction Prize').trim().slice(0, 140),
       name: cleanName,
       phone: cleanPhone,
       address: cleanAddress,
       submittedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     },
-    updatedAt: serverTimestamp(),
-  });
+    { merge: true }
+  );
+
+  // Also mirror to parent auction document when allowed (Rank 1 or winnerUids)
+  if (params.isPrimaryWinner) {
+    await updateDoc(doc(db, 'auctions', params.auctionId), {
+      winnerClaimDetails: {
+        name: cleanName,
+        phone: cleanPhone,
+        address: cleanAddress,
+        submittedAt: serverTimestamp(),
+      },
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  } else if (params.isInWinnerUids) {
+    await updateDoc(doc(db, 'auctions', params.auctionId), {
+      [`winnerClaims.${uid}`]: {
+        name: cleanName,
+        phone: cleanPhone,
+        address: cleanAddress,
+        submittedAt: serverTimestamp(),
+      },
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  }
 }
 

@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  BadgeCheck,
   Bell,
   Check,
   CheckCircle2,
@@ -15,8 +14,6 @@ import {
   Lock,
   MapPin,
   MessageSquare,
-  Monitor,
-  Package,
   Phone,
   Plus,
   Search,
@@ -50,6 +47,7 @@ import {
   claimSellerUidOnDeal,
   createEscrowDeal,
   createMarketplaceListing,
+  createSellerEscrowRequest,
   markNotificationRead,
   observeAllSellerReviews,
   observeEscrowDealMessages,
@@ -57,6 +55,8 @@ import {
   observeMarketplaceListings,
   observeUserEscrowDeals,
   observeUserNotifications,
+  parseCounterpartyIdentifier,
+  payAwaitingEscrowDeal,
   raiseEscrowDispute,
   sendEscrowChatMessage,
   submitEscrowDeliveryProof,
@@ -101,6 +101,98 @@ const SELLABLE_CATEGORIES: Array<Exclude<EscrowCategory, EscrowCategory.ALL>> = 
   EscrowCategory.DIGITAL_PRODUCT,
   EscrowCategory.OTHER_CUSTOM,
 ];
+
+function getEscrowCategoryPlaceholders(
+  category: Exclude<EscrowCategory, EscrowCategory.ALL>,
+  isPhysical: boolean
+): {
+  title: string;
+  specs: string;
+  description: string;
+  terms: string;
+} {
+  switch (category) {
+    case EscrowCategory.MOBILE_ELECTRONICS:
+      return {
+        title: 'e.g. iPhone 13 Pro 128GB / Apple Watch / Laptop',
+        specs: 'e.g. PTA approved, 88% battery, original box & charger',
+        description: 'Mobile/device condition, warranty, PTA status, box/accessories aur courier details likhein...',
+        terms: 'Original condition check video before dispatch, TCS/Leopards courier with tracking slip...',
+      };
+    case EscrowCategory.FASHION_SHOES:
+      return {
+        title: 'e.g. Original Branded Sneakers / Jacket Size L',
+        specs: 'e.g. Size 42, brand new with tags & receipt',
+        description: 'Size, color, fabric/material aur parcel dispatch ki tafseel likhein...',
+        terms: 'Exact size & color parcel dispatch via TCS/Leopards with packing proof...',
+      };
+    case EscrowCategory.HOME_ACCESSORIES:
+      return {
+        title: 'e.g. Ring Light / Studio Mic / Home Gadget',
+        specs: 'e.g. Box packed, 7-day check warranty',
+        description: 'Item specifications, weight, packaging aur courier delivery details likhein...',
+        terms: 'Safe bubble-wrapped parcel dispatch with tracking ID & courier receipt...',
+      };
+    case EscrowCategory.PHYSICAL_CUSTOM:
+      return {
+        title: 'e.g. DSLR Camera / Watch / Physical Product',
+        specs: 'e.g. Mint condition, complete accessories included',
+        description: 'Physical saman ki complete condition, city aur courier delivery tafseel likhein...',
+        terms: 'Courier tracking ID + slip photo upload hogi before buyer confirmation...',
+      };
+    case EscrowCategory.YOUTUBE_CHANNEL:
+      return {
+        title: 'e.g. Monetized Tech YouTube Channel (12K Subs)',
+        specs: 'e.g. 12K subs, 0 strikes, AdSense clean',
+        description: 'Channel niche, monthly revenue, AdSense status aur primary owner transfer details likhein...',
+        terms: 'Full Primary Owner transfer + recovery email & 2FA handover verified before Approve & Done...',
+      };
+    case EscrowCategory.WHATSAPP_CHANNEL:
+      return {
+        title: 'e.g. Active WhatsApp Channel (25K Followers)',
+        specs: 'e.g. Daily organic reach, zero warnings',
+        description: 'Channel niche, audience country, daily views aur admin transfer tafseel likhein...',
+        terms: 'Buyer ko Admin transfer kar ke previous admin remove hone ke baad Approve & Done...',
+      };
+    case EscrowCategory.SOCIAL_ACCOUNT:
+      return {
+        title: 'e.g. Monetized TikTok / Instagram / FB Page',
+        specs: 'e.g. 50K real followers, OGE included',
+        description: 'Account niche, engagement stats, original email (OGE) aur transfer method likhein...',
+        terms: 'Full login, OGE / recovery email & password handover without issues...',
+      };
+    case EscrowCategory.WEBSITE_APP_DOMAIN:
+      return {
+        title: 'e.g. AdSense Approved Website + Domain (.com)',
+        specs: 'e.g. 15K monthly traffic, WordPress + Domain push',
+        description: 'Domain registrar, hosting stack, traffic stats aur source code transfer details likhein...',
+        terms: 'Domain Auth/EPP code transfer + admin panel & source files delivery verified...',
+      };
+    case EscrowCategory.GAMING_ID:
+      return {
+        title: 'e.g. PUBG Conquerer Account / Free Fire Max ID',
+        specs: 'e.g. Level 78, Mythic skins, clean bind',
+        description: 'Account skins, rank, linked social/recovery bindings aur handover steps likhein...',
+        terms: 'Full recovery/email unbind & Buyer device bind complete hone par release...',
+      };
+    case EscrowCategory.DIGITAL_PRODUCT:
+    case EscrowCategory.OTHER_CUSTOM:
+    default:
+      return isPhysical
+        ? {
+            title: 'e.g. Branded Watch / Phone / Physical Parcel',
+            specs: 'e.g. Box packed, original receipt included',
+            description: 'Physical saman ki complete details aur courier shipping terms likhein...',
+            terms: 'Parcel dispatch via trusted courier + tracking slip proof required...',
+          }
+        : {
+            title: 'e.g. Digital Service / Software / Online Account',
+            specs: 'e.g. Instant online delivery, full access',
+            description: 'Digital item ya online service ki complete tafseel aur delivery steps likhein...',
+            terms: 'Specify exact online handover conditions, credentials, and verification steps...',
+          };
+  }
+}
 
 function formatLastSeen(ms?: number): string {
   if (!ms || !Number.isFinite(ms) || ms <= 0) return 'Offline';
@@ -283,6 +375,11 @@ function formatDealTimestamp(ms?: number): string {
 
 function getDealStatusBadge(status: EscrowDealStatus): { label: string; cls: string } {
   switch (status) {
+    case 'AWAITING_BUYER_PAYMENT':
+      return {
+        label: 'Awaiting Buyer Payment',
+        cls: 'bg-amber-500/20 text-amber-200 border-amber-400/55',
+      };
     case 'PAYMENT_VERIFYING':
       return {
         label: 'Payment Verifying',
@@ -349,7 +446,6 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
   currentUserRoleBadge,
   onNotify,
 }) => {
-  const totalFeePct = Math.round((buyerFeePct + sellerFeePct) * 100) / 100;
   const activeGateways = gateways && gateways.length > 0 ? gateways : LOCKED_OFFICIAL_GATEWAYS;
   const cleanEmail = (currentUserEmail || '').trim().toLowerCase();
 
@@ -367,9 +463,9 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
   const [dismissedNotifIds, setDismissedNotifIds] = useState<Record<string, boolean>>({});
 
   const [showCreateListing, setShowCreateListing] = useState(false);
-  const [createListingDefaultPhysical, setCreateListingDefaultPhysical] = useState(false);
   const [showDirectDeal, setShowDirectDeal] = useState(false);
   const [buyingListing, setBuyingListing] = useState<MarketplaceListing | null>(null);
+  const [payingAwaitingDeal, setPayingAwaitingDeal] = useState<EscrowDeal | null>(null);
   const [activeDealId, setActiveDealId] = useState<string | null>(null);
 
   const prevUnreadCountRef = useRef<number | null>(null);
@@ -546,7 +642,9 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
   const activeDealsCount = useMemo(
     () =>
       deals.filter((d) =>
-        ['PAYMENT_VERIFYING', 'ESCROW_HELD', 'DELIVERED', 'DISPUTED'].includes(d.status)
+        ['AWAITING_BUYER_PAYMENT', 'PAYMENT_VERIFYING', 'ESCROW_HELD', 'DELIVERED', 'DISPUTED'].includes(
+          d.status
+        )
       ).length,
     [deals]
   );
@@ -564,25 +662,25 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       <RomanUrduGuideCard
-        sectionTitle="Buy & Sell (Safe Escrow)"
-        subtitle="YouTube channel, account, website ya koi bhi cheez 100% safe tareeqay se khareedein ya bechein"
+        sectionTitle="Kaise Use Karein? (Guide)"
+        subtitle="WhatsApp, Facebook ya TikTok ki direct deals ko 100% scam-proof banayein"
         steps={[
           {
-            title: 'Buy ya Sell Mode Chunein',
-            detail: 'Kuch khareedna hai to "Buy Karein" dabayein, aur apni cheez bechni hai to "Sell Karein" select karein.',
+            title: 'Cheez Bechein ya Safe Deal Lock Karein',
+            detail: 'Apni cheez bechni hai to "+ Cheez Bechein (Post Ad)" dabayein. Direct kisi ke sath deal karni hai to "🔒 Safe Deal Lock Karein" use karein.',
           },
           {
-            title: 'Payment Safe Escrow Mein',
-            detail: 'Buyer ke paise Boss Social Escrow mein lock rehte hain jab tak cheez/channel sahi tareeqay se mil na jaye.',
+            title: 'Payment Safe Escrow Mein Lock',
+            detail: 'Buyer ki payment Admin ke paas safe lock rehti hai jab tak item, parcel ya channel sahi tareeqay se receive aur verify na ho jaye.',
           },
           {
             title: 'Check Kar Ke Confirm Karein',
-            detail: 'Channel ya account login aur recovery change kar ke hi "Approve & Done" dabayein, warna "Appeal" karein.',
+            detail: 'Item ya account mukammal check kar ke hi "Approve & Done" dabayein, warna "Raise Appeal" kar ke funds freeze karwayein.',
           },
         ]}
-        tip="Hamesha Deal Room chat ke andar baat karein — koi bhi masla ho to Admin chat proof dekh kar faisla karta hai."
+        tip="Hamesha Deal Room chat ke andar baat karein — kisi bhi masle par Admin chat proof dekh kar insaaf karta hai."
       />
 
       {/* Instant Unread Order Notification Banner */}
@@ -639,244 +737,59 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
         </div>
       )}
 
-      {/* Friendly Compact 2-Column Showcase: Physical Saman vs Online / Digital */}
-      <section className="grid grid-cols-2 gap-2">
-        <div className="rounded-xl bg-gradient-to-br from-amber-500/20 via-[#151A2C] to-[#020617] border border-amber-400/45 p-2.5 flex flex-col justify-between gap-2">
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-1">
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-400 text-[#020617] text-[10px] font-black truncate">
-                <Package className="w-3 h-3 shrink-0" />
-                <span className="truncate">📦 Physical Saman</span>
-              </span>
-              <Truck className="w-3.5 h-3.5 text-amber-300 shrink-0 hidden sm:block" />
-            </div>
-            <p className="text-[11px] text-slate-200 leading-snug line-clamp-2">
-              Mobiles, watches, earbuds, fashion, shoes &amp; home parcel delivery.
+      {/* Single Clean Anti-Scam Hero Banner */}
+      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#064E3B]/70 via-[#0B1221] to-[#020617] border border-emerald-400/35 p-4 shadow-xl space-y-3">
+        <div className="pointer-events-none absolute -top-20 -right-20 w-48 h-48 rounded-full bg-emerald-400/15 blur-3xl" />
+        <div className="relative space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-400/15 border border-emerald-400/40 text-emerald-300 text-[10px] font-extrabold">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              5% ESCROW PROTECTION • ADMIN SECURED
+            </span>
+          </div>
+          <h2 className="text-base sm:text-lg font-black text-white leading-snug">
+            100% Safe Buy &amp; Sell — Dhoka / Scam Se Bachein
+          </h2>
+          <div className="space-y-1.5 text-xs text-slate-200 leading-relaxed max-w-3xl">
+            <p className="font-semibold text-amber-200">
+              WhatsApp, Facebook, ya TikTok par kisi anjaan bande se direct deal kar ke dhoka na khayein!
+            </p>
+            <p>
+              <strong className="text-emerald-300">• Buyer Hain?</strong> Seller ko app par free ID
+              banwayein, uska Email/ID daal kar{' '}
+              <strong className="text-white">🔒 Safe Deal Lock Karein</strong> — jab tak cheez sahi
+              nahi milti, aapki payment Admin ke paas safe rahegi.
+            </p>
+            <p>
+              <strong className="text-cyan-300">• Seller Hain?</strong> Agar buyer trust nahi kar raha
+              to usay app par free ID banwayein — yahan deal lock hone se buyer ko 100% guarantee
+              milti hai aur aapki payment bhi confirm lock ho jati hai!
             </p>
           </div>
-          <div className="grid grid-cols-2 gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setSubTab('BROWSE');
-                setTypeFilter('PHYSICAL');
-                setSelectedCategory(EscrowCategory.ALL);
-              }}
-              className="py-1.5 px-1.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-amber-200 text-[11px] font-extrabold cursor-pointer text-center truncate"
-            >
-              Dekhein
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (ensureCloudReady()) {
-                  setCreateListingDefaultPhysical(true);
-                  setShowCreateListing(true);
-                }
-              }}
-              className="py-1.5 px-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] text-[11px] font-extrabold cursor-pointer text-center truncate"
-            >
-              + Bechein
-            </button>
-          </div>
         </div>
 
-        <div className="rounded-xl bg-gradient-to-br from-cyan-500/20 via-[#0E1A2B] to-[#020617] border border-cyan-400/45 p-2.5 flex flex-col justify-between gap-2">
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-1">
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-400 text-[#020617] text-[10px] font-black truncate">
-                <Monitor className="w-3 h-3 shrink-0" />
-                <span className="truncate">💻 Online / Digital</span>
-              </span>
-              <ShieldCheck className="w-3.5 h-3.5 text-cyan-300 shrink-0 hidden sm:block" />
-            </div>
-            <p className="text-[11px] text-slate-200 leading-snug line-clamp-2">
-              YouTube, WhatsApp, TikTok, websites, domains &amp; gaming IDs.
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setSubTab('BROWSE');
-                setTypeFilter('DIGITAL');
-                setSelectedCategory(EscrowCategory.ALL);
-              }}
-              className="py-1.5 px-1.5 rounded-lg bg-cyan-400/20 hover:bg-cyan-400/30 border border-cyan-400/50 text-cyan-200 text-[11px] font-extrabold cursor-pointer text-center truncate"
-            >
-              Dekhein
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (ensureCloudReady()) {
-                  setCreateListingDefaultPhysical(false);
-                  setShowCreateListing(true);
-                }
-              }}
-              className="py-1.5 px-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-[#020617] text-[11px] font-extrabold cursor-pointer text-center truncate"
-            >
-              + Bechein
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* Compact Hero Banner */}
-      <section className="relative overflow-hidden rounded-xl bg-gradient-to-br from-[#064E3B]/65 via-[#0B1221] to-[#020617] border border-emerald-400/30 p-2.5 shadow-lg space-y-2">
-        <div className="pointer-events-none absolute -top-20 -right-20 w-44 h-44 rounded-full bg-emerald-400/15 blur-3xl" />
-        <div className="relative flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
-          <div className="space-y-0.5 min-w-0">
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-400/15 border border-emerald-400/40 text-emerald-300 text-[9px] font-extrabold">
-              <ShieldCheck className="w-3 h-3" />
-              100% SCAM-PROOF ESCROW
-            </span>
-            <h2 className="text-sm font-bold text-white leading-snug">
-              Buy &amp; Sell Anything Safely (Physical + Online)
-            </h2>
-            <p className="text-[11px] text-slate-300/90 max-w-xl leading-snug">
-              Payment Admin ke paas lock rehti hai jab tak aap parcel ya channel check kar ke Confirm na kar dein.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                if (ensureCloudReady()) setShowDirectDeal(true);
-              }}
-              className="py-1.5 px-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-xs inline-flex items-center gap-1 shadow-sm shadow-amber-500/20 transition cursor-pointer whitespace-nowrap"
-            >
-              <Handshake className="w-3.5 h-3.5 shrink-0" />
-              Direct Escrow Deal
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (ensureCloudReady()) setShowCreateListing(true);
-              }}
-              className="py-1.5 px-2.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-xs inline-flex items-center gap-1 shadow-sm shadow-emerald-500/20 transition cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              Create Listing
-            </button>
-          </div>
-        </div>
-
-        {/* Fee & Protection Summary */}
-        <div className="relative grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1.5 border-t border-white/[0.08] text-[10px]">
-          <div className="rounded-lg bg-[#020617]/70 border border-white/[0.08] px-2 py-1.5 flex items-center gap-1.5">
-            <Lock className="w-3 h-3 text-emerald-400 shrink-0" />
-            <span className="text-slate-200 truncate">
-              <strong className="text-white">
-                {buyerFeePct}% + {sellerFeePct}%
-              </strong>{' '}
-              Fee ({totalFeePct}% Total)
-            </span>
-          </div>
-          <div className="rounded-lg bg-[#020617]/70 border border-white/[0.08] px-2 py-1.5 flex items-center gap-1.5">
-            <BadgeCheck className="w-3 h-3 text-cyan-400 shrink-0" />
-            <span className="text-slate-200 truncate">
-              <strong className="text-white">Buyer Release:</strong> No self-complete
-            </span>
-          </div>
-          <div className="rounded-lg bg-[#020617]/70 border border-white/[0.08] px-2 py-1.5 flex items-center gap-1.5">
-            <ShieldAlert className="w-3 h-3 text-amber-400 shrink-0" />
-            <span className="text-slate-200 truncate">
-              <strong className="text-white">Dispute Freeze:</strong> Admin reviews proof
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* Compact 2-Column Mode Cards: BUY vs SELL */}
-      <section className="grid grid-cols-2 gap-2">
-        <div
-          className={`rounded-xl border p-2.5 transition flex flex-col justify-between gap-2 ${
-            subTab === 'BROWSE'
-              ? 'border-emerald-400 bg-gradient-to-br from-emerald-500/20 via-[#0B172A] to-[#020617] shadow-sm shadow-emerald-500/15'
-              : 'border-white/[0.1] bg-[#0B1221] hover:border-emerald-400/45'
-          }`}
-        >
+        {/* ONLY TWO Clear Action Buttons */}
+        <div className="relative grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
           <button
             type="button"
-            onClick={() => setSubTab('BROWSE')}
-            className="text-left space-y-0.5 cursor-pointer"
+            onClick={() => {
+              if (ensureCloudReady()) setShowCreateListing(true);
+            }}
+            className="h-11 px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-black text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition cursor-pointer"
           >
-            <p className="text-xs sm:text-sm font-bold text-white leading-snug">
-              🛒 Buy Karein
-            </p>
-            <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">
-              Verified items ({publicListings.length}) ya direct safe deal.
-            </p>
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>+ Cheez Bechein (Post Ad)</span>
           </button>
-          <div className="flex flex-wrap items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setSubTab('BROWSE')}
-              className={`py-1.5 px-2 rounded-lg text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
-                subTab === 'BROWSE'
-                  ? 'bg-emerald-400 text-[#020617]'
-                  : 'bg-white/[0.08] text-white hover:bg-white/[0.14]'
-              }`}
-            >
-              Items ({publicListings.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (ensureCloudReady()) setShowDirectDeal(true);
-              }}
-              className="py-1.5 px-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] text-[11px] font-extrabold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
-            >
-              <Handshake className="w-3 h-3 shrink-0" />
-              Direct Buy
-            </button>
-          </div>
-        </div>
-
-        <div
-          className={`rounded-xl border p-2.5 transition flex flex-col justify-between gap-2 ${
-            subTab === 'MY_LISTINGS' || subTab === 'DEALS'
-              ? 'border-amber-400 bg-gradient-to-br from-amber-500/15 via-[#0B172A] to-[#020617] shadow-sm shadow-amber-500/15'
-              : 'border-white/[0.1] bg-[#0B1221] hover:border-amber-400/45'
-          }`}
-        >
           <button
             type="button"
-            onClick={() => setSubTab(myListings.length > 0 ? 'MY_LISTINGS' : 'DEALS')}
-            className="text-left space-y-0.5 cursor-pointer"
+            onClick={() => {
+              if (ensureCloudReady()) setShowDirectDeal(true);
+            }}
+            className="h-11 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#020617] font-black text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition cursor-pointer"
           >
-            <p className="text-xs sm:text-sm font-bold text-white leading-snug">
-              💰 Sell Karein
-            </p>
-            <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">
-              Free ad lagayein aur apne orders manage karein.
-            </p>
+            <Lock className="w-4 h-4 shrink-0" />
+            <span>🔒 Safe Deal Lock Karein</span>
           </button>
-          <div className="flex flex-wrap items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                if (ensureCloudReady()) setShowCreateListing(true);
-              }}
-              className="py-1.5 px-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-[11px] font-extrabold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3 h-3 shrink-0" />
-              Post Ad
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab(subTab === 'MY_LISTINGS' ? 'DEALS' : 'MY_LISTINGS')}
-              className={`py-1.5 px-2 rounded-lg text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
-                subTab === 'MY_LISTINGS' || subTab === 'DEALS'
-                  ? 'bg-amber-400 text-[#020617]'
-                  : 'bg-white/[0.08] text-white hover:bg-white/[0.14]'
-              }`}
-            >
-              Orders ({myListings.length + deals.length})
-            </button>
-          </div>
         </div>
       </section>
 
@@ -1240,9 +1153,18 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
           ) : (
             deals.map((deal) => {
               const badge = getDealStatusBadge(deal.status);
-              const isBuyer = deal.buyerUid === currentUid;
+              const isSeller =
+                deal.sellerUid === currentUid ||
+                (cleanEmail.length > 0 && deal.sellerEmail.toLowerCase() === cleanEmail);
+              const isBuyer =
+                !isSeller &&
+                (deal.buyerUid === currentUid ||
+                  (cleanEmail.length > 0 && deal.buyerEmail.toLowerCase() === cleanEmail));
               const catMeta = ESCROW_CATEGORY_META[deal.category];
               const counterpartyUid = isBuyer ? deal.sellerUid : deal.buyerUid;
+              const counterpartyLabel = isBuyer
+                ? deal.sellerEmail || deal.sellerUid || deal.sellerName
+                : deal.buyerEmail || deal.buyerUid || deal.buyerName;
               const existingRev = reviewsByDealId[deal.id];
               return (
                 <div
@@ -1275,8 +1197,8 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                       <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
                         <span>
                           Counterparty:{' '}
-                          <span className="text-slate-200 font-semibold">
-                            {isBuyer ? deal.sellerEmail : deal.buyerEmail}
+                          <span className="text-slate-200 font-semibold font-mono">
+                            {counterpartyLabel}
                           </span>
                         </span>
                         <RoleBadgePill
@@ -1288,8 +1210,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                               !isBuyer &&
                               (deal.status === 'ESCROW_HELD' ||
                                 deal.status === 'DELIVERED' ||
-                                deal.status === 'COMPLETED' ||
-                                deal.totalBuyerPaidPKR > 0),
+                                deal.status === 'COMPLETED'),
                           })}
                         />
                         {counterpartyUid && <PresencePill info={presenceMap[counterpartyUid]} />}
@@ -1305,15 +1226,27 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 shrink-0">
                       <div className="text-left sm:text-right">
                         <p className="text-[10px] text-slate-400">
-                          {isBuyer ? 'Total Paid (+5%)' : 'Net Payout (-5%)'}
+                          {isBuyer ? `Total (+${deal.buyerFeePct ?? 5}%)` : `Net Payout (-${deal.sellerFeePct ?? 5}%)`}
                         </p>
                         <p className="text-base font-mono font-extrabold text-emerald-400 tabular-nums">
                           {formatPkr(isBuyer ? deal.totalBuyerPaidPKR : deal.sellerNetPayoutPKR)}
                         </p>
                       </div>
+                      {deal.status === 'AWAITING_BUYER_PAYMENT' && isBuyer && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (ensureCloudReady()) setPayingAwaitingDeal(deal);
+                          }}
+                          className="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          Pay &amp; Lock Escrow
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setActiveDealId(deal.id)}
@@ -1398,7 +1331,6 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
       {/* MODAL: CREATE PUBLIC LISTING */}
       {showCreateListing && (
         <CreateListingModal
-          defaultPhysical={createListingDefaultPhysical}
           sellerName={currentUserName}
           sellerEmail={cleanEmail}
           sellerFeePct={sellerFeePct}
@@ -1411,30 +1343,43 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
         />
       )}
 
-      {/* MODAL: DIRECT PRIVATE ESCROW DEAL OR BUY LISTING */}
-      {(showDirectDeal || buyingListing) && (
+      {/* MODAL: DIRECT PRIVATE ESCROW DEAL, BUY LISTING, OR PAY AWAITING REQUEST */}
+      {(showDirectDeal || buyingListing || payingAwaitingDeal) && (
         <EscrowDealPaymentModal
-          mode={buyingListing ? 'LISTING' : 'DIRECT_PRIVATE'}
+          mode={
+            payingAwaitingDeal
+              ? 'COMPLETE_REQUEST'
+              : buyingListing
+                ? 'LISTING'
+                : 'DIRECT_PRIVATE'
+          }
           listing={buyingListing || undefined}
+          awaitingDeal={payingAwaitingDeal || undefined}
+          currentUid={currentUid}
           buyerName={currentUserName}
           buyerEmail={cleanEmail}
           availableBalancePkr={availableBalancePkr}
           gateways={activeGateways}
           buyerFeePct={buyerFeePct}
           sellerFeePct={sellerFeePct}
+          presenceMap={presenceMap}
           onClose={() => {
             setShowDirectDeal(false);
             setBuyingListing(null);
+            setPayingAwaitingDeal(null);
           }}
-          onCreated={(dealId, isInstantWallet) => {
+          onCreated={(dealId, outcome) => {
             setShowDirectDeal(false);
             setBuyingListing(null);
+            setPayingAwaitingDeal(null);
             setSubTab('DEALS');
             setActiveDealId(dealId);
             onNotify(
-              isInstantWallet
-                ? 'Escrow secured from Wallet Balance! Seller can now deliver in the Deal Room.'
-                : 'Escrow deal created! Waiting for Admin payment verification.'
+              outcome === 'SELLER_REQUEST'
+                ? '📩 Safe Deal Request Buyer ko bhej di gayi hai! Jab Buyer payment lock karega aapko notification milegi.'
+                : outcome === 'WALLET_HELD'
+                  ? 'Escrow secured from Wallet Balance! Seller can now deliver in the Deal Room.'
+                  : 'Escrow payment submitted! Waiting for Admin payment verification.'
             );
           }}
         />
@@ -1453,6 +1398,10 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
           currentUserRoleBadge={currentUserRoleBadge}
           presenceMap={presenceMap}
           existingReview={reviewsByDealId[activeDeal.id]}
+          onPayAwaitingDeal={(dealToPay) => {
+            setActiveDealId(null);
+            if (ensureCloudReady()) setPayingAwaitingDeal(dealToPay);
+          }}
           onClose={() => setActiveDealId(null)}
           onNotify={onNotify}
         />
@@ -1488,6 +1437,17 @@ const CreateListingModal: React.FC<{
 
   const askingNum = parseFloat(askingInput) || 0;
   const breakdown = calculateEscrowBreakdown(askingNum, 5, sellerFeePct);
+  const placeholders = getEscrowCategoryPlaceholders(category, isPhysical);
+
+  const syncItemTypeAndCategory = (nextPhysical: boolean) => {
+    setIsPhysical(nextPhysical);
+    const currentIsPhys = Boolean(ESCROW_CATEGORY_META[category]?.isPhysicalDefault);
+    if (currentIsPhys !== nextPhysical) {
+      setCategory(
+        nextPhysical ? EscrowCategory.MOBILE_ELECTRONICS : EscrowCategory.YOUTUBE_CHANNEL
+      );
+    }
+  };
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1552,7 +1512,7 @@ const CreateListingModal: React.FC<{
       <div className="w-full max-w-lg rounded-2xl bg-[#0F172A] border border-emerald-400/45 shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[#334155] flex items-center justify-between">
           <div>
-            <h3 className="text-sm font-extrabold text-white">Create Public Listing</h3>
+            <h3 className="text-sm font-extrabold text-white">+ Cheez Bechein (Create Public Listing)</h3>
             <p className="text-[11px] text-slate-400">
               Admin reviews &amp; approves before listing goes live
             </p>
@@ -1563,7 +1523,7 @@ const CreateListingModal: React.FC<{
         </div>
 
         <div className="p-5 space-y-3.5 overflow-y-auto text-xs">
-          {/* Category & Item Type */}
+          {/* Category & Item Type (Auto-Synced) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-bold text-slate-300 mb-1">Category *</label>
@@ -1588,21 +1548,21 @@ const CreateListingModal: React.FC<{
               <div className="grid grid-cols-2 gap-2 h-10">
                 <button
                   type="button"
-                  onClick={() => setIsPhysical(false)}
+                  onClick={() => syncItemTypeAndCategory(false)}
                   className={`rounded-xl font-bold text-[11px] border transition cursor-pointer ${
                     !isPhysical
-                      ? 'bg-emerald-400 text-[#020617] border-emerald-400'
+                      ? 'bg-cyan-400 text-[#020617] border-cyan-400'
                       : 'bg-[#020617] text-slate-300 border-[#334155]'
                   }`}
                 >
-                  💻 Digital (Instant)
+                  💻 Digital (Online)
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsPhysical(true)}
+                  onClick={() => syncItemTypeAndCategory(true)}
                   className={`rounded-xl font-bold text-[11px] border transition cursor-pointer ${
                     isPhysical
-                      ? 'bg-emerald-400 text-[#020617] border-emerald-400'
+                      ? 'bg-amber-400 text-[#020617] border-amber-400'
                       : 'bg-[#020617] text-slate-300 border-[#334155]'
                   }`}
                 >
@@ -1612,13 +1572,19 @@ const CreateListingModal: React.FC<{
             </div>
           </div>
 
+          {isPhysical && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-400/35 px-3 py-2 text-[11px] text-amber-100">
+              📦 <strong>Physical Item Selected:</strong> Order ke waqt Buyer apna City, Mobile Number aur Courier Address dega — aap TCS/Leopards/PostEx tracking upload karenge.
+            </div>
+          )}
+
           <div>
             <label className="block font-bold text-slate-300 mb-1">Listing Title *</label>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Monetized Tech YouTube Channel (12K Subs)"
+              placeholder={placeholders.title}
               className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400"
             />
           </div>
@@ -1630,7 +1596,7 @@ const CreateListingModal: React.FC<{
                 type="text"
                 value={specs}
                 onChange={(e) => setSpecs(e.target.value)}
-                placeholder="e.g. 12K subs, 0 strikes, AdSense clean"
+                placeholder={placeholders.specs}
                 className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400"
               />
             </div>
@@ -1647,9 +1613,9 @@ const CreateListingModal: React.FC<{
             </div>
           </div>
 
-          {/* Live Seller Breakdown */}
+          {/* Clean 5% User Fee Summary */}
           <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/35 px-3 py-2.5 text-[11px] font-semibold text-emerald-100">
-            Asking Price: <strong className="text-white font-mono">{formatPkr(breakdown.askingPricePKR)}</strong> | {sellerFeePct}% Seller Escrow Fee:{' '}
+            Asking Price: <strong className="text-white font-mono">{formatPkr(breakdown.askingPricePKR)}</strong> | {sellerFeePct}% Escrow Fee:{' '}
             <strong className="text-amber-300 font-mono">{formatPkr(breakdown.sellerFeePKR)}</strong> | You Receive on Deal Done:{' '}
             <strong className="text-emerald-400 font-mono">{formatPkr(breakdown.sellerNetPayoutPKR)}</strong>
           </div>
@@ -1671,18 +1637,22 @@ const CreateListingModal: React.FC<{
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Describe history, monetization status, revenue, transfer method, etc."
+              placeholder={placeholders.description}
               className="w-full p-3 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400 resize-none"
             />
           </div>
 
           <div>
             <label className="block font-bold text-slate-300 mb-1">
-              Ownership / Item Proof Screenshot *
+              {isPhysical ? 'Item Real Photo Proof *' : 'Ownership / Item Proof Screenshot *'}
             </label>
             <label className="w-full h-10 rounded-xl bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-white font-bold flex items-center justify-center gap-2 cursor-pointer">
               <ImagePlus className="w-4 h-4 text-emerald-400" />
-              {proofName ? `Uploaded: ${proofName}` : 'Upload Ownership Proof Screenshot'}
+              {proofName
+                ? `Uploaded: ${proofName}`
+                : isPhysical
+                  ? 'Upload Item Photo Proof'
+                  : 'Upload Ownership Proof Screenshot'}
               <input type="file" accept="image/*" onChange={(e) => void handleFile(e)} className="hidden" />
             </label>
           </div>
@@ -1738,48 +1708,61 @@ const CreateListingModal: React.FC<{
 /* ---------------- ESCROW DEAL & PAYMENT MODAL ---------------- */
 
 const EscrowDealPaymentModal: React.FC<{
-  mode: 'LISTING' | 'DIRECT_PRIVATE';
+  mode: 'LISTING' | 'DIRECT_PRIVATE' | 'COMPLETE_REQUEST';
   listing?: MarketplaceListing;
+  awaitingDeal?: EscrowDeal;
+  currentUid: string;
   buyerName: string;
   buyerEmail: string;
   availableBalancePkr: number;
   gateways: OfficialGateway[];
   buyerFeePct: number;
   sellerFeePct: number;
+  presenceMap: Record<string, UserPresenceInfo>;
   onClose: () => void;
-  onCreated: (dealId: string, isInstantWallet: boolean) => void;
+  onCreated: (dealId: string, outcome: 'BANK_VERIFYING' | 'WALLET_HELD' | 'SELLER_REQUEST') => void;
 }> = ({
   mode,
   listing,
+  awaitingDeal,
+  currentUid,
   buyerName,
   buyerEmail,
   availableBalancePkr,
   gateways,
   buyerFeePct,
   sellerFeePct,
+  presenceMap,
   onClose,
   onCreated,
 }) => {
-  const [counterpartyEmail, setCounterpartyEmail] = useState(listing?.sellerEmail || '');
+  const [dealRole, setDealRole] = useState<'BUYER' | 'SELLER'>('BUYER');
+  const [counterpartyIdentifier, setCounterpartyIdentifier] = useState(listing?.sellerEmail || '');
   const [counterpartyName, setCounterpartyName] = useState(listing?.sellerName || '');
   const [category, setCategory] = useState<Exclude<EscrowCategory, EscrowCategory.ALL>>(
-    listing?.category || EscrowCategory.YOUTUBE_CHANNEL
+    listing?.category || awaitingDeal?.category || EscrowCategory.YOUTUBE_CHANNEL
   );
   const [isPhysical, setIsPhysical] = useState<boolean>(
-    listing ? Boolean(listing.isPhysical) : false
+    listing ? Boolean(listing.isPhysical) : awaitingDeal ? Boolean(awaitingDeal.isPhysical) : false
   );
   const [buyerCity, setBuyerCity] = useState('');
   const [buyerAddress, setBuyerAddress] = useState('');
   const [buyerPhone, setBuyerPhone] = useState('');
-  const [title, setTitle] = useState(listing?.title || '');
+  const [title, setTitle] = useState(listing?.title || awaitingDeal?.title || '');
   const [deliveryTerms, setDeliveryTerms] = useState(
-    listing ? `Deliver exact listed item: ${listing.title}. ${listing.specs}` : ''
+    listing
+      ? `Deliver exact listed item: ${listing.title}. ${listing.specs}`
+      : awaitingDeal?.deliveryTerms || ''
   );
   const [amountInput, setAmountInput] = useState(
-    listing ? String(listing.askingPricePKR) : ''
+    listing
+      ? String(listing.askingPricePKR)
+      : awaitingDeal
+        ? String(awaitingDeal.askingPricePKR)
+        : ''
   );
   const [deliveryWindowHours, setDeliveryWindowHours] = useState<number>(
-    listing?.isPhysical ? 72 : 24
+    listing?.isPhysical || awaitingDeal?.isPhysical ? 72 : 24
   );
 
   const [paymentSource, setPaymentSource] = useState<EscrowPaymentSource>('BANK_TRANSFER');
@@ -1793,11 +1776,39 @@ const EscrowDealPaymentModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const askingNum = listing ? listing.askingPricePKR : parseFloat(amountInput) || 0;
-  const breakdown = calculateEscrowBreakdown(askingNum, buyerFeePct, sellerFeePct);
-  const totalFeePct = Math.round((buyerFeePct + sellerFeePct) * 100) / 100;
+  const isSellerRequestMode = mode === 'DIRECT_PRIVATE' && dealRole === 'SELLER';
+  const isBuyerPayingNow = mode !== 'DIRECT_PRIVATE' || dealRole === 'BUYER';
+  const askingNum = listing
+    ? listing.askingPricePKR
+    : awaitingDeal
+      ? awaitingDeal.askingPricePKR
+      : parseFloat(amountInput) || 0;
+  const breakdown = calculateEscrowBreakdown(
+    askingNum,
+    awaitingDeal?.buyerFeePct ?? buyerFeePct,
+    awaitingDeal?.sellerFeePct ?? sellerFeePct
+  );
+  const effectiveBuyerFeePct = awaitingDeal?.buyerFeePct ?? buyerFeePct;
   const activeGateway = gateways[selectedGatewayIdx] || gateways[0];
-  const canUseWallet = availableBalancePkr >= breakdown.totalBuyerPaidPKR && breakdown.totalBuyerPaidPKR > 0;
+  const canUseWallet =
+    availableBalancePkr >= breakdown.totalBuyerPaidPKR && breakdown.totalBuyerPaidPKR > 0;
+  const parsedIdentifier = parseCounterpartyIdentifier(counterpartyIdentifier);
+  const uidPresenceHint =
+    parsedIdentifier?.kind === 'uid' ? presenceMap[parsedIdentifier.uid] : undefined;
+  const placeholders = getEscrowCategoryPlaceholders(category, isPhysical);
+
+  const syncItemTypeAndCategory = (nextPhysical: boolean) => {
+    setIsPhysical(nextPhysical);
+    if (nextPhysical && deliveryWindowHours < 72) {
+      setDeliveryWindowHours(72);
+    }
+    const currentIsPhys = Boolean(ESCROW_CATEGORY_META[category]?.isPhysicalDefault);
+    if (currentIsPhys !== nextPhysical) {
+      setCategory(
+        nextPhysical ? EscrowCategory.MOBILE_ELECTRONICS : EscrowCategory.YOUTUBE_CHANNEL
+      );
+    }
+  };
 
   const handleCopyAccount = () => {
     if (!activeGateway?.accountNumberOrIBAN) return;
@@ -1820,17 +1831,99 @@ const EscrowDealPaymentModal: React.FC<{
   };
 
   const handleSubmit = async () => {
-    if (!counterpartyEmail.trim() || !counterpartyEmail.includes('@')) {
-      setError('Enter a valid Seller / Counterparty email address.');
+    // 1. Complete existing Seller-initiated awaiting_buyer_payment request
+    if (mode === 'COMPLETE_REQUEST' && awaitingDeal) {
+      if (isPhysical) {
+        if (buyerCity.trim().length < 2) {
+          setError('Physical saman ke liye apna City (Shehar) zaroor likhein.');
+          return;
+        }
+        if (buyerAddress.trim().length < 6) {
+          setError('Physical saman ke liye mukammal ghar ka pata (Full Delivery Address) likhein.');
+          return;
+        }
+        if (buyerPhone.trim().length < 7) {
+          setError('Courier delivery ke liye apna valid Mobile Number likhein.');
+          return;
+        }
+      }
+      if (paymentSource === 'WALLET_BALANCE') {
+        if (!canUseWallet) {
+          setError(
+            `Insufficient wallet balance. Required: ${formatPkr(breakdown.totalBuyerPaidPKR)} (Available: ${formatPkr(availableBalancePkr)}).`
+          );
+          return;
+        }
+      } else {
+        if (!senderTitle.trim() || senderNumber.trim().length < 4) {
+          setError('Enter your Sender Account Title and Account Number.');
+          return;
+        }
+        if (tid.trim().length < 3) {
+          setError('Enter your Bank / Wallet Transaction ID (TID).');
+          return;
+        }
+        if (!proofImage) {
+          setError('Upload your payment receipt screenshot.');
+          return;
+        }
+      }
+
+      setSubmitting(true);
+      setError(null);
+      try {
+        await payAwaitingEscrowDeal({
+          deal: awaitingDeal,
+          buyerName,
+          buyerEmail,
+          buyerCity: isPhysical ? buyerCity.trim() : undefined,
+          buyerAddress: isPhysical ? buyerAddress.trim() : undefined,
+          buyerPhone: isPhysical ? buyerPhone.trim() : undefined,
+          paymentSource,
+          paymentMethod: activeGateway ? `${activeGateway.bankName} (${activeGateway.name})` : 'Bank Transfer',
+          transactionId: tid.trim(),
+          senderAccountTitle: senderTitle.trim(),
+          senderAccountNumber: senderNumber.trim(),
+          paymentProofImage: proofImage || undefined,
+        });
+        onCreated(
+          awaitingDeal.id,
+          paymentSource === 'WALLET_BALANCE' ? 'WALLET_HELD' : 'BANK_VERIFYING'
+        );
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Payment submit nahi ho saki.');
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
-    if (
-      buyerEmail.trim().length > 0 &&
-      counterpartyEmail.trim().toLowerCase() === buyerEmail.trim().toLowerCase()
-    ) {
-      setError('Self-dealing blocked: Counterparty email cannot be your own email address.');
-      return;
+
+    // 2. Direct Private Deal OR Listing Buy
+    let targetEmail = listing?.sellerEmail || '';
+    let targetUid = listing?.sellerUid || '';
+    if (mode === 'DIRECT_PRIVATE') {
+      if (!parsedIdentifier) {
+        setError(
+          `Counterparty (${dealRole === 'BUYER' ? 'Seller' : 'Buyer'}) ka valid Email ya User ID likhein.`
+        );
+        return;
+      }
+      targetEmail = parsedIdentifier.kind === 'email' ? parsedIdentifier.email : '';
+      targetUid = parsedIdentifier.kind === 'uid' ? parsedIdentifier.uid : '';
+      if (targetUid && targetUid === currentUid) {
+        setError('Self-dealing blocked: Counterparty User ID aapki apni ID nahi ho sakti.');
+        return;
+      }
+      if (
+        targetEmail &&
+        buyerEmail.trim().length > 0 &&
+        targetEmail === buyerEmail.trim().toLowerCase()
+      ) {
+        setError('Self-dealing blocked: Counterparty email aapke apne email jaisa nahi ho sakta.');
+        return;
+      }
     }
+
     if (title.trim().length < 3) {
       setError('Enter a clear item / service title.');
       return;
@@ -1839,6 +1932,38 @@ const EscrowDealPaymentModal: React.FC<{
       setError('Minimum escrow deal amount is Rs. 100 PKR.');
       return;
     }
+
+    // Seller-initiated request flow
+    if (isSellerRequestMode) {
+      setSubmitting(true);
+      setError(null);
+      try {
+        const dealId = await createSellerEscrowRequest({
+          category,
+          isPhysical,
+          title,
+          deliveryTerms:
+            deliveryTerms.trim() || 'Deliver agreed item safely once Buyer locks escrow payment.',
+          buyerUid: targetUid || undefined,
+          buyerEmail: targetEmail || undefined,
+          buyerName: counterpartyName.trim() || undefined,
+          sellerName: buyerName,
+          sellerEmail: buyerEmail,
+          askingPricePKR: askingNum,
+          buyerFeePct,
+          sellerFeePct,
+          deliveryWindowHours,
+        });
+        onCreated(dealId, 'SELLER_REQUEST');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Deal request send nahi ho saki.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    // Buyer paying flow
     if (isPhysical) {
       if (buyerCity.trim().length < 2) {
         setError('Physical saman ke liye apna City (Shehar) zaroor likhein.');
@@ -1879,7 +2004,7 @@ const EscrowDealPaymentModal: React.FC<{
     setError(null);
     try {
       const dealId = await createEscrowDeal({
-        dealType: mode,
+        dealType: mode === 'LISTING' ? 'LISTING' : 'DIRECT_PRIVATE',
         listingId: listing?.id,
         category,
         isPhysical,
@@ -1889,9 +2014,11 @@ const EscrowDealPaymentModal: React.FC<{
         title,
         deliveryTerms: deliveryTerms.trim() || 'Deliver agreed item/service safely.',
         previewUrl: listing?.previewUrl,
-        sellerUid: listing?.sellerUid,
-        sellerName: counterpartyName.trim() || counterpartyEmail.split('@')[0] || 'Seller',
-        sellerEmail: counterpartyEmail.trim(),
+        sellerUid: targetUid || listing?.sellerUid,
+        sellerName:
+          counterpartyName.trim() ||
+          (targetEmail ? targetEmail.split('@')[0] : targetUid ? `Member (${targetUid.slice(0, 6)}...)` : 'Seller'),
+        sellerEmail: targetEmail,
         buyerName,
         buyerEmail,
         askingPricePKR: askingNum,
@@ -1905,7 +2032,7 @@ const EscrowDealPaymentModal: React.FC<{
         senderAccountNumber: senderNumber.trim(),
         paymentProofImage: proofImage || undefined,
       });
-      onCreated(dealId, paymentSource === 'WALLET_BALANCE');
+      onCreated(dealId, paymentSource === 'WALLET_BALANCE' ? 'WALLET_HELD' : 'BANK_VERIFYING');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to start escrow deal.');
     } finally {
@@ -1919,10 +2046,16 @@ const EscrowDealPaymentModal: React.FC<{
         <div className="px-5 py-3.5 border-b border-[#334155] flex items-center justify-between">
           <div>
             <h3 className="text-sm font-extrabold text-white">
-              {mode === 'DIRECT_PRIVATE' ? 'Start Direct Escrow Deal' : 'Pay into Protected Escrow'}
+              {mode === 'COMPLETE_REQUEST'
+                ? 'Pay & Lock Seller Deal Request'
+                : mode === 'DIRECT_PRIVATE'
+                  ? 'Start Direct Escrow Deal'
+                  : 'Pay into Protected Escrow'}
             </h3>
             <p className="text-[11px] text-emerald-400 font-semibold">
-              {buyerFeePct}% Buyer + {sellerFeePct}% Seller Fee • Admin holds funds until delivery verified
+              {isSellerRequestMode
+                ? `${sellerFeePct}% Escrow Protection Fee • Buyer locks funds before you deliver`
+                : `${effectiveBuyerFeePct}% Escrow Protection Fee • Admin holds funds until delivery verified`}
             </p>
           </div>
           <button type="button" onClick={onClose} className="text-slate-400 hover:text-white p-1 cursor-pointer">
@@ -1933,26 +2066,72 @@ const EscrowDealPaymentModal: React.FC<{
         <div className="p-5 space-y-3.5 overflow-y-auto text-xs">
           {mode === 'DIRECT_PRIVATE' ? (
             <>
+              {/* 1-Line Helper Note for Inviting Outside Users */}
+              <div className="rounded-xl bg-amber-500/10 border border-amber-400/40 px-3 py-2 text-[11px] text-amber-100 leading-snug">
+                💡 Agar samne wala banda naya hai (WhatsApp/FB/TikTok se), to pehle usay app par apni{' '}
+                <strong className="text-white">free ID</strong> banwayein — phir uska Email ya User ID yahan daalein.
+              </div>
+
+              {/* 2-Way Buyer vs Seller Role Toggle */}
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">Aap Kaun Hain? *</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDealRole('BUYER')}
+                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                      dealRole === 'BUYER'
+                        ? 'bg-emerald-400/15 border-emerald-400 text-white'
+                        : 'bg-[#020617] border-[#334155] text-slate-300'
+                    }`}
+                  >
+                    <p className="font-extrabold text-[11px]">Main Buyer Hoon</p>
+                    <p className="text-[10px] text-emerald-300/90 mt-0.5">(Payment Lock Karni Hai)</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDealRole('SELLER')}
+                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                      dealRole === 'SELLER'
+                        ? 'bg-cyan-400/15 border-cyan-400 text-white'
+                        : 'bg-[#020617] border-[#334155] text-slate-300'
+                    }`}
+                  >
+                    <p className="font-extrabold text-[11px]">Main Seller Hoon</p>
+                    <p className="text-[10px] text-cyan-300/90 mt-0.5">(Buyer ko Deal Request Bhejni Hai)</p>
+                  </button>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-300 mb-1">
-                    Counterparty (Seller) Email *
+                    {dealRole === 'BUYER' ? 'Seller' : 'Buyer'} Email ya User ID *
                   </label>
                   <input
-                    type="email"
-                    value={counterpartyEmail}
-                    onChange={(e) => setCounterpartyEmail(e.target.value)}
-                    placeholder="seller@gmail.com"
+                    type="text"
+                    value={counterpartyIdentifier}
+                    onChange={(e) => setCounterpartyIdentifier(e.target.value)}
+                    placeholder="email@gmail.com ya User ID"
                     className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400"
                   />
+                  {parsedIdentifier?.kind === 'uid' && (
+                    <p className="text-[10px] mt-1 font-semibold text-cyan-300">
+                      {uidPresenceHint
+                        ? `✅ User ID Matched (${uidPresenceHint.isOnline ? 'Online' : 'Registered'})`
+                        : '🆔 User ID detected — deal will be linked directly to this UID'}
+                    </p>
+                  )}
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-300 mb-1">Seller Name (Optional)</label>
+                  <label className="block font-bold text-slate-300 mb-1">
+                    {dealRole === 'BUYER' ? 'Seller' : 'Buyer'} Name (Optional)
+                  </label>
                   <input
                     type="text"
                     value={counterpartyName}
                     onChange={(e) => setCounterpartyName(e.target.value)}
-                    placeholder="Seller display name"
+                    placeholder={dealRole === 'BUYER' ? 'Seller display name' : 'Buyer display name'}
                     className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400"
                   />
                 </div>
@@ -1992,7 +2171,7 @@ const EscrowDealPaymentModal: React.FC<{
                 </div>
               </div>
 
-              {/* Item Type Selector (Physical vs Online) */}
+              {/* Item Type Selector (Auto-Synced with Category) */}
               <div>
                 <label className="block font-bold text-slate-300 mb-1">
                   Cheez Ki Qisam (Item Type) *
@@ -2000,7 +2179,7 @@ const EscrowDealPaymentModal: React.FC<{
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setIsPhysical(false)}
+                    onClick={() => syncItemTypeAndCategory(false)}
                     className={`p-2 rounded-xl border text-[11px] font-extrabold cursor-pointer transition ${
                       !isPhysical
                         ? 'bg-cyan-400 text-[#020617] border-cyan-400'
@@ -2011,10 +2190,7 @@ const EscrowDealPaymentModal: React.FC<{
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsPhysical(true);
-                      if (deliveryWindowHours < 72) setDeliveryWindowHours(72);
-                    }}
+                    onClick={() => syncItemTypeAndCategory(true)}
                     className={`p-2 rounded-xl border text-[11px] font-extrabold cursor-pointer transition ${
                       isPhysical
                         ? 'bg-amber-400 text-[#020617] border-amber-400'
@@ -2032,11 +2208,7 @@ const EscrowDealPaymentModal: React.FC<{
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder={
-                    isPhysical
-                      ? 'e.g. iPhone 13 Pro 128GB / Smart Watch'
-                      : 'e.g. PUBG Account Transfer / YouTube Channel'
-                  }
+                  placeholder={placeholders.title}
                   className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400"
                 />
               </div>
@@ -2047,14 +2219,16 @@ const EscrowDealPaymentModal: React.FC<{
                   rows={2}
                   value={deliveryTerms}
                   onChange={(e) => setDeliveryTerms(e.target.value)}
-                  placeholder={
-                    isPhysical
-                      ? 'e.g. Original box & charger, TCS courier packing video...'
-                      : 'Specify exact handover conditions, timeline, email/admin access, etc.'
-                  }
+                  placeholder={placeholders.terms}
                   className="w-full p-2.5 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400 resize-none"
                 />
               </div>
+
+              {isPhysical && isSellerRequestMode && (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-400/35 px-3 py-2 text-[11px] text-amber-100">
+                  📦 <strong>Physical Parcel Note:</strong> Buyer is request par payment lock karte waqt apna City, Mobile Number aur mukammal Courier Delivery Address khud submit karega.
+                </div>
+              )}
             </>
           ) : (
             <div className="rounded-xl bg-[#020617] border border-white/[0.08] p-3 space-y-1">
@@ -2072,15 +2246,26 @@ const EscrowDealPaymentModal: React.FC<{
                   {isPhysical ? '📦 Physical (Courier)' : '💻 Online / Digital'}
                 </span>
               </div>
-              <p className="text-sm font-extrabold text-white">{listing?.title}</p>
-              <p className="text-[11px] text-slate-400">
-                Seller: <span className="text-slate-200">{listing?.sellerName}</span> ({listing?.sellerEmail})
+              <p className="text-sm font-extrabold text-white">
+                {listing?.title || awaitingDeal?.title}
               </p>
+              <p className="text-[11px] text-slate-400">
+                Seller:{' '}
+                <span className="text-slate-200">
+                  {listing?.sellerName || awaitingDeal?.sellerName}
+                </span>{' '}
+                ({listing?.sellerEmail || awaitingDeal?.sellerEmail || awaitingDeal?.sellerUid})
+              </p>
+              {awaitingDeal?.deliveryTerms && (
+                <p className="text-[11px] text-slate-300 pt-1">
+                  <strong className="text-white">Terms:</strong> {awaitingDeal.deliveryTerms}
+                </p>
+              )}
             </div>
           )}
 
-          {/* Conditional Physical Delivery Address (ONLY shown for isPhysical === true) */}
-          {isPhysical && (
+          {/* Conditional Physical Delivery Address (ONLY shown for isPhysical === true when Buyer is paying) */}
+          {isPhysical && isBuyerPayingNow && (
             <div className="rounded-xl bg-amber-500/10 border border-amber-400/45 p-3 space-y-2.5">
               <p className="text-[11px] font-extrabold text-amber-300 flex items-center gap-1.5">
                 <MapPin className="w-3.5 h-3.5 text-amber-400" />
@@ -2112,150 +2297,171 @@ const EscrowDealPaymentModal: React.FC<{
             </div>
           )}
 
-              <div className="rounded-xl bg-[#020617] border border-white/[0.08] p-2.5 flex items-center justify-between gap-2 text-[11px]">
-                <span className="font-bold text-slate-300 flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-emerald-400" />
-                  Delivery Deadline Window
-                </span>
-                <select
-                  value={deliveryWindowHours}
-                  onChange={(e) => setDeliveryWindowHours(Number(e.target.value) || 24)}
-                  className="h-8 px-2.5 rounded-lg bg-[#0F172A] border border-[#334155] text-white font-semibold outline-none focus:border-emerald-400"
-                >
-                  <option value={12}>12 Hours</option>
-                  <option value={24}>24 Hours (Default)</option>
-                  <option value={48}>48 Hours</option>
-                  <option value={72}>72 Hours</option>
-                  <option value={168}>7 Days</option>
-                </select>
-              </div>
+          {mode !== 'COMPLETE_REQUEST' && (
+            <div className="rounded-xl bg-[#020617] border border-white/[0.08] p-2.5 flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-slate-300 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                Delivery Deadline Window
+              </span>
+              <select
+                value={deliveryWindowHours}
+                onChange={(e) => setDeliveryWindowHours(Number(e.target.value) || 24)}
+                className="h-8 px-2.5 rounded-lg bg-[#0F172A] border border-[#334155] text-white font-semibold outline-none focus:border-emerald-400"
+              >
+                <option value={12}>12 Hours</option>
+                <option value={24}>24 Hours (Default)</option>
+                <option value={48}>48 Hours</option>
+                <option value={72}>72 Hours</option>
+                <option value={168}>7 Days</option>
+              </select>
+            </div>
+          )}
 
-          {/* Exact 5% + 5% Fee Breakdown */}
+          {/* Clean 5% User Fee Summary */}
           <div className="rounded-xl bg-[#020617] border border-emerald-400/35 p-3 space-y-1.5 text-[11px]">
             <div className="flex justify-between text-slate-300">
               <span>Agreed Deal Amount</span>
               <span className="font-mono font-bold text-white">{formatPkr(breakdown.askingPricePKR)}</span>
             </div>
-            <div className="flex justify-between text-slate-300">
-              <span>Buyer Escrow Fee ({buyerFeePct}%)</span>
-              <span className="font-mono font-bold text-amber-300">+{formatPkr(breakdown.buyerFeePKR)}</span>
-            </div>
-            <div className="flex justify-between pt-1.5 border-t border-white/10 text-xs font-extrabold">
-              <span className="text-white">Total Buyer Pays to Escrow</span>
-              <span className="font-mono text-emerald-400">{formatPkr(breakdown.totalBuyerPaidPKR)}</span>
-            </div>
-            <div className="flex justify-between text-[10px] text-slate-400 pt-1">
-              <span>Seller Net Payout (after {sellerFeePct}% seller fee)</span>
-              <span className="font-mono text-slate-200">{formatPkr(breakdown.sellerNetPayoutPKR)}</span>
-            </div>
-            <div className="flex justify-between text-[10px] text-slate-400">
-              <span>Platform Commission ({totalFeePct}% total)</span>
-              <span className="font-mono text-slate-200">{formatPkr(breakdown.adminCommissionPKR)}</span>
-            </div>
+            {isSellerRequestMode ? (
+              <>
+                <div className="flex justify-between text-slate-300">
+                  <span>Escrow Protection Fee ({sellerFeePct}%)</span>
+                  <span className="font-mono font-bold text-amber-300">
+                    -{formatPkr(breakdown.sellerFeePKR)}
+                  </span>
+                </div>
+                <div className="flex justify-between pt-1.5 border-t border-white/10 text-xs font-extrabold">
+                  <span className="text-white">You Receive on Deal Done</span>
+                  <span className="font-mono text-emerald-400">
+                    {formatPkr(breakdown.sellerNetPayoutPKR)}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex justify-between text-slate-300">
+                  <span>Escrow Protection Fee ({effectiveBuyerFeePct}%)</span>
+                  <span className="font-mono font-bold text-amber-300">
+                    +{formatPkr(breakdown.buyerFeePKR)}
+                  </span>
+                </div>
+                <div className="flex justify-between pt-1.5 border-t border-white/10 text-xs font-extrabold">
+                  <span className="text-white">Total You Pay to Escrow</span>
+                  <span className="font-mono text-emerald-400">
+                    {formatPkr(breakdown.totalBuyerPaidPKR)}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
 
-          {/* Payment Source Selector */}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setPaymentSource('BANK_TRANSFER')}
-              className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
-                paymentSource === 'BANK_TRANSFER'
-                  ? 'bg-emerald-400/15 border-emerald-400 text-white'
-                  : 'bg-[#020617] border-[#334155] text-slate-300'
-              }`}
-            >
-              <p className="font-extrabold">Official Bank / Wallet</p>
-              <p className="text-[10px] text-slate-400 mt-0.5">Upload TID + receipt screenshot</p>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPaymentSource('WALLET_BALANCE')}
-              className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
-                paymentSource === 'WALLET_BALANCE'
-                  ? 'bg-emerald-400/15 border-emerald-400 text-white'
-                  : 'bg-[#020617] border-[#334155] text-slate-300'
-              }`}
-            >
-              <p className="font-extrabold flex items-center gap-1">
-                <Wallet className="w-3.5 h-3.5 text-emerald-400" /> Wallet Balance
-              </p>
-              <p className="text-[10px] text-emerald-300 font-mono mt-0.5">
-                Bal: {formatPkr(availableBalancePkr)}
-              </p>
-            </button>
-          </div>
-
-          {paymentSource === 'BANK_TRANSFER' && activeGateway && (
-            <div className="space-y-3 rounded-xl bg-[#020617] border border-[#334155] p-3">
-              {gateways.length > 1 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {gateways.map((gw, idx) => (
-                    <button
-                      key={`${gw.accountNumberOrIBAN}_${idx}`}
-                      type="button"
-                      onClick={() => setSelectedGatewayIdx(idx)}
-                      className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer ${
-                        idx === selectedGatewayIdx
-                          ? 'bg-emerald-400 text-[#020617] border-emerald-400'
-                          : 'bg-[#0F172A] text-slate-300 border-[#334155]'
-                      }`}
-                    >
-                      {gw.bankName || gw.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex items-center justify-between gap-2 bg-[#0F172A] border border-emerald-400/30 rounded-lg p-2.5">
-                <div className="min-w-0">
-                  <p className="text-[10px] font-bold text-emerald-400">{activeGateway.bankName}</p>
-                  <p className="text-xs font-extrabold text-white truncate">
-                    {activeGateway.accountTitle}
-                  </p>
-                  <p className="text-xs font-mono text-slate-200">{activeGateway.accountNumberOrIBAN}</p>
-                </div>
+          {/* Payment Source Selector (Shown ONLY when Buyer is paying) */}
+          {isBuyerPayingNow && (
+            <>
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={handleCopyAccount}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#1E293B] border border-[#334155] text-[10px] font-bold text-emerald-300 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  onClick={() => setPaymentSource('BANK_TRANSFER')}
+                  className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
+                    paymentSource === 'BANK_TRANSFER'
+                      ? 'bg-emerald-400/15 border-emerald-400 text-white'
+                      : 'bg-[#020617] border-[#334155] text-slate-300'
+                  }`}
                 >
-                  {copiedAcc ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                  {copiedAcc ? 'Copied' : 'Copy'}
+                  <p className="font-extrabold">Official Bank / Wallet</p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">Upload TID + receipt screenshot</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentSource('WALLET_BALANCE')}
+                  className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
+                    paymentSource === 'WALLET_BALANCE'
+                      ? 'bg-emerald-400/15 border-emerald-400 text-white'
+                      : 'bg-[#020617] border-[#334155] text-slate-300'
+                  }`}
+                >
+                  <p className="font-extrabold flex items-center gap-1">
+                    <Wallet className="w-3.5 h-3.5 text-emerald-400" /> Wallet Balance
+                  </p>
+                  <p className="text-[10px] text-emerald-300 font-mono mt-0.5">
+                    Bal: {formatPkr(availableBalancePkr)}
+                  </p>
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  value={senderTitle}
-                  onChange={(e) => setSenderTitle(e.target.value)}
-                  placeholder="Your Sender Account Title *"
-                  className="h-9 px-3 rounded-lg bg-[#0F172A] border border-[#334155] text-white outline-none focus:border-emerald-400"
-                />
-                <input
-                  type="text"
-                  value={senderNumber}
-                  onChange={(e) => setSenderNumber(e.target.value)}
-                  placeholder="Your Sender Mobile / IBAN *"
-                  className="h-9 px-3 rounded-lg bg-[#0F172A] border border-[#334155] text-white outline-none focus:border-emerald-400"
-                />
-              </div>
+              {paymentSource === 'BANK_TRANSFER' && activeGateway && (
+                <div className="space-y-3 rounded-xl bg-[#020617] border border-[#334155] p-3">
+                  {gateways.length > 1 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {gateways.map((gw, idx) => (
+                        <button
+                          key={`${gw.accountNumberOrIBAN}_${idx}`}
+                          type="button"
+                          onClick={() => setSelectedGatewayIdx(idx)}
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer ${
+                            idx === selectedGatewayIdx
+                              ? 'bg-emerald-400 text-[#020617] border-emerald-400'
+                              : 'bg-[#0F172A] text-slate-300 border-[#334155]'
+                          }`}
+                        >
+                          {gw.bankName || gw.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
-              <input
-                type="text"
-                value={tid}
-                onChange={(e) => setTid(e.target.value)}
-                placeholder="Transaction ID (TID / Reference) *"
-                className="w-full h-9 px-3 rounded-lg bg-[#0F172A] border border-[#334155] text-white font-mono outline-none focus:border-emerald-400"
-              />
+                  <div className="flex items-center justify-between gap-2 bg-[#0F172A] border border-emerald-400/30 rounded-lg p-2.5">
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-bold text-emerald-400">{activeGateway.bankName}</p>
+                      <p className="text-xs font-extrabold text-white truncate">
+                        {activeGateway.accountTitle}
+                      </p>
+                      <p className="text-xs font-mono text-slate-200">{activeGateway.accountNumberOrIBAN}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyAccount}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#1E293B] border border-[#334155] text-[10px] font-bold text-emerald-300 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {copiedAcc ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      {copiedAcc ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
 
-              <label className="w-full h-9 rounded-lg bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-white font-bold flex items-center justify-center gap-2 cursor-pointer">
-                <Upload className="w-3.5 h-3.5 text-emerald-400" />
-                {proofName ? `Receipt: ${proofName}` : 'Upload Payment Screenshot *'}
-                <input type="file" accept="image/*" onChange={(e) => void handleReceipt(e)} className="hidden" />
-              </label>
-            </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      value={senderTitle}
+                      onChange={(e) => setSenderTitle(e.target.value)}
+                      placeholder="Your Sender Account Title *"
+                      className="h-9 px-3 rounded-lg bg-[#0F172A] border border-[#334155] text-white outline-none focus:border-emerald-400"
+                    />
+                    <input
+                      type="text"
+                      value={senderNumber}
+                      onChange={(e) => setSenderNumber(e.target.value)}
+                      placeholder="Your Sender Mobile / IBAN *"
+                      className="h-9 px-3 rounded-lg bg-[#0F172A] border border-[#334155] text-white outline-none focus:border-emerald-400"
+                    />
+                  </div>
+
+                  <input
+                    type="text"
+                    value={tid}
+                    onChange={(e) => setTid(e.target.value)}
+                    placeholder="Transaction ID (TID / Reference) *"
+                    className="w-full h-9 px-3 rounded-lg bg-[#0F172A] border border-[#334155] text-white font-mono outline-none focus:border-emerald-400"
+                  />
+
+                  <label className="w-full h-9 rounded-lg bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-white font-bold flex items-center justify-center gap-2 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                    {proofName ? `Receipt: ${proofName}` : 'Upload Payment Screenshot *'}
+                    <input type="file" accept="image/*" onChange={(e) => void handleReceipt(e)} className="hidden" />
+                  </label>
+                </div>
+              )}
+            </>
           )}
 
           {error && (
@@ -2278,13 +2484,21 @@ const EscrowDealPaymentModal: React.FC<{
             type="button"
             disabled={submitting}
             onClick={() => void handleSubmit()}
-            className="flex-1 h-10 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-[#020617] font-extrabold text-xs cursor-pointer"
+            className={`flex-1 h-10 rounded-xl disabled:opacity-50 text-[#020617] font-extrabold text-xs cursor-pointer ${
+              isSellerRequestMode
+                ? 'bg-cyan-400 hover:bg-cyan-300'
+                : 'bg-emerald-400 hover:bg-emerald-300'
+            }`}
           >
             {submitting
-              ? 'Creating Escrow Deal...'
-              : paymentSource === 'WALLET_BALANCE'
-                ? `Pay ${formatPkr(breakdown.totalBuyerPaidPKR)} from Wallet`
-                : `Submit Escrow Payment (${formatPkr(breakdown.totalBuyerPaidPKR)})`}
+              ? isSellerRequestMode
+                ? 'Sending Deal Request...'
+                : 'Creating Escrow Deal...'
+              : isSellerRequestMode
+                ? '📩 Send Safe Deal Request to Buyer'
+                : paymentSource === 'WALLET_BALANCE'
+                  ? `Pay ${formatPkr(breakdown.totalBuyerPaidPKR)} from Wallet`
+                  : `Submit Escrow Payment (${formatPkr(breakdown.totalBuyerPaidPKR)})`}
           </button>
         </div>
       </div>
@@ -2305,6 +2519,7 @@ const EscrowDealRoomModal: React.FC<{
   currentUserRoleBadge?: UserRoleBadgeInfo;
   presenceMap: Record<string, UserPresenceInfo>;
   existingReview?: SellerReview;
+  onPayAwaitingDeal: (deal: EscrowDeal) => void;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }> = ({
@@ -2318,19 +2533,22 @@ const EscrowDealRoomModal: React.FC<{
   currentUserRoleBadge,
   presenceMap,
   existingReview,
+  onPayAwaitingDeal,
   onClose,
   onNotify,
 }) => {
-  const isBuyer = deal.buyerUid === currentUid;
   const isSeller =
     deal.sellerUid === currentUid ||
     (currentUserEmail.length > 0 && deal.sellerEmail.toLowerCase() === currentUserEmail);
+  const isBuyer =
+    !isSeller &&
+    (deal.buyerUid === currentUid ||
+      (currentUserEmail.length > 0 && deal.buyerEmail.toLowerCase() === currentUserEmail));
 
   const buyerHasPaidEscrow =
     deal.status === 'ESCROW_HELD' ||
     deal.status === 'DELIVERED' ||
-    deal.status === 'COMPLETED' ||
-    deal.totalBuyerPaidPKR > 0;
+    deal.status === 'COMPLETED';
 
   const buyerRoleBadge =
     isBuyer && currentUserRoleBadge
@@ -2594,42 +2812,42 @@ const EscrowDealRoomModal: React.FC<{
             </div>
           </div>
 
-          {/* Summary Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {/* Summary Strip (Clean 5% User-Focused Breakdown) */}
+          <div className="grid grid-cols-3 gap-2">
             <div className="rounded-xl bg-[#020617] border border-white/[0.08] p-2.5">
               <p className="text-[10px] text-slate-400">Deal Price</p>
               <p className="font-mono font-extrabold text-white">{formatPkr(deal.askingPricePKR)}</p>
             </div>
             <div className="rounded-xl bg-[#020617] border border-white/[0.08] p-2.5">
               <p className="text-[10px] text-slate-400">
-                Buyer Paid (+{deal.buyerFeePct ?? 5}%)
+                {isBuyer ? `Total (+${deal.buyerFeePct ?? 5}% Fee)` : `Escrow Fee (${deal.sellerFeePct ?? 5}%)`}
               </p>
-              <p className="font-mono font-extrabold text-cyan-300">{formatPkr(deal.totalBuyerPaidPKR)}</p>
+              <p className="font-mono font-extrabold text-cyan-300">
+                {isBuyer ? formatPkr(deal.totalBuyerPaidPKR) : `-${formatPkr(deal.sellerFeePKR)}`}
+              </p>
             </div>
             <div className="rounded-xl bg-[#020617] border border-white/[0.08] p-2.5">
               <p className="text-[10px] text-slate-400">
-                Seller Gets (-{deal.sellerFeePct ?? 5}%)
+                {isBuyer ? 'Buyer Status' : `Seller Gets (-${deal.sellerFeePct ?? 5}%)`}
               </p>
-              <p className="font-mono font-extrabold text-emerald-400">{formatPkr(deal.sellerNetPayoutPKR)}</p>
-            </div>
-            <div className="rounded-xl bg-[#020617] border border-white/[0.08] p-2.5">
-              <p className="text-[10px] text-slate-400">
-                Escrow Fee ({Math.round(((deal.buyerFeePct ?? 5) + (deal.sellerFeePct ?? 5)) * 100) / 100}%)
+              <p className="font-mono font-extrabold text-emerald-400">
+                {isBuyer ? badge.label.split(' ')[0] : formatPkr(deal.sellerNetPayoutPKR)}
               </p>
-              <p className="font-mono font-extrabold text-amber-300">{formatPkr(deal.adminCommissionPKR)}</p>
             </div>
           </div>
 
           <div className="rounded-xl bg-[#020617] border border-white/[0.07] p-3 text-[11px] space-y-1.5 text-slate-300">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 flex-wrap">
-                <strong className="text-white">Buyer:</strong> {deal.buyerName} ({deal.buyerEmail})
+                <strong className="text-white">Buyer:</strong> {deal.buyerName} (
+                {deal.buyerEmail || deal.buyerUid || 'Invited Buyer'})
                 <RoleBadgePill badge={buyerRoleBadge} short />
-                <PresencePill info={presenceMap[deal.buyerUid]} />
+                {deal.buyerUid && <PresencePill info={presenceMap[deal.buyerUid]} />}
               </span>
               <span className="text-slate-600">•</span>
               <span className="inline-flex items-center gap-1.5 flex-wrap">
-                <strong className="text-white">Seller:</strong> {deal.sellerName} ({deal.sellerEmail})
+                <strong className="text-white">Seller:</strong> {deal.sellerName} (
+                {deal.sellerEmail || deal.sellerUid || 'Seller'})
                 <RoleBadgePill badge={sellerRoleBadge} short />
                 {deal.sellerUid && <PresencePill info={presenceMap[deal.sellerUid]} />}
               </span>
@@ -2650,6 +2868,33 @@ const EscrowDealRoomModal: React.FC<{
               </div>
             )}
           </div>
+
+          {/* AWAITING_BUYER_PAYMENT Call-to-Action */}
+          {deal.status === 'AWAITING_BUYER_PAYMENT' && (
+            isBuyer ? (
+              <div className="rounded-xl bg-amber-500/15 border border-amber-400/55 p-3.5 space-y-2.5">
+                <p className="text-xs font-extrabold text-amber-200 flex items-center gap-1.5">
+                  <Lock className="w-4 h-4 text-amber-300" />
+                  Seller ne Safe Deal Request bheji hai — Payment Lock Karein
+                </p>
+                <p className="text-[11px] text-slate-200 leading-relaxed">
+                  Aapki payment Admin Escrow mein mehfooz rahegi jab tak Seller delivery na kar de aur aap Approve na karein.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onPayAwaitingDeal(deal)}
+                  className="w-full h-10 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#020617] font-black text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  🔒 Pay &amp; Lock Escrow ({formatPkr(deal.totalBuyerPaidPKR)})
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-400/40 px-3.5 py-2.5 text-[11px] font-semibold text-amber-100">
+                ⏳ <strong className="text-amber-300">Waiting for Buyer Payment:</strong> Buyer ko deal request bhej di gayi hai. Jaise hi Buyer payment lock karega, aapko notification mil jayegi — tab aap delivery start karenge.
+              </div>
+            )
+          )}
 
           {/* Conditional Physical Delivery Address + 3-Step Live Courier Tracking Bar (ONLY for isPhysical === true) */}
           {deal.isPhysical && (

@@ -1796,6 +1796,7 @@ export interface MarketplaceListing {
 }
 
 export type EscrowDealStatus =
+  | 'AWAITING_BUYER_PAYMENT'
   | 'PAYMENT_VERIFYING'
   | 'ESCROW_HELD'
   | 'DELIVERED'
@@ -1985,6 +1986,19 @@ export interface AuctionWinnerClaimDetails {
   submittedAtMillis?: number;
 }
 
+export interface AuctionPrizeTier {
+  rank: number;
+  title: string;
+  prizeName?: string;
+  prizeValuePKR: number;
+  imageUrl?: string;
+  winnerName?: string;
+  winnerId?: string;
+  winnerUid?: string;
+  winningBidAmount?: number;
+  winnerClaimDetails?: AuctionWinnerClaimDetails;
+}
+
 export interface AuctionItem {
   id: string;
   title: string;
@@ -1992,6 +2006,12 @@ export interface AuctionItem {
   prizeName: string;
   prizeValuePKR: number;
   imageUrl?: string;
+  prizes?: AuctionPrizeTier[];
+  winners?: AuctionPrizeTier[];
+  winnerCount?: number;
+  winnerUids?: string[];
+  winnerClaims?: Record<string, AuctionWinnerClaimDetails>;
+  comboPackDiscountPercent?: number;
   mode: AuctionMode;
   status: AuctionStatus;
   entryFeePKR: number;
