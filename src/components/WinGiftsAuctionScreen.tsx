@@ -267,17 +267,52 @@ export interface WinGiftsAuctionScreenProps {
 
 type FilterTab = 'ALL' | AuctionMode | 'MY_BIDS';
 
-function formatRemainingTime(endsAtMillis: number | undefined, nowMs: number): {
+function isAuctionEndedOrComplete(auction?: {
+  status?: string;
+  targetBidCount?: number;
+  totalBids?: number;
+}): boolean {
+  if (!auction) return false;
+  const st = (auction.status || '').trim().toUpperCase();
+  if (['ENDED', 'SETTLED', 'CLOSED', 'COMPLETED', 'CANCELLED', 'CANCELED'].includes(st)) {
+    return true;
+  }
+  if (
+    typeof auction.targetBidCount === 'number' &&
+    auction.targetBidCount > 0 &&
+    typeof auction.totalBids === 'number' &&
+    auction.totalBids >= auction.targetBidCount
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function formatRemainingTime(
+  endsAtMillis: number | undefined,
+  nowMs: number,
+  auction?: {
+    status?: string;
+    targetBidCount?: number;
+    totalBids?: number;
+  }
+): {
   text: string;
   isFinalMinute: boolean;
   isExpired: boolean;
 } {
+  // Whenever an auction's status is ENDED, SETTLED, CLOSED, or COMPLETED (or its target bid count has reached 100%),
+  // immediately stop the live countdown interval and display 00:00:00 (or "Ended") instead of continuing to count down.
+  if (isAuctionEndedOrComplete(auction)) {
+    return { text: '00:00:00', isFinalMinute: false, isExpired: true };
+  }
+
   if (!endsAtMillis) {
     return { text: 'Count-Based', isFinalMinute: false, isExpired: false };
   }
   const diff = Math.max(0, Math.floor((endsAtMillis - nowMs) / 1000));
   if (diff <= 0) {
-    return { text: 'Ended', isFinalMinute: false, isExpired: true };
+    return { text: '00:00:00', isFinalMinute: false, isExpired: true };
   }
   const days = Math.floor(diff / 86400);
   const hours = Math.floor((diff % 86400) / 3600);
@@ -316,10 +351,20 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
   // Live auction bids map for real-time private bid status badge evaluation
   const [auctionAllBidsMap, setAuctionAllBidsMap] = useState<Record<string, Array<{ bidAmount: number; userId: string }>>>({});
 
+  // Countdown timer interval: immediately stops ticking if all auctions are ended, closed, settled, or 100% target reached
   useEffect(() => {
+    const hasLiveTickingAuction = auctions.some((a) => {
+      if (isAuctionEndedOrComplete(a)) return false;
+      return Boolean(a.endsAtMillis && a.endsAtMillis > Date.now());
+    });
+
+    if (auctions.length > 0 && !hasLiveTickingAuction) {
+      return;
+    }
+
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [auctions]);
 
   useEffect(() => {
     const unsubAuctions = observeLiveAuctions(setAuctions);
@@ -893,15 +938,24 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
       ) : (
         <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
           {visibleAuctions.map((auction) => {
-            const timer = formatRemainingTime(auction.endsAtMillis, nowMs);
+            const isEndedStatus = [
+              'ENDED',
+              'SETTLED',
+              'CLOSED',
+              'COMPLETED',
+              'CANCELLED',
+              'CANCELED',
+            ].includes((auction.status || '').toUpperCase());
+            const isTargetReached = Boolean(
+              auction.targetBidCount &&
+                auction.targetBidCount > 0 &&
+                auction.totalBids >= auction.targetBidCount
+            );
             const countPct = auction.targetBidCount
               ? Math.min(100, Math.round((auction.totalBids / auction.targetBidCount) * 100))
               : 0;
-            const isTargetReached = auction.targetBidCount ? auction.totalBids >= auction.targetBidCount : false;
-            const isClosed =
-              auction.status !== 'LIVE' ||
-              timer.isExpired ||
-              (auction.endsAtMillis && timer.isExpired && (!auction.targetBidCount || isTargetReached));
+            const timer = formatRemainingTime(auction.endsAtMillis, nowMs, auction);
+            const isClosed = isEndedStatus || isTargetReached || timer.isExpired;
 
             const hasEntered = enteredAuctionIds.has(auction.id);
             const userAuctionBids = myBids.filter((b) => b.auctionId === auction.id);
@@ -1087,23 +1141,42 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                     </div>
 
                     {/* Live Countdown Timer */}
-                    {auction.endsAtMillis && (
+                    {(auction.endsAtMillis || isClosed) && (
                       <div
-                        className={`rounded-xl border px-3 py-2 flex items-center justify-between text-xs ${
-                          timer.isFinalMinute && auction.mode === 'SNIPER_2H'
-                            ? 'bg-red-500/15 border-red-400/55 text-red-200 animate-pulse'
-                            : 'bg-[#020617] border-white/[0.08] text-slate-200'
+                        className={`rounded-xl border px-3 py-2 flex items-center justify-between text-xs transition-colors ${
+                          timer.isExpired || isClosed
+                            ? 'bg-slate-900/60 border-slate-700/40 text-slate-400'
+                            : timer.isFinalMinute && auction.mode === 'SNIPER_2H'
+                              ? 'bg-red-500/15 border-red-400/55 text-red-200 animate-pulse'
+                              : 'bg-[#020617] border-white/[0.08] text-slate-200'
                         }`}
                       >
                         <span className="inline-flex items-center gap-1.5 text-[11px] font-bold">
-                          <Clock className="w-3.5 h-3.5 text-amber-300" />
-                          {timer.isFinalMinute && auction.mode === 'SNIPER_2H'
-                            ? '⚡ Anti-Snipe (+1m on bid!)'
-                            : 'Time Left'}
+                          <Clock
+                            className={`w-3.5 h-3.5 ${
+                              timer.isExpired || isClosed ? 'text-slate-500' : 'text-amber-300'
+                            }`}
+                          />
+                          {timer.isExpired || isClosed
+                            ? 'Auction Ended'
+                            : timer.isFinalMinute && auction.mode === 'SNIPER_2H'
+                              ? '⚡ Anti-Snipe (+1m on bid!)'
+                              : 'Time Left'}
                         </span>
-                        <span className="font-mono font-black tabular-nums text-white">
-                          {timer.text}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {(timer.isExpired || isClosed) && (
+                            <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                              Ended
+                            </span>
+                          )}
+                          <span
+                            className={`font-mono font-black tabular-nums ${
+                              timer.isExpired || isClosed ? 'text-slate-400' : 'text-white'
+                            }`}
+                          >
+                            {timer.isExpired || isClosed ? '00:00:00' : timer.text}
+                          </span>
+                        </div>
                       </div>
                     )}
 
@@ -1118,8 +1191,12 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                       {auction.targetBidCount && (
                         <div className="h-2 rounded-full bg-[#1E293B] overflow-hidden border border-white/10">
                           <div
-                            className="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all"
-                            style={{ width: `${countPct}%` }}
+                            className={`h-full rounded-full transition-all ${
+                              isClosed
+                                ? 'bg-emerald-400'
+                                : 'bg-gradient-to-r from-amber-400 to-emerald-400'
+                            }`}
+                            style={{ width: `${isClosed ? 100 : countPct}%` }}
                           />
                         </div>
                       )}
