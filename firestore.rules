@@ -35,7 +35,7 @@ service cloud.firestore {
         || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
         || (isSignedIn()
             && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'admin');
     }
 
     function isSelf(uid) {
@@ -432,8 +432,18 @@ service cloud.firestore {
         // 1. Live bid metadata update (atomic with auctionBids creation)
         (isSignedIn()
           && (!('status' in resource.data)
-              || resource.data.status in ['LIVE', 'live', 'ACTIVE', 'active', 'OPEN', 'open'])
-          && (!('lastBidderUid' in request.resource.data.diff(resource.data).affectedKeys())
+              || !(resource.data.status is string)
+              || !(resource.data.status.upper() in [
+                'ENDED',
+                'CLOSED',
+                'COMPLETED',
+                'SETTLED',
+                'CANCELLED',
+                'CANCELED',
+                'UPCOMING',
+                'SCHEDULED'
+              ]))
+          && (!('lastBidderUid' in request.resource.data)
               || request.resource.data.lastBidderUid == request.auth.uid)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'totalBids',

@@ -600,25 +600,54 @@ export async function placeAuctionBid(params: {
     await batch.commit();
   } catch (err) {
     const code = (err as { code?: string } | null)?.code || '';
-    if (code === 'permission-denied' && mirrorUpdates.length > 0) {
-      // Retry core atomic batch without optional mirror docs so legacy mirror fields cannot block bids
-      const coreBatch = writeBatch(db);
+    if (code === 'permission-denied') {
+      // Retry essential atomic batch (wallet + bid + auction) without optional bidNumbers/mirrors
+      const essentialBatch = writeBatch(db);
       if (typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal)) {
-        coreBatch.update(walletRef, walletPayload);
+        essentialBatch.update(walletRef, walletPayload);
       }
-      coreBatch.set(bidRef, bidPayload);
-      coreBatch.set(bidNumberRef, bidNumberPayload);
-      coreBatch.update(auctionRef, auctionUpdate);
-      await coreBatch.commit();
-      await Promise.allSettled(
-        mirrorUpdates.map((m) =>
-          updateDoc(m.ref, {
-            balancePKR: m.nextBal,
-            lastAuctionBidId: bidId,
-            updatedAt: serverTimestamp(),
-          })
-        )
-      );
+      essentialBatch.set(bidRef, bidPayload);
+      essentialBatch.update(auctionRef, auctionUpdate);
+      try {
+        await essentialBatch.commit();
+        await Promise.allSettled([
+          setDoc(bidNumberRef, bidNumberPayload),
+          ...mirrorUpdates.map((m) =>
+            updateDoc(m.ref, {
+              balancePKR: m.nextBal,
+              lastAuctionBidId: bidId,
+              updatedAt: serverTimestamp(),
+            })
+          ),
+        ]);
+      } catch (essentialErr) {
+        // Fallback: commit wallet + bid atomically and attempt auction counter separately
+        const bidOnlyBatch = writeBatch(db);
+        if (typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal)) {
+          bidOnlyBatch.update(walletRef, walletPayload);
+        }
+        bidOnlyBatch.set(bidRef, bidPayload);
+        try {
+          await bidOnlyBatch.commit();
+          await Promise.allSettled([
+            updateDoc(auctionRef, auctionUpdate),
+            setDoc(bidNumberRef, bidNumberPayload),
+            ...mirrorUpdates.map((m) =>
+              updateDoc(m.ref, {
+                balancePKR: m.nextBal,
+                lastAuctionBidId: bidId,
+                updatedAt: serverTimestamp(),
+              })
+            ),
+          ]);
+        } catch (finalErr) {
+          const fErr = finalErr as { code?: string; message?: string } | null;
+          const eErr = essentialErr as { message?: string } | null;
+          throw new Error(
+            `${fErr?.message || eErr?.message || 'Permission denied'} (auction:${auction.id}, uid:${uid})`
+          );
+        }
+      }
     } else {
       throw err;
     }
@@ -794,26 +823,52 @@ export async function placeAuctionComboBids(params: {
     await batch.commit();
   } catch (err) {
     const code = (err as { code?: string } | null)?.code || '';
-    if (code === 'permission-denied' && mirrorUpdates.length > 0) {
-      const coreBatch = writeBatch(db);
+    if (code === 'permission-denied') {
+      const essentialBatch = writeBatch(db);
       if (typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal)) {
-        coreBatch.update(walletRef, walletPayload);
+        essentialBatch.update(walletRef, walletPayload);
       }
-      bidPayloads.forEach((item) => {
-        coreBatch.set(item.bidRef, item.payload);
-        coreBatch.set(item.bidNumberRef, item.numberPayload);
-      });
-      coreBatch.update(auctionRef, auctionUpdate);
-      await coreBatch.commit();
-      await Promise.allSettled(
-        mirrorUpdates.map((m) =>
-          updateDoc(m.ref, {
-            balancePKR: m.nextBal,
-            lastAuctionBidId: lastBidId,
-            updatedAt: serverTimestamp(),
-          })
-        )
-      );
+      bidPayloads.forEach((item) => essentialBatch.set(item.bidRef, item.payload));
+      essentialBatch.update(auctionRef, auctionUpdate);
+      try {
+        await essentialBatch.commit();
+        await Promise.allSettled([
+          ...bidPayloads.map((item) => setDoc(item.bidNumberRef, item.numberPayload)),
+          ...mirrorUpdates.map((m) =>
+            updateDoc(m.ref, {
+              balancePKR: m.nextBal,
+              lastAuctionBidId: lastBidId,
+              updatedAt: serverTimestamp(),
+            })
+          ),
+        ]);
+      } catch (essentialErr) {
+        const bidOnlyBatch = writeBatch(db);
+        if (typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal)) {
+          bidOnlyBatch.update(walletRef, walletPayload);
+        }
+        bidPayloads.forEach((item) => bidOnlyBatch.set(item.bidRef, item.payload));
+        try {
+          await bidOnlyBatch.commit();
+          await Promise.allSettled([
+            updateDoc(auctionRef, auctionUpdate),
+            ...bidPayloads.map((item) => setDoc(item.bidNumberRef, item.numberPayload)),
+            ...mirrorUpdates.map((m) =>
+              updateDoc(m.ref, {
+                balancePKR: m.nextBal,
+                lastAuctionBidId: lastBidId,
+                updatedAt: serverTimestamp(),
+              })
+            ),
+          ]);
+        } catch (finalErr) {
+          const fErr = finalErr as { message?: string } | null;
+          const eErr = essentialErr as { message?: string } | null;
+          throw new Error(
+            `${fErr?.message || eErr?.message || 'Permission denied'} (auction:${auction.id}, uid:${uid})`
+          );
+        }
+      }
     } else {
       throw err;
     }
