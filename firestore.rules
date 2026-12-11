@@ -423,7 +423,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 3-MODE LIVE AUCTIONS (WIN GIFTS / BOLI) — Whole Integers 1..500 Only
+    // 3-MODE LIVE AUCTIONS (WIN GIFTS / BOLI) — Whole Integers Only
     // =========================================================================
     match /auctions/{auctionId} {
       allow read, write: if isAdmin();
@@ -431,10 +431,15 @@ service cloud.firestore {
       allow update: if
         // 1. Live bid metadata update (atomic with auctionBids creation)
         (isSignedIn()
-          && resource.data.status == 'LIVE'
+          && (!('status' in resource.data)
+              || resource.data.status in ['LIVE', 'live', 'ACTIVE', 'active', 'OPEN', 'open'])
+          && (!('lastBidderUid' in request.resource.data.diff(resource.data).affectedKeys())
+              || request.resource.data.lastBidderUid == request.auth.uid)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'totalBids',
             'totalBidCount',
+            'totalBidsCount',
+            'bidsCount',
             'participantCount',
             'lastBidId',
             'lastBidAt',
@@ -469,6 +474,35 @@ service cloud.firestore {
               .affectedKeys().hasOnly([request.auth.uid]));
       allow create, delete: if false;
 
+      match /bids/{bidId} {
+        allow read, write: if isAdmin();
+        allow get, list: if isSignedIn()
+          && (resource.data.userId == request.auth.uid
+              || resource.data.ownerUid == request.auth.uid
+              || resource.data.uid == request.auth.uid);
+        allow create: if isSignedIn()
+          && (request.resource.data.userId == request.auth.uid
+              || request.resource.data.uid == request.auth.uid)
+          && (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid)
+          && request.resource.data.bidAmount is int
+          && request.resource.data.bidAmount >= 1
+          && request.resource.data.bidAmount <= 1000000;
+        allow update, delete: if false;
+      }
+
+      match /bidNumbers/{bidId} {
+        allow read, write: if isAdmin();
+        allow get, list: if isSignedIn() && resource.data.auctionId == auctionId;
+        allow create: if isSignedIn()
+          && exists(/databases/$(database)/documents/auctions/$(auctionId))
+          && request.resource.data.keys().hasOnly(['auctionId', 'bidAmount', 'createdAt'])
+          && request.resource.data.auctionId == auctionId
+          && request.resource.data.bidAmount is int
+          && request.resource.data.bidAmount >= 1
+          && request.resource.data.bidAmount <= 1000000;
+        allow update, delete: if false;
+      }
+
       match /winnerClaims/{claimUid} {
         allow read, write: if isAdmin();
         allow get: if isSelf(claimUid);
@@ -491,20 +525,21 @@ service cloud.firestore {
         && (resource.data.userId == request.auth.uid
             || resource.data.ownerUid == request.auth.uid
             || resource.data.uid == request.auth.uid);
-      // Unlimited integer-only (1..500) bids per user
+      // Unlimited integer-only whole-number bids per user
       allow create: if isSignedIn()
         && request.resource.data.userId == request.auth.uid
         && (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid)
         && nonEmptyStr(request.resource.data.auctionId, 2, 128)
+        && exists(/databases/$(database)/documents/auctions/$(request.resource.data.auctionId))
         && (
           ('bidAmount' in request.resource.data
             && request.resource.data.bidAmount is int
             && request.resource.data.bidAmount >= 1
-            && request.resource.data.bidAmount <= 500)
+            && request.resource.data.bidAmount <= 1000000)
           || ('bidAmountPKR' in request.resource.data
             && request.resource.data.bidAmountPKR is int
             && request.resource.data.bidAmountPKR >= 1
-            && request.resource.data.bidAmountPKR <= 500)
+            && request.resource.data.bidAmountPKR <= 1000000)
         );
       allow update, delete: if false;
     }

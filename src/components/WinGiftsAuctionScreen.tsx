@@ -332,7 +332,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
     };
   }, [currentUid, isFirebaseUser]);
 
-  // Fetch all live auction active bids for real-time accuracy of user bid badges
+  // Fetch PII-free live auction bid numbers for real-time accuracy of user bid badges
   useEffect(() => {
     if (!isFirebaseUser || auctions.length === 0) return;
     const fetchAllBids = async () => {
@@ -341,15 +341,21 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
         if (liveAuctionIds.length === 0) return;
         const map: Record<string, Array<{ bidAmount: number; userId: string }>> = {};
         for (const auctionId of liveAuctionIds) {
-          const qBids = query(collection(db, 'auctionBids'), where('auctionId', '==', auctionId));
-          const snap = await getDocs(qBids);
-          map[auctionId] = snap.docs.map((d: { data: () => Record<string, unknown> }) => {
+          const qBidNums = query(
+            collection(db, 'auctions', auctionId, 'bidNumbers'),
+            where('auctionId', '==', auctionId)
+          );
+          const snap = await getDocs(qBidNums);
+          const rows = snap.docs.map((d: { data: () => Record<string, unknown> }) => {
             const data = d.data();
             return {
               bidAmount: Math.floor(Number(data.bidAmount) || 0),
-              userId: String(data.userId || data.ownerUid || ''),
+              userId: '',
             };
           });
+          if (rows.length > 0) {
+            map[auctionId] = rows;
+          }
         }
         setAuctionAllBidsMap(map);
       } catch {

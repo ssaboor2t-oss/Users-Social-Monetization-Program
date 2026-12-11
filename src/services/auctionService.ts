@@ -488,7 +488,8 @@ export async function placeAuctionBid(params: {
 
   const walletRef = doc(db, 'userWallets', uid);
   const walletSnap = await getDoc(walletRef);
-  const currentBal = walletSnap.exists() ? safeNum(walletSnap.data()?.balancePKR, 0) : 0;
+  const rawWalletBal = walletSnap.exists() ? walletSnap.data()?.balancePKR : undefined;
+  const currentBal = walletSnap.exists() ? safeNum(rawWalletBal, 0) : 0;
   if (currentBal + 0.001 < totalDeductPKR) {
     throw new Error(
       `INSUFFICIENT_BALANCE: Available Rs. ${currentBal.toFixed(0)}, Required Rs. ${totalDeductPKR.toFixed(0)}.`
@@ -497,20 +498,29 @@ export async function placeAuctionBid(params: {
 
   const bidId = `bid_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const bidRef = doc(db, 'auctionBids', bidId);
+  const bidNumberRef = doc(db, 'auctions', auction.id, 'bidNumbers', bidId);
   const auctionRef = doc(db, 'auctions', auction.id);
 
   const cleanName = (params.userName || currentUser.displayName || 'Boss Member').trim().slice(0, 120);
   const cleanEmail = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
 
-  const nextBal = Math.max(0, Math.round((currentBal - totalDeductPKR) * 100) / 100);
+  const numericWalletBal =
+    typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal) ? rawWalletBal : currentBal;
+  const nextBal = Math.min(
+    numericWalletBal,
+    Math.max(0, Math.round((numericWalletBal - totalDeductPKR) * 100) / 100)
+  );
   const batch = writeBatch(db);
 
-  // 1. Atomic wallet deduction on userWallets + mirrored balance docs
-  batch.update(walletRef, {
+  // 1. Atomic wallet deduction on userWallets + mirrored numeric balance docs
+  const walletPayload = {
     balancePKR: nextBal,
     lastAuctionBidId: bidId,
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal)) {
+    batch.update(walletRef, walletPayload);
+  }
 
   const mirrorRefs = [
     doc(db, 'wallets', uid),
@@ -519,20 +529,26 @@ export async function placeAuctionBid(params: {
     doc(db, 'userAccounts', `usr_${uid}`),
   ];
   const mirrorSnaps = await Promise.all(mirrorRefs.map((ref) => getDoc(ref).catch(() => null)));
+  const mirrorUpdates: Array<{ ref: typeof walletRef; nextBal: number }> = [];
   mirrorSnaps.forEach((snap, idx) => {
     if (!snap || !snap.exists()) return;
-    const mBal = safeNum(snap.data()?.balancePKR, -1);
-    if (mBal >= totalDeductPKR - 0.001) {
+    const rawMBal = snap.data()?.balancePKR;
+    if (typeof rawMBal === 'number' && Number.isFinite(rawMBal) && rawMBal >= totalDeductPKR - 0.001) {
+      const nextMirrorBal = Math.min(
+        rawMBal,
+        Math.max(0, Math.round((rawMBal - totalDeductPKR) * 100) / 100)
+      );
+      mirrorUpdates.push({ ref: mirrorRefs[idx], nextBal: nextMirrorBal });
       batch.update(mirrorRefs[idx], {
-        balancePKR: Math.max(0, Math.round((mBal - totalDeductPKR) * 100) / 100),
+        balancePKR: nextMirrorBal,
         lastAuctionBidId: bidId,
         updatedAt: serverTimestamp(),
       });
     }
   });
 
-  // 2. Create immutable integer-only auctionBid document
-  batch.set(bidRef, {
+  // 2. Create immutable integer-only auctionBid document + PII-free bidNumbers entry
+  const bidPayload = {
     auctionId: auction.id,
     auctionTitle: auction.title.slice(0, 180),
     mode: auction.mode,
@@ -546,7 +562,15 @@ export async function placeAuctionBid(params: {
     totalChargedPKR: totalDeductPKR,
     status: 'ACTIVE',
     createdAt: serverTimestamp(),
-  });
+  };
+  batch.set(bidRef, bidPayload);
+
+  const bidNumberPayload = {
+    auctionId: auction.id,
+    bidAmount,
+    createdAt: serverTimestamp(),
+  };
+  batch.set(bidNumberRef, bidNumberPayload);
 
   // 3. Increment auction totalBids (+ anti-snipe +60s in final 60s for SNIPER_2H)
   let extendedBy60s = false;
@@ -572,7 +596,33 @@ export async function placeAuctionBid(params: {
   }
   batch.update(auctionRef, auctionUpdate);
 
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code || '';
+    if (code === 'permission-denied' && mirrorUpdates.length > 0) {
+      // Retry core atomic batch without optional mirror docs so legacy mirror fields cannot block bids
+      const coreBatch = writeBatch(db);
+      if (typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal)) {
+        coreBatch.update(walletRef, walletPayload);
+      }
+      coreBatch.set(bidRef, bidPayload);
+      coreBatch.set(bidNumberRef, bidNumberPayload);
+      coreBatch.update(auctionRef, auctionUpdate);
+      await coreBatch.commit();
+      await Promise.allSettled(
+        mirrorUpdates.map((m) =>
+          updateDoc(m.ref, {
+            balancePKR: m.nextBal,
+            lastAuctionBidId: bidId,
+            updatedAt: serverTimestamp(),
+          })
+        )
+      );
+    } else {
+      throw err;
+    }
+  }
   return { bidId, extendedBy60s, deductedPKR: totalDeductPKR };
 }
 
@@ -628,7 +678,8 @@ export async function placeAuctionComboBids(params: {
 
   const walletRef = doc(db, 'userWallets', uid);
   const walletSnap = await getDoc(walletRef);
-  const currentBal = walletSnap.exists() ? safeNum(walletSnap.data()?.balancePKR, 0) : 0;
+  const rawWalletBal = walletSnap.exists() ? walletSnap.data()?.balancePKR : undefined;
+  const currentBal = walletSnap.exists() ? safeNum(rawWalletBal, 0) : 0;
   if (currentBal + 0.001 < totalDeductPKR) {
     throw new Error(
       `INSUFFICIENT_BALANCE: Available Rs. ${currentBal.toFixed(0)}, Required Rs. ${totalDeductPKR.toFixed(0)}.`
@@ -642,14 +693,22 @@ export async function placeAuctionComboBids(params: {
   const cleanName = (params.userName || currentUser.displayName || 'Boss Member').trim().slice(0, 120);
   const cleanEmail = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
 
-  const nextBal = Math.max(0, Math.round((currentBal - totalDeductPKR) * 100) / 100);
+  const numericWalletBal =
+    typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal) ? rawWalletBal : currentBal;
+  const nextBal = Math.min(
+    numericWalletBal,
+    Math.max(0, Math.round((numericWalletBal - totalDeductPKR) * 100) / 100)
+  );
   const batch = writeBatch(db);
 
-  batch.update(walletRef, {
+  const walletPayload = {
     balancePKR: nextBal,
     lastAuctionBidId: lastBidId,
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal)) {
+    batch.update(walletRef, walletPayload);
+  }
 
   const mirrorRefs = [
     doc(db, 'wallets', uid),
@@ -658,12 +717,18 @@ export async function placeAuctionComboBids(params: {
     doc(db, 'userAccounts', `usr_${uid}`),
   ];
   const mirrorSnaps = await Promise.all(mirrorRefs.map((ref) => getDoc(ref).catch(() => null)));
+  const mirrorUpdates: Array<{ ref: typeof walletRef; nextBal: number }> = [];
   mirrorSnaps.forEach((snap, idx) => {
     if (!snap || !snap.exists()) return;
-    const mBal = safeNum(snap.data()?.balancePKR, -1);
-    if (mBal >= totalDeductPKR - 0.001) {
+    const rawMBal = snap.data()?.balancePKR;
+    if (typeof rawMBal === 'number' && Number.isFinite(rawMBal) && rawMBal >= totalDeductPKR - 0.001) {
+      const nextMirrorBal = Math.min(
+        rawMBal,
+        Math.max(0, Math.round((rawMBal - totalDeductPKR) * 100) / 100)
+      );
+      mirrorUpdates.push({ ref: mirrorRefs[idx], nextBal: nextMirrorBal });
       batch.update(mirrorRefs[idx], {
-        balancePKR: Math.max(0, Math.round((mBal - totalDeductPKR) * 100) / 100),
+        balancePKR: nextMirrorBal,
         lastAuctionBidId: lastBidId,
         updatedAt: serverTimestamp(),
       });
@@ -671,8 +736,10 @@ export async function placeAuctionComboBids(params: {
   });
 
   const perBidRecordedFee = Math.round((comboBidsFeePKR / 3) * 100) / 100;
-  bidAmounts.forEach((num, idx) => {
-    batch.set(doc(db, 'auctionBids', bidIds[idx]), {
+  const bidPayloads = bidAmounts.map((num, idx) => ({
+    bidRef: doc(db, 'auctionBids', bidIds[idx]),
+    bidNumberRef: doc(db, 'auctions', auction.id, 'bidNumbers', bidIds[idx]),
+    payload: {
       auctionId: auction.id,
       auctionTitle: auction.title.slice(0, 180),
       mode: auction.mode,
@@ -688,7 +755,16 @@ export async function placeAuctionComboBids(params: {
       comboDiscountPercent: discountPercent,
       status: 'ACTIVE',
       createdAt: serverTimestamp(),
-    });
+    },
+    numberPayload: {
+      auctionId: auction.id,
+      bidAmount: num,
+      createdAt: serverTimestamp(),
+    },
+  }));
+  bidPayloads.forEach((item) => {
+    batch.set(item.bidRef, item.payload);
+    batch.set(item.bidNumberRef, item.numberPayload);
   });
 
   let extendedBy60s = false;
@@ -714,7 +790,34 @@ export async function placeAuctionComboBids(params: {
   }
   batch.update(auctionRef, auctionUpdate);
 
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code || '';
+    if (code === 'permission-denied' && mirrorUpdates.length > 0) {
+      const coreBatch = writeBatch(db);
+      if (typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal)) {
+        coreBatch.update(walletRef, walletPayload);
+      }
+      bidPayloads.forEach((item) => {
+        coreBatch.set(item.bidRef, item.payload);
+        coreBatch.set(item.bidNumberRef, item.numberPayload);
+      });
+      coreBatch.update(auctionRef, auctionUpdate);
+      await coreBatch.commit();
+      await Promise.allSettled(
+        mirrorUpdates.map((m) =>
+          updateDoc(m.ref, {
+            balancePKR: m.nextBal,
+            lastAuctionBidId: lastBidId,
+            updatedAt: serverTimestamp(),
+          })
+        )
+      );
+    } else {
+      throw err;
+    }
+  }
   return { bidIds, extendedBy60s, deductedPKR: totalDeductPKR, discountPercent };
 }
 
