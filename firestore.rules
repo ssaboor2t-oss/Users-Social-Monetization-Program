@@ -90,6 +90,24 @@ service cloud.firestore {
             + 0.01);
     }
 
+    // Allow Return Voucher balance update when credited from an ended auction
+    function isAuctionVoucherRefund(targetDocId) {
+      return isSignedIn()
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['returnVoucherBalancePKR', 'lastVoucherAuctionId', 'updatedAt'])
+        && request.resource.data.lastVoucherAuctionId is string
+        && request.resource.data.lastVoucherAuctionId.size() >= 3
+        && request.resource.data.lastVoucherAuctionId.size() <= 128
+        && exists(/databases/$(database)/documents/auctions/$(request.resource.data.lastVoucherAuctionId))
+        && (get(/databases/$(database)/documents/auctions/$(request.resource.data.lastVoucherAuctionId)).data.status in [
+              'ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled'
+            ]
+            || getAfter(/databases/$(database)/documents/auctions/$(request.resource.data.lastVoucherAuctionId)).data.status in [
+              'ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled'
+            ])
+        && nonNegNum(request.resource.data.returnVoucherBalancePKR);
+    }
+
     // Self balance update: users may NEVER increase their own balancePKR or returnVoucherBalancePKR
     function noSelfBalanceInflation() {
       return (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['balancePKR'])
@@ -233,7 +251,8 @@ service cloud.firestore {
         && request.resource.data.get('pendingBalancePKR', 0) == 0
         && request.resource.data.get('totalEarnedPKR', 0) == 0;
       allow update: if (isSelfDocId(uid) && noPrivilegeEscalation() && noSelfBalanceInflation())
-        || isBuyerSettlingEscrowCredit(uid);
+        || isBuyerSettlingEscrowCredit(uid)
+        || isAuctionVoucherRefund(uid);
       allow delete: if false;
     }
 
@@ -247,7 +266,8 @@ service cloud.firestore {
         && request.resource.data.get('pendingBalancePKR', 0) == 0
         && request.resource.data.get('totalEarnedPKR', 0) == 0;
       allow update: if (isSelfDocId(uid) && noPrivilegeEscalation() && noSelfBalanceInflation())
-        || isBuyerSettlingEscrowCredit(uid);
+        || isBuyerSettlingEscrowCredit(uid)
+        || isAuctionVoucherRefund(uid);
       allow delete: if false;
     }
 
@@ -447,9 +467,12 @@ service cloud.firestore {
               || request.resource.data.lastBidderUid == request.auth.uid)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'totalBids',
+            'exactBids',
+            'currentBids',
+            'bidsCount',
+            'bidCount',
             'totalBidCount',
             'totalBidsCount',
-            'bidsCount',
             'participantCount',
             'lastBidId',
             'lastBidAt',
@@ -481,15 +504,43 @@ service cloud.firestore {
               .hasOnly(['winnerClaims', 'updatedAt'])
           && request.resource.data.winnerClaims is map
           && request.resource.data.winnerClaims.diff(resource.data.get('winnerClaims', {}))
-              .affectedKeys().hasOnly([request.auth.uid]));
+              .affectedKeys().hasOnly([request.auth.uid]))
+        // 4. Auto-settlement when target count reached or endsAt expired
+        || (isSignedIn()
+          && (
+            (resource.data.get('targetBidCount', 0) > 0
+              && (
+                request.resource.data.get('totalBids', resource.data.get('totalBids', 0)) >= resource.data.targetBidCount
+                || resource.data.get('totalBids', 0) >= resource.data.targetBidCount
+              ))
+            || ('endsAt' in resource.data && resource.data.endsAt is timestamp && resource.data.endsAt <= request.time)
+          )
+          && request.resource.data.status in [
+            'ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled'
+          ]
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status',
+            'winnerName',
+            'winnerId',
+            'winnerUid',
+            'winningBidAmount',
+            'winners',
+            'winnerUids',
+            'vouchersDistributed',
+            'settledAt',
+            'settledBy',
+            'totalBids',
+            'exactBids',
+            'currentBids',
+            'bidsCount',
+            'totalBidsCount',
+            'updatedAt'
+          ]));
       allow create, delete: if false;
 
       match /bids/{bidId} {
         allow read, write: if isAdmin();
-        allow get, list: if isSignedIn()
-          && (resource.data.userId == request.auth.uid
-              || resource.data.ownerUid == request.auth.uid
-              || resource.data.uid == request.auth.uid);
+        allow get, list: if isSignedIn();
         allow create: if isSignedIn()
           && (request.resource.data.userId == request.auth.uid
               || request.resource.data.uid == request.auth.uid)
@@ -497,7 +548,10 @@ service cloud.firestore {
           && request.resource.data.bidAmount is int
           && request.resource.data.bidAmount >= 1
           && request.resource.data.bidAmount <= 1000000;
-        allow update, delete: if false;
+        allow update: if isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && request.resource.data.status in ['WON', 'LOST_REFUNDED_VOUCHER', 'CANCELLED', 'ACTIVE'];
+        allow delete: if false;
       }
 
       match /bidNumbers/{bidId} {
@@ -531,10 +585,7 @@ service cloud.firestore {
 
     match /auctionBids/{bidId} {
       allow read, write: if isAdmin();
-      allow get, list: if isSignedIn()
-        && (resource.data.userId == request.auth.uid
-            || resource.data.ownerUid == request.auth.uid
-            || resource.data.uid == request.auth.uid);
+      allow get, list: if isSignedIn();
       // Unlimited integer-only whole-number bids per user
       allow create: if isSignedIn()
         && request.resource.data.userId == request.auth.uid
@@ -551,7 +602,10 @@ service cloud.firestore {
             && request.resource.data.bidAmountPKR >= 1
             && request.resource.data.bidAmountPKR <= 1000000)
         );
-      allow update, delete: if false;
+      allow update: if isSignedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && request.resource.data.status in ['WON', 'LOST_REFUNDED_VOUCHER', 'CANCELLED', 'ACTIVE'];
+      allow delete: if false;
     }
 
     // =========================================================================

@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   increment,
   limit,
   onSnapshot,
@@ -498,6 +499,7 @@ export async function placeAuctionBid(params: {
 
   const bidId = `bid_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const bidRef = doc(db, 'auctionBids', bidId);
+  const subcollectionBidRef = doc(db, 'auctions', auction.id, 'bids', bidId);
   const bidNumberRef = doc(db, 'auctions', auction.id, 'bidNumbers', bidId);
   const auctionRef = doc(db, 'auctions', auction.id);
 
@@ -547,8 +549,9 @@ export async function placeAuctionBid(params: {
     }
   });
 
-  // 2. Create immutable integer-only auctionBid document + PII-free bidNumbers entry
+  // 2. Create immutable integer-only auctionBid document + subcollection bids + PII-free bidNumbers entry
   const bidPayload = {
+    id: bidId,
     auctionId: auction.id,
     auctionTitle: auction.title.slice(0, 180),
     mode: auction.mode,
@@ -564,6 +567,7 @@ export async function placeAuctionBid(params: {
     createdAt: serverTimestamp(),
   };
   batch.set(bidRef, bidPayload);
+  batch.set(subcollectionBidRef, bidPayload);
 
   const bidNumberPayload = {
     auctionId: auction.id,
@@ -572,10 +576,14 @@ export async function placeAuctionBid(params: {
   };
   batch.set(bidNumberRef, bidNumberPayload);
 
-  // 3. Increment auction totalBids (+ anti-snipe +60s in final 60s for SNIPER_2H)
+  // 3. Increment auction totalBids and exactBids (+ anti-snipe +60s in final 60s for SNIPER_2H)
   let extendedBy60s = false;
   const auctionUpdate: Record<string, unknown> = {
     totalBids: increment(1),
+    exactBids: increment(1),
+    currentBids: increment(1),
+    bidsCount: increment(1),
+    totalBidsCount: increment(1),
     lastBidId: bidId,
     lastBidAt: serverTimestamp(),
     lastBidderUid: uid,
@@ -601,12 +609,13 @@ export async function placeAuctionBid(params: {
   } catch (err) {
     const code = (err as { code?: string } | null)?.code || '';
     if (code === 'permission-denied') {
-      // Retry essential atomic batch (wallet + bid + auction) without optional bidNumbers/mirrors
+      // Retry essential atomic batch (wallet + bids + auction) without optional mirrors
       const essentialBatch = writeBatch(db);
       if (typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal)) {
         essentialBatch.update(walletRef, walletPayload);
       }
       essentialBatch.set(bidRef, bidPayload);
+      essentialBatch.set(subcollectionBidRef, bidPayload);
       essentialBatch.update(auctionRef, auctionUpdate);
       try {
         await essentialBatch.commit();
@@ -627,6 +636,7 @@ export async function placeAuctionBid(params: {
           bidOnlyBatch.update(walletRef, walletPayload);
         }
         bidOnlyBatch.set(bidRef, bidPayload);
+        bidOnlyBatch.set(subcollectionBidRef, bidPayload);
         try {
           await bidOnlyBatch.commit();
           await Promise.allSettled([
@@ -652,6 +662,12 @@ export async function placeAuctionBid(params: {
       throw err;
     }
   }
+
+  // Auto-settle immediately if target count reached
+  if (auction.targetBidCount && (auction.totalBids || 0) + 1 >= auction.targetBidCount) {
+    void autoSettleAuction(auction.id).catch(() => {});
+  }
+
   return { bidId, extendedBy60s, deductedPKR: totalDeductPKR };
 }
 
@@ -767,8 +783,10 @@ export async function placeAuctionComboBids(params: {
   const perBidRecordedFee = Math.round((comboBidsFeePKR / 3) * 100) / 100;
   const bidPayloads = bidAmounts.map((num, idx) => ({
     bidRef: doc(db, 'auctionBids', bidIds[idx]),
+    subcollectionBidRef: doc(db, 'auctions', auction.id, 'bids', bidIds[idx]),
     bidNumberRef: doc(db, 'auctions', auction.id, 'bidNumbers', bidIds[idx]),
     payload: {
+      id: bidIds[idx],
       auctionId: auction.id,
       auctionTitle: auction.title.slice(0, 180),
       mode: auction.mode,
@@ -793,12 +811,17 @@ export async function placeAuctionComboBids(params: {
   }));
   bidPayloads.forEach((item) => {
     batch.set(item.bidRef, item.payload);
+    batch.set(item.subcollectionBidRef, item.payload);
     batch.set(item.bidNumberRef, item.numberPayload);
   });
 
   let extendedBy60s = false;
   const auctionUpdate: Record<string, unknown> = {
     totalBids: increment(bidAmounts.length),
+    exactBids: increment(bidAmounts.length),
+    currentBids: increment(bidAmounts.length),
+    bidsCount: increment(bidAmounts.length),
+    totalBidsCount: increment(bidAmounts.length),
     lastBidId,
     lastBidAt: serverTimestamp(),
     lastBidderUid: uid,
@@ -828,7 +851,10 @@ export async function placeAuctionComboBids(params: {
       if (typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal)) {
         essentialBatch.update(walletRef, walletPayload);
       }
-      bidPayloads.forEach((item) => essentialBatch.set(item.bidRef, item.payload));
+      bidPayloads.forEach((item) => {
+        essentialBatch.set(item.bidRef, item.payload);
+        essentialBatch.set(item.subcollectionBidRef, item.payload);
+      });
       essentialBatch.update(auctionRef, auctionUpdate);
       try {
         await essentialBatch.commit();
@@ -847,7 +873,10 @@ export async function placeAuctionComboBids(params: {
         if (typeof rawWalletBal === 'number' && Number.isFinite(rawWalletBal)) {
           bidOnlyBatch.update(walletRef, walletPayload);
         }
-        bidPayloads.forEach((item) => bidOnlyBatch.set(item.bidRef, item.payload));
+        bidPayloads.forEach((item) => {
+          bidOnlyBatch.set(item.bidRef, item.payload);
+          bidOnlyBatch.set(item.subcollectionBidRef, item.payload);
+        });
         try {
           await bidOnlyBatch.commit();
           await Promise.allSettled([
@@ -873,6 +902,15 @@ export async function placeAuctionComboBids(params: {
       throw err;
     }
   }
+
+  // Auto-settle immediately if target count reached
+  if (
+    auction.targetBidCount &&
+    (auction.totalBids || 0) + bidAmounts.length >= auction.targetBidCount
+  ) {
+    void autoSettleAuction(auction.id).catch(() => {});
+  }
+
   return { bidIds, extendedBy60s, deductedPKR: totalDeductPKR, discountPercent };
 }
 
@@ -956,4 +994,316 @@ export async function submitAuctionWinnerClaim(params: {
     }).catch(() => {});
   }
 }
+
+/* ==================== AUTO-SETTLEMENT & WINNER ANNOUNCEMENT ==================== */
+
+const activeSettlingAuctions = new Set<string>();
+
+export interface AutoSettleResult {
+  settled: boolean;
+  auctionId: string;
+  reason?: string;
+  winnerCount?: number;
+  totalBidsProcessed?: number;
+}
+
+/**
+ * Automatically computes Lowest Unique Bid (LUB) winners, announces them, and settles the auction
+ * as soon as target bid count is reached or the auction timer expires.
+ */
+export async function autoSettleAuction(auctionId: string): Promise<AutoSettleResult> {
+  if (!auctionId || typeof auctionId !== 'string') {
+    return { settled: false, auctionId, reason: 'Invalid auction ID' };
+  }
+  if (activeSettlingAuctions.has(auctionId)) {
+    return { settled: false, auctionId, reason: 'Settlement already in progress' };
+  }
+  activeSettlingAuctions.add(auctionId);
+
+  try {
+    const auctionRef = doc(db, 'auctions', auctionId);
+    const auctionSnap = await getDoc(auctionRef);
+    if (!auctionSnap.exists()) {
+      return { settled: false, auctionId, reason: 'Auction does not exist' };
+    }
+    const data = auctionSnap.data();
+    const status = normalizeAuctionStatus(data.status);
+    if (status === 'ENDED' || status === 'CANCELLED') {
+      return { settled: false, auctionId, reason: 'Auction is already ended or cancelled' };
+    }
+
+    const targetBidCount = safeNum(data.targetBidCount, 0);
+    const totalBids = safeNum(data.totalBids, 0);
+    const endsAtMillis = data.endsAt ? toMillis(data.endsAt, 0) : undefined;
+    const nowMs = Date.now();
+
+    const isTargetReached = targetBidCount > 0 && totalBids >= targetBidCount;
+    const isTimeExpired = Boolean(endsAtMillis && endsAtMillis <= nowMs);
+
+    if (!isTargetReached && !isTimeExpired) {
+      return { settled: false, auctionId, reason: 'Neither target reached nor timer expired' };
+    }
+
+    // 1. Fetch all bids from both subcollection and top-level auctionBids
+    const [subSnap, topSnap] = await Promise.allSettled([
+      getDocs(query(collection(db, 'auctions', auctionId, 'bids'), limit(600))),
+      getDocs(query(collection(db, 'auctionBids'), where('auctionId', '==', auctionId), limit(600))),
+    ]);
+
+    interface RawBidDoc {
+      id: string;
+      userId: string;
+      userName: string;
+      userEmail?: string;
+      bidAmount: number;
+      bidFeePKR: number;
+      entryFeePKR: number;
+      createdAtMillis: number;
+      inSubcollection: boolean;
+      status: string;
+    }
+
+    const bidsMap = new Map<string, RawBidDoc>();
+
+    if (subSnap.status === 'fulfilled') {
+      subSnap.value.docs.forEach((d) => {
+        const raw = d.data();
+        const amt = Math.floor(safeNum(raw.bidAmount, 0));
+        if (amt >= 1) {
+          bidsMap.set(d.id, {
+            id: d.id,
+            userId: safeStr(raw.userId || raw.ownerUid || raw.uid),
+            userName: safeStr(raw.userName, 'Boss Member'),
+            userEmail: typeof raw.userEmail === 'string' ? raw.userEmail : undefined,
+            bidAmount: amt,
+            bidFeePKR: safeNum(raw.bidFeePKR, 0),
+            entryFeePKR: safeNum(raw.entryFeePKR, 0),
+            createdAtMillis: toMillis(raw.createdAt),
+            inSubcollection: true,
+            status: safeStr(raw.status, 'ACTIVE'),
+          });
+        }
+      });
+    }
+
+    if (topSnap.status === 'fulfilled') {
+      topSnap.value.docs.forEach((d) => {
+        const raw = d.data();
+        const amt = Math.floor(safeNum(raw.bidAmount, 0));
+        if (amt >= 1) {
+          const existing = bidsMap.get(d.id);
+          if (existing) {
+            if (!existing.userId && (raw.userId || raw.ownerUid)) {
+              existing.userId = safeStr(raw.userId || raw.ownerUid);
+            }
+          } else {
+            bidsMap.set(d.id, {
+              id: d.id,
+              userId: safeStr(raw.userId || raw.ownerUid || raw.uid),
+              userName: safeStr(raw.userName, 'Boss Member'),
+              userEmail: typeof raw.userEmail === 'string' ? raw.userEmail : undefined,
+              bidAmount: amt,
+              bidFeePKR: safeNum(raw.bidFeePKR, 0),
+              entryFeePKR: safeNum(raw.entryFeePKR, 0),
+              createdAtMillis: toMillis(raw.createdAt),
+              inSubcollection: false,
+              status: safeStr(raw.status, 'ACTIVE'),
+            });
+          }
+        }
+      });
+    }
+
+    const allBids = Array.from(bidsMap.values()).sort(
+      (a, b) => a.createdAtMillis - b.createdAtMillis
+    );
+
+    // 2. Synchronize any missing bids into subcollection auctions/{id}/bids so Admin panel shows them
+    const missingInSub = allBids.filter((b) => !b.inSubcollection);
+    if (missingInSub.length > 0) {
+      await Promise.allSettled(
+        missingInSub.slice(0, 50).map((b) =>
+          setDoc(
+            doc(db, 'auctions', auctionId, 'bids', b.id),
+            {
+              id: b.id,
+              auctionId,
+              userId: b.userId,
+              userName: b.userName,
+              userEmail: b.userEmail || '',
+              bidAmount: b.bidAmount,
+              bidFeePKR: b.bidFeePKR,
+              entryFeePKR: b.entryFeePKR,
+              status: b.status || 'ACTIVE',
+              createdAt: Timestamp.fromMillis(b.createdAtMillis || Date.now()),
+            },
+            { merge: true }
+          )
+        )
+      );
+    }
+
+    // 3. Compute Lowest Unique Bid (LUB) ranks
+    const freqMap = new Map<number, number>();
+    for (const b of allBids) {
+      freqMap.set(b.bidAmount, (freqMap.get(b.bidAmount) || 0) + 1);
+    }
+
+    // Unique amounts: frequency === 1, sorted ascending
+    const uniqueAmounts = Array.from(freqMap.entries())
+      .filter(([, count]) => count === 1)
+      .map(([amount]) => amount)
+      .sort((a, b) => a - b);
+
+    // Non-unique amounts grouped by frequency ascending, then amount ascending
+    const duplicateAmounts = Array.from(freqMap.entries())
+      .filter(([, count]) => count > 1)
+      .sort((a, b) => {
+        if (a[1] !== b[1]) return a[1] - b[1]; // lower frequency first
+        return a[0] - b[0]; // lower amount first
+      })
+      .map(([amount]) => amount);
+
+    const orderedAmounts = [...uniqueAmounts, ...duplicateAmounts];
+
+    // Read prize tiers configured by Admin
+    const existingPrizes = parsePrizeTiers(data.prizes) || [];
+    const maxWinners = Math.max(
+      1,
+      Math.min(
+        10,
+        Math.floor(safeNum(data.winnerCount, existingPrizes.length > 0 ? existingPrizes.length : 1))
+      )
+    );
+
+    // Select ranked winners
+    const winningBids: RawBidDoc[] = [];
+    const usedBidIds = new Set<string>();
+
+    for (const amt of orderedAmounts) {
+      if (winningBids.length >= maxWinners) break;
+      const matching = allBids.filter((b) => b.bidAmount === amt && !usedBidIds.has(b.id));
+      for (const m of matching) {
+        if (winningBids.length >= maxWinners) break;
+        winningBids.push(m);
+        usedBidIds.add(m.id);
+      }
+    }
+
+    // Build the final prize tiers with winner info populated
+    const finalWinnersList: Record<string, unknown>[] = [];
+    const winnerUids: string[] = [];
+
+    winningBids.forEach((wb, idx) => {
+      const rank = idx + 1;
+      const prizeConfig = existingPrizes.find((p) => p.rank === rank) || existingPrizes[idx];
+      const tierTitle = prizeConfig?.title || prizeConfig?.prizeName || `Prize #${rank}`;
+      const prizeValuePKR = prizeConfig?.prizeValuePKR || Math.max(0, safeNum(data.prizeValuePKR, 0));
+      const imageUrl = prizeConfig?.imageUrl || data.imageUrl || undefined;
+
+      finalWinnersList.push({
+        rank,
+        title: tierTitle,
+        prizeName: prizeConfig?.prizeName || tierTitle,
+        prizeValuePKR,
+        ...(imageUrl ? { imageUrl } : {}),
+        winnerName: wb.userName,
+        winnerId: wb.userId,
+        winnerUid: wb.userId,
+        winningBidAmount: wb.bidAmount,
+      });
+
+      if (wb.userId && !winnerUids.includes(wb.userId)) {
+        winnerUids.push(wb.userId);
+      }
+    });
+
+    const primaryWinner = winningBids[0];
+    const winningBidIdSet = new Set(winningBids.map((w) => w.id));
+    const effectiveTotalBids = Math.max(allBids.length, totalBids);
+
+    // 4. Update the parent auction document to ENDED with winners list and synched bid counts
+    const auctionUpdatePayload: Record<string, unknown> = {
+      status: 'ENDED',
+      winnerName: primaryWinner?.userName || 'Boss Member',
+      winnerId: primaryWinner?.userId || '',
+      winnerUid: primaryWinner?.userId || '',
+      winningBidAmount: primaryWinner?.bidAmount ?? 0,
+      winners: finalWinnersList,
+      winnerUids,
+      totalBids: effectiveTotalBids,
+      exactBids: effectiveTotalBids,
+      currentBids: effectiveTotalBids,
+      bidsCount: effectiveTotalBids,
+      totalBidsCount: effectiveTotalBids,
+      vouchersDistributed: true,
+      settledAt: serverTimestamp(),
+      settledBy: 'auto_target_complete',
+      updatedAt: serverTimestamp(),
+    };
+
+    await updateDoc(auctionRef, auctionUpdatePayload);
+
+    // 5. Update bid statuses on winning and losing bids
+    // Winners -> 'WON'
+    await Promise.allSettled(
+      winningBids.map(async (wb) => {
+        const update = { status: 'WON', updatedAt: serverTimestamp() };
+        await Promise.allSettled([
+          updateDoc(doc(db, 'auctions', auctionId, 'bids', wb.id), update),
+          updateDoc(doc(db, 'auctionBids', wb.id), update),
+        ]);
+      })
+    );
+
+    // Losers -> 'LOST_REFUNDED_VOUCHER'
+    const losingBids = allBids.filter((b) => !winningBidIdSet.has(b.id));
+    await Promise.allSettled(
+      losingBids.slice(0, 100).map(async (lb) => {
+        const update = { status: 'LOST_REFUNDED_VOUCHER', updatedAt: serverTimestamp() };
+        await Promise.allSettled([
+          updateDoc(doc(db, 'auctions', auctionId, 'bids', lb.id), update),
+          updateDoc(doc(db, 'auctionBids', lb.id), update),
+        ]);
+      })
+    );
+
+    // 6. Credit 100% Return Vouchers to losing bidders' wallets
+    const loserRefundMap = new Map<string, number>();
+    for (const lb of losingBids) {
+      if (lb.userId) {
+        const fee = Math.max(0, lb.bidFeePKR + (lb.entryFeePKR || 0));
+        loserRefundMap.set(lb.userId, (loserRefundMap.get(lb.userId) || 0) + fee);
+      }
+    }
+
+    await Promise.allSettled(
+      Array.from(loserRefundMap.entries()).map(async ([lUid, refundAmount]) => {
+        if (refundAmount <= 0) return;
+        const refundPayload = {
+          returnVoucherBalancePKR: increment(Math.round(refundAmount * 100) / 100),
+          lastVoucherAuctionId: auctionId,
+          updatedAt: serverTimestamp(),
+        };
+        await Promise.allSettled([
+          updateDoc(doc(db, 'userWallets', lUid), refundPayload),
+          updateDoc(doc(db, 'wallets', lUid), refundPayload),
+        ]);
+      })
+    );
+
+    return {
+      settled: true,
+      auctionId,
+      winnerCount: finalWinnersList.length,
+      totalBidsProcessed: allBids.length,
+    };
+  } catch (err) {
+    const msg = (err as Error)?.message || 'Unknown settlement error';
+    return { settled: false, auctionId, reason: msg };
+  } finally {
+    activeSettlingAuctions.delete(auctionId);
+  }
+}
+
 

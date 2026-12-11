@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Clock,
@@ -21,6 +21,7 @@ import {
   AuctionWinnerClaimDetails,
 } from '../types/models';
 import {
+  autoSettleAuction,
   fetchMyAuctionWinnerClaim,
   observeLiveAuctions,
   observeUserAuctionBids,
@@ -31,7 +32,7 @@ import {
 import { formatPkr, formatPkrFixed } from '../utils/crypto';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
 import { db } from '../firebase';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 
 function getMedalBadge(rank: number): string {
   if (rank === 1) return '🥇';
@@ -332,7 +333,36 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
     };
   }, [currentUid, isFirebaseUser]);
 
-  // Fetch PII-free live auction bid numbers for real-time accuracy of user bid badges
+  // Auto-settlement watcher: Automatically settles auctions when target bids are reached or timer expires
+  const settlingAuctionIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!isFirebaseUser || auctions.length === 0) return;
+    const now = Date.now();
+    for (const a of auctions) {
+      if (a.status !== 'LIVE') continue;
+      const targetReached = Boolean(a.targetBidCount && a.targetBidCount > 0 && a.totalBids >= a.targetBidCount);
+      const timerExpired = Boolean(a.endsAtMillis && a.endsAtMillis <= now);
+      if ((targetReached || timerExpired) && !settlingAuctionIdsRef.current.has(a.id)) {
+        settlingAuctionIdsRef.current.add(a.id);
+        void autoSettleAuction(a.id)
+          .then((res) => {
+            if (!res.settled) {
+              window.setTimeout(() => {
+                settlingAuctionIdsRef.current.delete(a.id);
+              }, 12000);
+            }
+          })
+          .catch(() => {
+            window.setTimeout(() => {
+              settlingAuctionIdsRef.current.delete(a.id);
+            }, 12000);
+          });
+      }
+    }
+  }, [auctions, isFirebaseUser, nowMs]);
+
+  // Fetch live auction bids (from subcollection auctions/{id}/bids or bidNumbers) for real-time accuracy of user bid badges
   useEffect(() => {
     if (!isFirebaseUser || auctions.length === 0) return;
     const fetchAllBids = async () => {
@@ -341,6 +371,25 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
         if (liveAuctionIds.length === 0) return;
         const map: Record<string, Array<{ bidAmount: number; userId: string }>> = {};
         for (const auctionId of liveAuctionIds) {
+          try {
+            const bidsSnap = await getDocs(query(collection(db, 'auctions', auctionId, 'bids'), limit(500)));
+            if (!bidsSnap.empty) {
+              const rows = bidsSnap.docs.map((d) => {
+                const data = d.data();
+                return {
+                  bidAmount: Math.floor(Number(data.bidAmount) || 0),
+                  userId: String(data.userId || data.ownerUid || ''),
+                };
+              });
+              if (rows.length > 0) {
+                map[auctionId] = rows;
+                continue;
+              }
+            }
+          } catch {
+            // fallback to bidNumbers below
+          }
+
           const qBidNums = query(
             collection(db, 'auctions', auctionId, 'bidNumbers'),
             where('auctionId', '==', auctionId)
