@@ -955,7 +955,8 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
               ? Math.min(100, Math.round((auction.totalBids / auction.targetBidCount) * 100))
               : 0;
             const timer = formatRemainingTime(auction.endsAtMillis, nowMs, auction);
-            const isClosed = isEndedStatus || isTargetReached || timer.isExpired;
+            const isEndedOrComplete = isEndedStatus || isTargetReached || timer.isExpired;
+            const isClosed = auction.status !== 'LIVE' || isEndedOrComplete;
 
             const hasEntered = enteredAuctionIds.has(auction.id);
             const userAuctionBids = myBids.filter((b) => b.auctionId === auction.id);
@@ -1141,10 +1142,10 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                     </div>
 
                     {/* Live Countdown Timer */}
-                    {(auction.endsAtMillis || isClosed) && (
+                    {(auction.endsAtMillis || isEndedOrComplete) && (
                       <div
                         className={`rounded-xl border px-3 py-2 flex items-center justify-between text-xs transition-colors ${
-                          timer.isExpired || isClosed
+                          isEndedOrComplete
                             ? 'bg-slate-900/60 border-slate-700/40 text-slate-400'
                             : timer.isFinalMinute && auction.mode === 'SNIPER_2H'
                               ? 'bg-red-500/15 border-red-400/55 text-red-200 animate-pulse'
@@ -1154,27 +1155,27 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                         <span className="inline-flex items-center gap-1.5 text-[11px] font-bold">
                           <Clock
                             className={`w-3.5 h-3.5 ${
-                              timer.isExpired || isClosed ? 'text-slate-500' : 'text-amber-300'
+                              isEndedOrComplete ? 'text-slate-500' : 'text-amber-300'
                             }`}
                           />
-                          {timer.isExpired || isClosed
+                          {isEndedOrComplete
                             ? 'Auction Ended'
                             : timer.isFinalMinute && auction.mode === 'SNIPER_2H'
                               ? '⚡ Anti-Snipe (+1m on bid!)'
                               : 'Time Left'}
                         </span>
                         <div className="flex items-center gap-1.5">
-                          {(timer.isExpired || isClosed) && (
+                          {isEndedOrComplete && (
                             <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
                               Ended
                             </span>
                           )}
                           <span
                             className={`font-mono font-black tabular-nums ${
-                              timer.isExpired || isClosed ? 'text-slate-400' : 'text-white'
+                              isEndedOrComplete ? 'text-slate-400' : 'text-white'
                             }`}
                           >
-                            {timer.isExpired || isClosed ? '00:00:00' : timer.text}
+                            {isEndedOrComplete ? '00:00:00' : timer.text}
                           </span>
                         </div>
                       </div>
@@ -1192,11 +1193,11 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
                         <div className="h-2 rounded-full bg-[#1E293B] overflow-hidden border border-white/10">
                           <div
                             className={`h-full rounded-full transition-all ${
-                              isClosed
+                              isEndedStatus || isTargetReached
                                 ? 'bg-emerald-400'
                                 : 'bg-gradient-to-r from-amber-400 to-emerald-400'
                             }`}
-                            style={{ width: `${isClosed ? 100 : countPct}%` }}
+                            style={{ width: `${isEndedStatus || isTargetReached ? 100 : countPct}%` }}
                           />
                         </div>
                       )}

@@ -358,7 +358,10 @@ export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): 
           bidFeePKR: Math.max(1, safeNum(raw.bidFeePKR, defaultFee)),
           minBidNumber: minBid,
           maxBidNumber: maxBid,
-          totalBids: Math.max(0, Math.floor(safeNum(raw.totalBids, 0))),
+          totalBids: Math.max(
+            0,
+            Math.floor(Math.max(safeNum(raw.totalBids, 0), safeNum(raw.exactBids, 0)))
+          ),
           targetBidCount:
             raw.targetBidCount !== undefined && safeNum(raw.targetBidCount, 0) > 0
               ? Math.floor(safeNum(raw.targetBidCount, 0))
