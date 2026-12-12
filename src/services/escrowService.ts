@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   increment,
   limit,
   onSnapshot,
@@ -1763,6 +1764,62 @@ export async function markNotificationRead(notifId: string): Promise<void> {
     });
   } catch {
     // Non-fatal
+  }
+}
+
+export async function markAllNotificationsRead(userUid: string, userEmail?: string): Promise<void> {
+  if (!userUid || auth.currentUser?.uid !== userUid) return;
+  try {
+    const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
+    const batch = writeBatch(db);
+    const qUid = query(
+      collection(db, 'notifications'),
+      where('userId', '==', userUid),
+      where('read', '==', false),
+      limit(50)
+    );
+    const snapUid = await getDocs(qUid);
+    snapUid.docs.forEach((d) => {
+      batch.update(d.ref, { read: true });
+    });
+    if (cleanEmail) {
+      const qEmail = query(
+        collection(db, 'notifications'),
+        where('recipientEmail', '==', cleanEmail),
+        where('read', '==', false),
+        limit(50)
+      );
+      const snapEmail = await getDocs(qEmail);
+      snapEmail.docs.forEach((d) => {
+        batch.update(d.ref, { read: true });
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    console.warn('markAllNotificationsRead notice:', err);
+  }
+}
+
+export async function markDealNotificationsRead(dealId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !dealId) return;
+  try {
+    const q = query(
+      collection(db, 'notifications'),
+      where('dealId', '==', dealId),
+      where('userId', '==', uid),
+      where('read', '==', false),
+      limit(25)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => {
+      batch.update(d.ref, { read: true });
+    });
+    await batch.commit();
+  } catch {
+    // non-fatal
   }
 }
 

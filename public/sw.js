@@ -1,5 +1,5 @@
 // Boss Social Network-First PWA Service Worker with Auto-Update & Outdated Cache Cleanup
-const CACHE_VERSION = 'v2.1.0-1797086719615-ota';
+const CACHE_VERSION = 'v2.1.0-1797087364919-ota';
 const CACHE_NAME = `boss-social-${CACHE_VERSION}`;
 const ASSETS_TO_CACHE = [
   '/boss_social_logo.png',

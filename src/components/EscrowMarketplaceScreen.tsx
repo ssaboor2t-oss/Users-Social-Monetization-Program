@@ -57,6 +57,8 @@ import {
   createSellerEscrowRequest,
   deleteMarketplaceListing,
   getListingInquiryId,
+  markAllNotificationsRead,
+  markDealNotificationsRead,
   markNotificationRead,
   observeAllSellerReviews,
   observeEscrowDealMessages,
@@ -876,6 +878,26 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
       {/* Instant Unread Order Notification Banner */}
       {unreadNotifications.length > 0 && (
         <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="text-[11px] font-extrabold text-amber-300">
+              Unread Notifications ({unreadNotifications.length})
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                await markAllNotificationsRead(currentUid, currentUserEmail);
+                const dismissed: Record<string, boolean> = {};
+                unreadNotifications.forEach((n) => {
+                  dismissed[n.id] = true;
+                });
+                setDismissedNotifIds((p) => ({ ...p, ...dismissed }));
+                onNotify('All notifications marked as seen / read.');
+              }}
+              className="text-[10px] font-extrabold px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-300 cursor-pointer"
+            >
+              ✓ Mark All Seen
+            </button>
+          </div>
           {unreadNotifications.slice(0, 2).map((notif) => (
             <div
               key={notif.id}
@@ -3411,6 +3433,7 @@ const EscrowDealRoomModal: React.FC<{
 
   useEffect(() => {
     void claimSellerUidOnDeal(deal);
+    void markDealNotificationsRead(deal.id);
   }, [deal]);
 
   useEffect(() => {
