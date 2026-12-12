@@ -1794,6 +1794,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
           initialListing={activeInquiryTarget.listing}
           initialInquiry={activeInquiryTarget.inquiry}
           allListings={listings}
+          allInquiries={inquiries}
           currentUid={currentUid}
           currentUserName={currentUserName}
           currentUserEmail={cleanEmail}
@@ -3877,6 +3878,7 @@ const PrePurchaseInquiryModal: React.FC<{
   initialListing?: MarketplaceListing;
   initialInquiry?: ListingInquiry;
   allListings: MarketplaceListing[];
+  allInquiries: ListingInquiry[];
   currentUid: string;
   currentUserName: string;
   currentUserEmail: string;
@@ -3889,6 +3891,7 @@ const PrePurchaseInquiryModal: React.FC<{
   initialListing,
   initialInquiry,
   allListings,
+  allInquiries,
   currentUid,
   currentUserName,
   currentUserEmail,
@@ -3912,26 +3915,32 @@ const PrePurchaseInquiryModal: React.FC<{
     (currentUserEmail.length > 0 && sellerEmail.toLowerCase() === currentUserEmail);
 
   const buyerUid = initialInquiry?.buyerUid || (isSeller ? '' : currentUid);
-  const buyerName = initialInquiry?.buyerName || currentUserName;
-  const buyerEmail = initialInquiry?.buyerEmail || currentUserEmail;
-
   const inquiryId =
     initialInquiry?.id ||
     (listingId && buyerUid ? getListingInquiryId(listingId, buyerUid) : '');
 
-  const listingTitle = liveListing?.title || initialInquiry?.listingTitle || 'Marketplace Ad';
-  const listingPrice = liveListing?.askingPricePKR ?? initialInquiry?.listingPricePKR ?? 0;
-  const liveStock = liveListing?.stockQuantity ?? initialInquiry?.stockQuantity ?? 1;
+  const liveInquiry = useMemo(
+    () => allInquiries.find((q) => q.id === inquiryId) || initialInquiry,
+    [allInquiries, inquiryId, initialInquiry]
+  );
+
+  const buyerName = liveInquiry?.buyerName || currentUserName;
+  const buyerEmail = liveInquiry?.buyerEmail || currentUserEmail;
+
+  const listingTitle = liveListing?.title || liveInquiry?.listingTitle || 'Marketplace Ad';
+  const listingPrice = liveListing?.askingPricePKR ?? liveInquiry?.listingPricePKR ?? 0;
+  const liveStock = liveListing?.stockQuantity ?? liveInquiry?.stockQuantity ?? 1;
   const isOutOfStock = liveStock <= 0;
   const deliveryLabel = formatEscrowDeliveryTimeLabel(
-    liveListing?.deliveryTimeHours ?? initialInquiry?.deliveryTimeHours,
-    liveListing?.deliveryTimeLabel ?? initialInquiry?.deliveryTimeLabel
+    liveListing?.deliveryTimeHours ?? liveInquiry?.deliveryTimeHours,
+    liveListing?.deliveryTimeLabel ?? liveInquiry?.deliveryTimeLabel
   );
   const counterpartyUid = isSeller ? buyerUid : sellerUid;
   const counterpartyName = isSeller ? buyerName : sellerName;
   const counterpartyEmail = isSeller ? buyerEmail : sellerEmail;
 
   const [messages, setMessages] = useState<ListingInquiryMessage[]>([]);
+  const [threadCreatedLocally, setThreadCreatedLocally] = useState(false);
   const [text, setText] = useState('');
   const [attachment, setAttachment] = useState('');
   const [attachmentName, setAttachmentName] = useState('');
@@ -3939,11 +3948,16 @@ const PrePurchaseInquiryModal: React.FC<{
   const [err, setErr] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
+  const threadActive = Boolean(liveInquiry || threadCreatedLocally);
+
   useEffect(() => {
-    if (!inquiryId) return;
+    if (!inquiryId || !threadActive) {
+      setMessages([]);
+      return;
+    }
     const unsub = observeListingInquiryMessages(inquiryId, setMessages);
     return () => unsub();
-  }, [inquiryId]);
+  }, [inquiryId, threadActive]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -3959,10 +3973,10 @@ const PrePurchaseInquiryModal: React.FC<{
         listingId,
         listingTitle,
         listingPricePKR: listingPrice,
-        listingImageUrl: liveListing?.proofImageUrl || initialInquiry?.listingImageUrl,
-        isPhysical: liveListing?.isPhysical ?? initialInquiry?.isPhysical ?? false,
+        listingImageUrl: liveListing?.proofImageUrl || liveInquiry?.listingImageUrl,
+        isPhysical: liveListing?.isPhysical ?? liveInquiry?.isPhysical ?? false,
         stockQuantity: liveStock,
-        deliveryTimeHours: liveListing?.deliveryTimeHours ?? initialInquiry?.deliveryTimeHours,
+        deliveryTimeHours: liveListing?.deliveryTimeHours ?? liveInquiry?.deliveryTimeHours,
         deliveryTimeLabel: deliveryLabel,
         buyerUid,
         buyerName,
@@ -3975,7 +3989,9 @@ const PrePurchaseInquiryModal: React.FC<{
         senderEmail: currentUserEmail,
         text,
         attachmentUrl: attachment || undefined,
+        knownExists: threadActive,
       });
+      setThreadCreatedLocally(true);
       setText('');
       setAttachment('');
       setAttachmentName('');

@@ -1993,11 +1993,16 @@ export async function sendListingInquiryMessage(params: {
   senderEmail: string;
   text: string;
   attachmentUrl?: string;
+  knownExists?: boolean;
 }): Promise<void> {
   const uid = requireSignedInUid();
   const cleanText = params.text.trim().slice(0, 1000);
   if (!cleanText && !params.attachmentUrl) return;
-  if (params.sellerUid === params.buyerUid) {
+  const resolvedBuyerUid = params.senderRole === 'buyer' ? params.buyerUid || uid : params.buyerUid;
+  if (!resolvedBuyerUid) {
+    throw new Error('Buyer UID missing for inquiry.');
+  }
+  if (params.sellerUid === resolvedBuyerUid) {
     throw new Error('Aap apni hi listing par pre-purchase chat nahi kar sakte.');
   }
 
@@ -2006,11 +2011,19 @@ export async function sendListingInquiryMessage(params: {
   const msgRef = doc(db, 'listingInquiries', params.inquiryId, 'messages', msgId);
   const previewText = cleanText || '📷 Photo attached';
 
-  const existingSnap = await getDoc(inqRef);
+  let threadExists = Boolean(params.knownExists);
+  if (!threadExists) {
+    try {
+      const existingSnap = await getDoc(inqRef);
+      threadExists = existingSnap.exists();
+    } catch {
+      threadExists = false;
+    }
+  }
   const batch = writeBatch(db);
 
-  if (!existingSnap.exists()) {
-    if (params.buyerUid !== uid) {
+  if (!threadExists) {
+    if (resolvedBuyerUid !== uid) {
       throw new Error('Thread initiate karne ke liye Buyer ka message zaroori hai.');
     }
     const parentPayload: Record<string, unknown> = {
@@ -2024,7 +2037,7 @@ export async function sendListingInquiryMessage(params: {
         params.deliveryTimeHours,
         params.deliveryTimeLabel
       ),
-      buyerUid: params.buyerUid.slice(0, 128),
+      buyerUid: resolvedBuyerUid.slice(0, 128),
       buyerName: (params.buyerName || 'Buyer').trim().slice(0, 120),
       buyerEmail: (params.buyerEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160),
       sellerUid: params.sellerUid.slice(0, 128),

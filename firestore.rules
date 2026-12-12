@@ -677,12 +677,13 @@ service cloud.firestore {
 
     match /listingInquiries/{inquiryId} {
       allow read, write: if isAdmin();
-      allow get, list: if isInquiryParticipant(resource.data);
+      allow get: if isSignedIn() && (resource == null || isInquiryParticipant(resource.data));
+      allow list: if isInquiryParticipant(resource.data);
       allow create: if isSignedIn()
         && request.resource.data.buyerUid == request.auth.uid
         && request.resource.data.sellerUid != request.auth.uid
         && nonEmptyStr(request.resource.data.listingId, 3, 128)
-        && nonEmptyStr(request.resource.data.listingTitle, 2, 180)
+        && nonEmptyStr(request.resource.data.listingTitle, 1, 180)
         && safeStr(request.resource.data.buyerName, 120)
         && safeStr(request.resource.data.buyerEmail, 160)
         && safeStr(request.resource.data.sellerUid, 128)
@@ -720,8 +721,7 @@ service cloud.firestore {
             (exists(/databases/$(database)/documents/listingInquiries/$(inquiryId))
               && isInquiryParticipant(get(/databases/$(database)/documents/listingInquiries/$(inquiryId)).data))
             || (existsAfter(/databases/$(database)/documents/listingInquiries/$(inquiryId))
-              && (getAfter(/databases/$(database)/documents/listingInquiries/$(inquiryId)).data.get('buyerUid', '') == request.auth.uid
-                  || getAfter(/databases/$(database)/documents/listingInquiries/$(inquiryId)).data.get('sellerUid', '') == request.auth.uid))
+              && isInquiryParticipant(getAfter(/databases/$(database)/documents/listingInquiries/$(inquiryId)).data))
           );
         allow update, delete: if false;
       }
