@@ -257,7 +257,7 @@ export function observeMarketplaceListings(
       query(
         collection(db, 'marketplaceListings'),
         where('status', '==', 'ACTIVE'),
-        limit(60)
+        limit(25)
       ),
       (snap) => {
         publicMap.clear();
@@ -276,7 +276,7 @@ export function observeMarketplaceListings(
         query(
           collection(db, 'marketplaceListings'),
           where('sellerUid', '==', currentUid),
-          limit(40)
+          limit(25)
         ),
         (snap) => {
           mineMap.clear();
@@ -495,19 +495,19 @@ export function observeUserEscrowDeals(
   };
 
   const unsubs: Unsubscribe[] = [
-    attach('buyerUid', query(collection(db, 'escrowDeals'), where('buyerUid', '==', currentUid), limit(40))),
-    attach('sellerUid', query(collection(db, 'escrowDeals'), where('sellerUid', '==', currentUid), limit(40))),
+    attach('buyerUid', query(collection(db, 'escrowDeals'), where('buyerUid', '==', currentUid), limit(25))),
+    attach('sellerUid', query(collection(db, 'escrowDeals'), where('sellerUid', '==', currentUid), limit(25))),
   ];
 
   if (cleanEmail) {
     unsubs.push(
       attach(
         'sellerEmail',
-        query(collection(db, 'escrowDeals'), where('sellerEmail', '==', cleanEmail), limit(40))
+        query(collection(db, 'escrowDeals'), where('sellerEmail', '==', cleanEmail), limit(25))
       ),
       attach(
         'buyerEmail',
-        query(collection(db, 'escrowDeals'), where('buyerEmail', '==', cleanEmail), limit(40))
+        query(collection(db, 'escrowDeals'), where('buyerEmail', '==', cleanEmail), limit(25))
       )
     );
   }
@@ -1549,27 +1549,29 @@ export function observeEscrowDealMessages(
   return onSnapshot(
     query(
       collection(db, 'escrowDeals', dealId, 'messages'),
-      orderBy('createdAt', 'asc'),
-      limit(100)
+      orderBy('createdAt', 'desc'),
+      limit(25)
     ),
     (snap) => {
-      const msgs: EscrowChatMessage[] = snap.docs.map((d) => {
-        const raw = d.data();
-        const r = safeStr(raw.senderRole, 'buyer').toLowerCase();
-        const senderRole: EscrowChatMessage['senderRole'] =
-          r === 'seller' || r === 'admin' || r === 'system' ? r : 'buyer';
-        return {
-          id: d.id,
-          dealId,
-          senderUid: safeStr(raw.senderUid),
-          senderName: safeStr(raw.senderName, 'Member'),
-          senderEmail: safeStr(raw.senderEmail),
-          senderRole,
-          text: safeStr(raw.text),
-          attachmentUrl: safeStr(raw.attachmentUrl) || undefined,
-          createdAtMillis: tsToMillis(raw.createdAt),
-        };
-      });
+      const msgs: EscrowChatMessage[] = snap.docs
+        .map((d) => {
+          const raw = d.data();
+          const r = safeStr(raw.senderRole, 'buyer').toLowerCase();
+          const senderRole: EscrowChatMessage['senderRole'] =
+            r === 'seller' || r === 'admin' || r === 'system' ? r : 'buyer';
+          return {
+            id: d.id,
+            dealId,
+            senderUid: safeStr(raw.senderUid),
+            senderName: safeStr(raw.senderName, 'Member'),
+            senderEmail: safeStr(raw.senderEmail),
+            senderRole,
+            text: safeStr(raw.text),
+            attachmentUrl: safeStr(raw.attachmentUrl) || undefined,
+            createdAtMillis: tsToMillis(raw.createdAt),
+          };
+        })
+        .reverse();
       onMessages(msgs);
     },
     (err) => {
@@ -1644,7 +1646,7 @@ export function observeAllSellerReviews(
     return () => {};
   }
   return onSnapshot(
-    query(collection(db, 'sellerReviews'), orderBy('createdAt', 'desc'), limit(200)),
+    query(collection(db, 'sellerReviews'), orderBy('createdAt', 'desc'), limit(25)),
     (snap) => {
       const list: SellerReview[] = snap.docs.map((d) => {
         const raw = d.data();
@@ -1806,7 +1808,7 @@ export function observeEscrowPresenceMap(
     return () => {};
   }
   return onSnapshot(
-    query(collection(db, 'userPresence'), limit(100)),
+    query(collection(db, 'userPresence'), limit(30)),
     (snap) => {
       const next: Record<string, UserPresenceInfo> = {};
       snap.docs.forEach((d) => {
@@ -1905,11 +1907,11 @@ export function observeUserListingInquiries(
   const unsubs: Unsubscribe[] = [
     attach(
       'buyerUid',
-      query(collection(db, 'listingInquiries'), where('buyerUid', '==', currentUid), limit(40))
+      query(collection(db, 'listingInquiries'), where('buyerUid', '==', currentUid), limit(30))
     ),
     attach(
       'sellerUid',
-      query(collection(db, 'listingInquiries'), where('sellerUid', '==', currentUid), limit(40))
+      query(collection(db, 'listingInquiries'), where('sellerUid', '==', currentUid), limit(30))
     ),
   ];
 
@@ -1917,7 +1919,7 @@ export function observeUserListingInquiries(
     unsubs.push(
       attach(
         'sellerEmail',
-        query(collection(db, 'listingInquiries'), where('sellerEmail', '==', cleanEmail), limit(40))
+        query(collection(db, 'listingInquiries'), where('sellerEmail', '==', cleanEmail), limit(30))
       )
     );
   }
@@ -1944,26 +1946,28 @@ export function observeListingInquiryMessages(
   return onSnapshot(
     query(
       collection(db, 'listingInquiries', inquiryId, 'messages'),
-      orderBy('createdAt', 'asc'),
-      limit(100)
+      orderBy('createdAt', 'desc'),
+      limit(25)
     ),
     (snap) => {
-      const msgs: ListingInquiryMessage[] = snap.docs.map((d) => {
-        const raw = d.data();
-        const roleRaw = safeStr(raw.senderRole, 'buyer').toLowerCase();
-        return {
-          id: d.id,
-          inquiryId,
-          listingId: safeStr(raw.listingId),
-          senderUid: safeStr(raw.senderUid),
-          senderName: safeStr(raw.senderName, 'Member'),
-          senderEmail: safeStr(raw.senderEmail),
-          senderRole: roleRaw === 'seller' ? 'seller' : 'buyer',
-          text: safeStr(raw.text),
-          attachmentUrl: safeStr(raw.attachmentUrl) || undefined,
-          createdAtMillis: tsToMillis(raw.createdAt),
-        };
-      });
+      const msgs: ListingInquiryMessage[] = snap.docs
+        .map((d): ListingInquiryMessage => {
+          const raw = d.data();
+          const roleRaw = safeStr(raw.senderRole, 'buyer').toLowerCase();
+          return {
+            id: d.id,
+            inquiryId,
+            listingId: safeStr(raw.listingId),
+            senderUid: safeStr(raw.senderUid),
+            senderName: safeStr(raw.senderName, 'Member'),
+            senderEmail: safeStr(raw.senderEmail),
+            senderRole: roleRaw === 'seller' ? 'seller' : 'buyer',
+            text: safeStr(raw.text),
+            attachmentUrl: safeStr(raw.attachmentUrl) || undefined,
+            createdAtMillis: tsToMillis(raw.createdAt),
+          };
+        })
+        .reverse();
       onMessages(msgs);
     },
     (err) => {

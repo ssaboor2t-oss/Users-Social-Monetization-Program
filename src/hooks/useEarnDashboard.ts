@@ -36,6 +36,11 @@ import {
 } from '../types/models';
 import { currentPktDateString, roundPkr, safeNum, safeStr, sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
+import {
+  clearSessionDraft,
+  loadSessionDraft,
+  saveSessionDraft,
+} from '../utils/draftPersistence';
 import * as adminApi from '../services/adminApi';
 import * as fsService from '../services/firestoreService';
 
@@ -469,11 +474,38 @@ export function useEarnDashboard(params: {
     totalSpentPKR: number;
     isBuyer: boolean;
   }>({ role: 'user', totalSpentPKR: 0, isBuyer: false });
-  const [activeTask, setActiveTask] = useState<EarningTask | null>(null);
-  const [hasLaunchedExternalLink, setHasLaunchedExternalLink] = useState(false);
+  const ACTIVE_TASK_DRAFT_KEY = 'boss_earn_active_task_v1';
+  const savedActiveTaskDraft = useMemo(() => {
+    if (!userId) return null;
+    const d = loadSessionDraft<{
+      uid?: string;
+      activeTask?: EarningTask | null;
+      hasLaunchedExternalLink?: boolean;
+    }>(ACTIVE_TASK_DRAFT_KEY);
+    return d && d.uid === userId ? d : null;
+  }, [userId]);
+
+  const [activeTask, setActiveTask] = useState<EarningTask | null>(
+    savedActiveTaskDraft?.activeTask || null
+  );
+  const [hasLaunchedExternalLink, setHasLaunchedExternalLink] = useState(
+    Boolean(savedActiveTaskDraft?.hasLaunchedExternalLink)
+  );
   const [verificationError, setVerificationError] = useState<string | null>(null);
   const [showWithdrawalDialog, setShowWithdrawalDialog] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!userId || !activeTask) {
+      clearSessionDraft(ACTIVE_TASK_DRAFT_KEY);
+      return;
+    }
+    saveSessionDraft(ACTIVE_TASK_DRAFT_KEY, {
+      uid: userId,
+      activeTask,
+      hasLaunchedExternalLink,
+    });
+  }, [userId, activeTask, hasLaunchedExternalLink]);
 
   const [completedTaskIds, setCompletedTaskIds] = useState<Set<string>>(() => new Set());
 
@@ -581,9 +613,10 @@ export function useEarnDashboard(params: {
     };
   }, []);
 
-  // Anti-fraud watchdog: immediately close Task Player if availableTasks becomes empty or activeTask becomes invalid
+  // Anti-fraud watchdog: wait until live Firestore feed has loaded once before validating restored activeTask
   useEffect(() => {
     if (!activeTask) return;
+    if (!hasFirestoreFeedRef.current && tasks.length === 0) return;
     const stillValid =
       availableTasks.length > 0 &&
       isTaskEligibleForUser(activeTask, userId, userEmail, completedTaskIds) &&
@@ -593,10 +626,13 @@ export function useEarnDashboard(params: {
       setHasLaunchedExternalLink(false);
       setVerificationError(null);
     }
-  }, [activeTask, availableTasks, userId, userEmail, completedTaskIds]);
+  }, [activeTask, availableTasks, tasks.length, userId, userEmail, completedTaskIds]);
 
   // Reset per-account wallet & on-demand fetch caches when userId changes
+  const prevUserIdForResetRef = useRef<string | null>(userId);
   useEffect(() => {
+    if (prevUserIdForResetRef.current === userId) return;
+    prevUserIdForResetRef.current = userId;
     if (autoPlayTimerRef.current !== null) {
       window.clearTimeout(autoPlayTimerRef.current);
       autoPlayTimerRef.current = null;

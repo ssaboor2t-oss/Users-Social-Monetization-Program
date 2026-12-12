@@ -41,9 +41,27 @@
               window.location.hostname === 'appassets.androidplatform.net'
           );
 
-          // Inside Android APK / Capacitor native WebView, unregister any Service Workers & clear caches
-          // so Vercel always serves the freshest index.html and JS chunks immediately on every open.
-          if (isNativeWebView) {
+          const host = (window.location.hostname || '').toLowerCase();
+          let inIframe = false;
+          try {
+            inIframe = window.self !== window.top;
+          } catch (e) {
+            inIframe = true;
+          }
+          const isDevOrPreview =
+            inIframe ||
+            host === 'localhost' ||
+            host === '127.0.0.1' ||
+            host === '::1' ||
+            host.endsWith('.usercontent.goog') ||
+            ((host.endsWith('.web.app') || host.endsWith('.firebaseapp.com')) &&
+              host.indexOf('--') !== -1) ||
+            (host.endsWith('.run.app') &&
+              (host.indexOf('ais-dev-') === 0 || host.indexOf('ais-pre-') === 0));
+
+          // Inside Android APK / Capacitor native WebView OR dev/preview/iframe hosts,
+          // unregister stale Service Workers and skip SW registration / controllerchange auto-reloads.
+          if (isNativeWebView || isDevOrPreview) {
             navigator.serviceWorker
               .getRegistrations()
               .then((regs) => Promise.all(regs.map((r) => r.unregister())))
@@ -78,10 +96,10 @@
         });
       }
     </script>
-    <script type="module" crossorigin src="/assets/index-7ultsy8P.js"></script>
-    <link rel="modulepreload" crossorigin href="/assets/lucide-react-nCKq8TRv.js">
-    <link rel="modulepreload" crossorigin href="/assets/firebase-fUtm_yu6.js">
-    <link rel="stylesheet" crossorigin href="/assets/index-CnAl_EmN.css">
+    <script type="module" crossorigin src="/assets/index-D_punvVN.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/lucide-react-ZfQEBOkz.js">
+    <link rel="modulepreload" crossorigin href="/assets/firebase-qEeHPxUN.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-D9D8QUB0.css">
   </head>
   <body class="bg-[#020617] text-slate-100 antialiased selection:bg-emerald-400/30 selection:text-emerald-200">
     <div id="root"></div>

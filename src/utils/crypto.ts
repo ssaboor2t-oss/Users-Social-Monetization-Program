@@ -14,9 +14,9 @@ export async function sha256File(file: File | Blob): Promise<string> {
     .join('');
 }
 
-export const TARGET_IMAGE_MAX_WIDTH = 900;
-export const TARGET_IMAGE_QUALITY = 0.72;
-export const TARGET_IMAGE_MAX_BYTES = 120 * 1024; // 120 KB strict ceiling
+export const TARGET_IMAGE_MAX_WIDTH = 800;
+export const TARGET_IMAGE_QUALITY = 0.68;
+export const TARGET_IMAGE_MAX_BYTES = 70 * 1024; // ~45-75 KB strict ceiling for Firebase free-tier protection
 
 export function estimateDataUrlBytes(dataUrl: string): number {
   const commaIdx = dataUrl.indexOf(',');
@@ -26,24 +26,25 @@ export function estimateDataUrlBytes(dataUrl: string): number {
   return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
 }
 
-function encodeCanvasUnderLimit(
-  img: HTMLImageElement,
+function encodeDrawableUnderLimit(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number,
   startMaxWidth: number,
   startQuality: number,
   maxBytes: number
 ): string {
-  const srcWidth = img.naturalWidth || img.width || startMaxWidth;
-  const srcHeight = img.naturalHeight || img.height || startMaxWidth;
-  const maxHeightCap = Math.round(startMaxWidth * 1.85);
+  const safeMaxW = Math.min(TARGET_IMAGE_MAX_WIDTH, Math.max(240, startMaxWidth));
+  const maxHeightCap = Math.round(safeMaxW * 1.85);
 
-  const widthScales = [1, 0.8, 0.65, 0.5];
-  const qualitySteps = [startQuality, 0.52, 0.4, 0.3];
+  const widthScales = [1, 0.78, 0.6, 0.45, 0.34];
+  const qualitySteps = [startQuality, 0.52, 0.38, 0.26];
 
   let bestOutput = '';
 
   for (const wFactor of widthScales) {
-    const capW = Math.max(240, Math.round(startMaxWidth * wFactor));
-    const capH = Math.max(240, Math.round(maxHeightCap * wFactor));
+    const capW = Math.max(200, Math.round(safeMaxW * wFactor));
+    const capH = Math.max(200, Math.round(maxHeightCap * wFactor));
     const scale = Math.min(1, capW / Math.max(1, srcWidth), capH / Math.max(1, srcHeight));
     const width = Math.max(1, Math.round(srcWidth * scale));
     const height = Math.max(1, Math.round(srcHeight * scale));
@@ -52,61 +53,114 @@ function encodeCanvasUnderLimit(
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
-    if (!ctx) continue;
+    if (!ctx) {
+      canvas.width = 0;
+      canvas.height = 0;
+      continue;
+    }
 
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, 0, 0, width, height);
+    try {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, 0, 0, width, height);
 
-    // Prefer WebP first for smallest size; fallback to JPEG if browser lacks WebP encoding
-    const webpProbe = canvas.toDataURL('image/webp', startQuality);
-    const preferredMime = webpProbe.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
+      // Prefer WebP first for smallest footprint; fallback to JPEG if unsupported
+      const webpProbe = canvas.toDataURL('image/webp', startQuality);
+      const preferredMime = webpProbe.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
 
-    for (const q of qualitySteps) {
-      const candidate =
-        q === startQuality && preferredMime === 'image/webp'
-          ? webpProbe
-          : canvas.toDataURL(preferredMime, q);
-      bestOutput = candidate;
-      if (candidate.length <= maxBytes && estimateDataUrlBytes(candidate) <= maxBytes) {
-        return candidate;
+      for (const q of qualitySteps) {
+        const candidate =
+          q === startQuality && preferredMime === 'image/webp'
+            ? webpProbe
+            : canvas.toDataURL(preferredMime, q);
+        bestOutput = candidate;
+        if (estimateDataUrlBytes(candidate) <= maxBytes) {
+          return candidate;
+        }
       }
+    } finally {
+      // Immediately free GPU/Canvas backing buffer on budget Android devices
+      canvas.width = 0;
+      canvas.height = 0;
     }
   }
 
   return bestOutput;
 }
 
-export function fileToCompressedDataUrl(
+export async function fileToCompressedDataUrl(
   file: File,
   maxWidth = TARGET_IMAGE_MAX_WIDTH,
   quality = TARGET_IMAGE_QUALITY,
   maxBytes = TARGET_IMAGE_MAX_BYTES
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file'));
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      if (!result.startsWith('data:image/')) {
-        reject(new Error('Please select a valid image screenshot (JPG, PNG, or WebP).'));
-        return;
+  if (file.type && !file.type.startsWith('image/')) {
+    throw new Error('Please select a valid image screenshot (JPG, PNG, or WebP).');
+  }
+
+  const effectiveMaxWidth = Math.min(TARGET_IMAGE_MAX_WIDTH, maxWidth);
+  const effectiveMaxBytes = Math.min(TARGET_IMAGE_MAX_BYTES, maxBytes);
+
+  // 1. Prefer low-memory downsampled decoding via createImageBitmap when supported
+  if (typeof createImageBitmap === 'function') {
+    let bitmap: ImageBitmap | null = null;
+    try {
+      try {
+        bitmap = await createImageBitmap(file, {
+          resizeWidth: effectiveMaxWidth,
+          resizeQuality: 'high',
+        });
+      } catch {
+        bitmap = await createImageBitmap(file);
       }
-      const img = new Image();
-      img.onerror = () =>
+      const compressed = encodeDrawableUnderLimit(
+        bitmap,
+        bitmap.width || effectiveMaxWidth,
+        bitmap.height || effectiveMaxWidth,
+        effectiveMaxWidth,
+        quality,
+        effectiveMaxBytes
+      );
+      if (compressed) return compressed;
+    } catch {
+      // Fallback cleanly to ObjectURL + HTMLImageElement below
+    } finally {
+      try {
+        bitmap?.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // 2. Fallback: ObjectURL + async Image decode with guaranteed revokeObjectURL cleanup
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.decoding = 'async';
+      el.onload = () => resolve(el);
+      el.onerror = () =>
         reject(new Error('Image decode nahi ho saki. Naya gallery screenshot select karein.'));
-      img.onload = () => {
-        const compressed = encodeCanvasUnderLimit(img, maxWidth, quality, maxBytes);
-        if (!compressed) {
-          reject(new Error('Image compress nahi ho saki. Dobara koshish karein.'));
-          return;
-        }
-        resolve(compressed);
-      };
-      img.src = result;
-    };
-    reader.readAsDataURL(file);
-  });
+      el.src = objectUrl;
+    });
+
+    const compressed = encodeDrawableUnderLimit(
+      img,
+      img.naturalWidth || img.width || effectiveMaxWidth,
+      img.naturalHeight || img.height || effectiveMaxWidth,
+      effectiveMaxWidth,
+      quality,
+      effectiveMaxBytes
+    );
+    img.src = '';
+    if (!compressed) {
+      throw new Error('Image compress nahi ho saki. Dobara koshish karein.');
+    }
+    return compressed;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export function formatPkr(amount: number): string {

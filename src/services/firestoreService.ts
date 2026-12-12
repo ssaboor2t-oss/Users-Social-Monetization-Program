@@ -561,7 +561,7 @@ function startSharedRateListeners(): void {
 
   liveRateUnsubs = collectionsToWatch.map((colName) =>
     onSnapshot(
-      collection(db, colName),
+      query(collection(db, colName), limit(25)),
       { includeMetadataChanges: false },
       (snapshot) => {
         const extracted = extractPlansFromCollectionSnapshot(snapshot.docs);
@@ -1128,7 +1128,7 @@ export async function hasUserSubmittedCampaignOnce(params: {
       const uidQ = query(
         collection(db, 'taskSubmissions'),
         where('userId', '==', cleanUid),
-        limit(200)
+        limit(50)
       );
       const uidSnap = await getDocs(uidQ);
       const found = uidSnap.docs.some((d) => {
@@ -1150,7 +1150,7 @@ export async function hasUserSubmittedCampaignOnce(params: {
       const emailQ = query(
         collection(db, 'taskSubmissions'),
         where('userEmail', '==', cleanEmail),
-        limit(200)
+        limit(50)
       );
       const emailSnap = await getDocs(emailQ);
       const foundByEmail = emailSnap.docs.some((d) => {
@@ -1257,7 +1257,7 @@ export function observeUserCompletedTaskIds(
     // 1. Live taskSubmissions by userId
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'taskSubmissions'), where('userId', '==', ownerUid), limit(250)),
+        query(collection(db, 'taskSubmissions'), where('userId', '==', ownerUid), limit(50)),
         (snap) => {
           uidSubIds.clear();
           snap.docs.forEach((d) => {
@@ -1280,7 +1280,7 @@ export function observeUserCompletedTaskIds(
     if (cleanEmail) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'taskSubmissions'), where('userEmail', '==', cleanEmail), limit(250)),
+          query(collection(db, 'taskSubmissions'), where('userEmail', '==', cleanEmail), limit(50)),
           (snap) => {
             emailSubIds.clear();
             snap.docs.forEach((d) => {
@@ -2076,15 +2076,15 @@ export async function fetchUserPayoutsOnce(
   const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
 
   const queries = [
-    getDocs(query(collection(db, 'payouts'), where('ownerUid', '==', ownerUid), limit(30))),
-    getDocs(query(collection(db, 'payouts'), where('userId', '==', ownerUid), limit(30))),
-    getDocs(query(collection(db, 'withdrawals'), where('uid', '==', ownerUid), limit(30))),
-    getDocs(query(collection(db, 'withdrawals'), where('userId', '==', ownerUid), limit(30))),
+    getDocs(query(collection(db, 'payouts'), where('ownerUid', '==', ownerUid), limit(25))),
+    getDocs(query(collection(db, 'payouts'), where('userId', '==', ownerUid), limit(25))),
+    getDocs(query(collection(db, 'withdrawals'), where('uid', '==', ownerUid), limit(25))),
+    getDocs(query(collection(db, 'withdrawals'), where('userId', '==', ownerUid), limit(25))),
   ];
   if (cleanEmail) {
     queries.push(
-      getDocs(query(collection(db, 'withdrawals'), where('email', '==', cleanEmail), limit(30))),
-      getDocs(query(collection(db, 'payouts'), where('userEmail', '==', cleanEmail), limit(30)))
+      getDocs(query(collection(db, 'withdrawals'), where('email', '==', cleanEmail), limit(25))),
+      getDocs(query(collection(db, 'payouts'), where('userEmail', '==', cleanEmail), limit(25)))
     );
   }
 
@@ -2150,22 +2150,22 @@ export function observeUserWithdrawals(
   const unsubs: Unsubscribe[] = [
     attach(
       'w_uid',
-      query(collection(db, 'withdrawals'), where('uid', '==', ownerUid), limit(40)),
+      query(collection(db, 'withdrawals'), where('uid', '==', ownerUid), limit(25)),
       'withdrawals'
     ),
     attach(
       'w_userId',
-      query(collection(db, 'withdrawals'), where('userId', '==', ownerUid), limit(40)),
+      query(collection(db, 'withdrawals'), where('userId', '==', ownerUid), limit(25)),
       'withdrawals'
     ),
     attach(
       'p_ownerUid',
-      query(collection(db, 'payouts'), where('ownerUid', '==', ownerUid), limit(40)),
+      query(collection(db, 'payouts'), where('ownerUid', '==', ownerUid), limit(25)),
       'payouts'
     ),
     attach(
       'p_userId',
-      query(collection(db, 'payouts'), where('userId', '==', ownerUid), limit(40)),
+      query(collection(db, 'payouts'), where('userId', '==', ownerUid), limit(25)),
       'payouts'
     ),
   ];
@@ -2174,12 +2174,12 @@ export function observeUserWithdrawals(
     unsubs.push(
       attach(
         'w_email',
-        query(collection(db, 'withdrawals'), where('email', '==', cleanEmail), limit(40)),
+        query(collection(db, 'withdrawals'), where('email', '==', cleanEmail), limit(25)),
         'withdrawals'
       ),
       attach(
         'p_userEmail',
-        query(collection(db, 'payouts'), where('userEmail', '==', cleanEmail), limit(40)),
+        query(collection(db, 'payouts'), where('userEmail', '==', cleanEmail), limit(25)),
         'payouts'
       )
     );

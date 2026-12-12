@@ -47,6 +47,13 @@ import {
   ResolvedPlanConfig,
 } from '../hooks/useClientCampaigns';
 import { estimateDataUrlBytes, fileToCompressedDataUrl, formatPkr, roundPkr } from '../utils/crypto';
+import {
+  clearSessionDraft,
+  loadSessionDraft,
+  loadSessionString,
+  saveSessionDraft,
+  saveSessionString,
+} from '../utils/draftPersistence';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
 
 interface CreateCampaignScreenProps {
@@ -156,7 +163,14 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
   const activeGateways = gateways && gateways.length > 0 ? gateways : LOCKED_OFFICIAL_GATEWAYS;
   const [launchingFree, setLaunchingFree] = useState(false);
   const [launchingWallet, setLaunchingWallet] = useState(false);
-  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(() => {
+    const saved = Number(loadSessionString('boss_promote_wizard_step_v1'));
+    return saved === 1 || saved === 2 || saved === 3 || saved === 4 ? saved : 1;
+  });
+
+  React.useEffect(() => {
+    saveSessionString('boss_promote_wizard_step_v1', String(wizardStep));
+  }, [wizardStep]);
 
   const discount = useMemo(
     () => goldenCardDiscount ?? calculateGoldenCardDiscount(totalPrice, goldenCardStatus),
@@ -1051,15 +1065,57 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
   onNotify,
 }) => {
   const list = gateways.length > 0 ? gateways : LOCKED_OFFICIAL_GATEWAYS;
-  const [selectedGatewayId, setSelectedGatewayId] = useState(list[0].id);
-  const [senderAccountNumber, setSenderAccountNumber] = useState('');
-  const [senderAccountTitle, setSenderAccountTitle] = useState('');
-  const [transactionId, setTransactionId] = useState('');
-  const [receiptDataUrl, setReceiptDataUrl] = useState<string | null>(null);
-  const [receiptName, setReceiptName] = useState<string | null>(null);
+  const PAY_DRAFT_KEY = 'boss_promote_pay_modal_draft_v1';
+  const savedPayDraft = useMemo(
+    () =>
+      loadSessionDraft<{
+        selectedGatewayId?: string;
+        senderAccountNumber?: string;
+        senderAccountTitle?: string;
+        transactionId?: string;
+        receiptDataUrl?: string | null;
+        receiptName?: string | null;
+      }>(PAY_DRAFT_KEY),
+    []
+  );
+
+  const [selectedGatewayId, setSelectedGatewayId] = useState(
+    savedPayDraft?.selectedGatewayId || list[0].id
+  );
+  const [senderAccountNumber, setSenderAccountNumber] = useState(
+    savedPayDraft?.senderAccountNumber || ''
+  );
+  const [senderAccountTitle, setSenderAccountTitle] = useState(
+    savedPayDraft?.senderAccountTitle || ''
+  );
+  const [transactionId, setTransactionId] = useState(savedPayDraft?.transactionId || '');
+  const [receiptDataUrl, setReceiptDataUrl] = useState<string | null>(
+    savedPayDraft?.receiptDataUrl || null
+  );
+  const [receiptName, setReceiptName] = useState<string | null>(savedPayDraft?.receiptName || null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const flushDraft = () => {
+    saveSessionDraft(PAY_DRAFT_KEY, {
+      selectedGatewayId,
+      senderAccountNumber,
+      senderAccountTitle,
+      transactionId,
+      receiptDataUrl,
+      receiptName,
+    });
+  };
+
+  React.useEffect(() => {
+    flushDraft();
+  });
+
+  const handleClose = () => {
+    clearSessionDraft(PAY_DRAFT_KEY);
+    onDismiss();
+  };
 
   const selectedGateway = list.find((g) => g.id === selectedGatewayId) || list[0];
 
@@ -1117,6 +1173,7 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
         senderAccountTitle: senderAccountTitle.trim(),
         receiptUri: receiptDataUrl,
       });
+      clearSessionDraft(PAY_DRAFT_KEY);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Campaign submit nahi ho saki');
     } finally {
@@ -1134,7 +1191,7 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
               {serviceTitle} • Payable: {formatPkr(totalPrice)}
             </p>
           </div>
-          <button type="button" onClick={onDismiss} className="text-slate-400 hover:text-white p-1 cursor-pointer">
+          <button type="button" onClick={handleClose} className="text-slate-400 hover:text-white p-1 cursor-pointer">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -1227,13 +1284,30 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
               <span className="text-xs font-bold text-white">Payment Screenshot Proof *</span>
               {receiptDataUrl && <BadgeCheck className="w-4 h-4 text-emerald-400" />}
             </div>
-            {receiptName && (
-              <p className="text-[11px] font-mono text-emerald-400 truncate">Attached: {receiptName}</p>
+            {receiptDataUrl && (
+              <div className="rounded-lg bg-black border border-emerald-400/30 p-2 flex items-center gap-2.5">
+                <img
+                  src={receiptDataUrl}
+                  alt="Receipt preview"
+                  className="h-14 w-16 rounded object-contain bg-black shrink-0"
+                />
+                {receiptName && (
+                  <p className="text-[11px] font-mono text-emerald-400 truncate flex-1">
+                    Attached: {receiptName}
+                  </p>
+                )}
+              </div>
             )}
             <label className="w-full h-10 rounded-lg bg-[#1E293B] hover:bg-[#273549] border border-[#334155] hover:border-emerald-400/50 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer transition">
               <ImagePlus className="w-4 h-4 text-emerald-400" />
-              Upload Payment Screenshot Receipt
-              <input type="file" accept="image/*" onChange={(e) => void handleFileChange(e)} className="hidden" />
+              {receiptDataUrl ? 'Change Payment Screenshot Receipt' : 'Upload Payment Screenshot Receipt'}
+              <input
+                type="file"
+                accept="image/*"
+                onClick={flushDraft}
+                onChange={(e) => void handleFileChange(e)}
+                className="hidden"
+              />
             </label>
           </div>
 
@@ -1248,7 +1322,7 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
         <div className="px-5 py-3.5 border-t border-[#334155] flex items-center gap-2.5">
           <button
             type="button"
-            onClick={onDismiss}
+            onClick={handleClose}
             className="flex-1 h-11 rounded-xl border border-[#334155] text-slate-300 text-xs font-bold cursor-pointer"
           >
             Cancel

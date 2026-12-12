@@ -30,6 +30,7 @@ import {
   submitAuctionWinnerClaim,
 } from '../services/auctionService';
 import { formatPkr, formatPkrFixed } from '../utils/crypto';
+import { triggerRealtimeAlert } from '../utils/notificationSound';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
 import { db } from '../firebase';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
@@ -407,17 +408,61 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
     }
   }, [auctions, isFirebaseUser, nowMs]);
 
-  // Fetch live auction bids (from subcollection auctions/{id}/bids or bidNumbers) for real-time accuracy of user bid badges
+  // Deduplicated sound + vibration alerts when a live auction settles or current user wins
+  const auctionStatusRef = useRef<Record<string, string>>({});
+  const auctionAlertsReadyRef = useRef(false);
+
   useEffect(() => {
-    if (!isFirebaseUser || auctions.length === 0) return;
+    const t = window.setTimeout(() => {
+      auctionAlertsReadyRef.current = true;
+    }, 1500);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    for (const a of auctions) {
+      const prevStatus = auctionStatusRef.current[a.id];
+      auctionStatusRef.current[a.id] = a.status;
+      if (!auctionAlertsReadyRef.current) continue;
+      if (prevStatus && prevStatus !== 'ENDED' && a.status === 'ENDED') {
+        const userWon =
+          (currentUid && (a.winnerUid === currentUid || a.winnerId === currentUid)) ||
+          Boolean(currentUid && a.winnerUids?.includes(currentUid));
+        triggerRealtimeAlert('win');
+        onNotify(
+          userWon
+            ? `🏆 Mubarak! Aap "${a.title}" jeet gaye hain — Prize Claim submit karein!`
+            : `🎉 "${a.title}" ended! Winner announced.`
+        );
+      }
+    }
+  }, [auctions, currentUid, onNotify]);
+
+  // Fetch auction bids ONLY when live auction bid counts change (zero polling interval to protect free-tier quota)
+  const liveBidSignature = useMemo(
+    () =>
+      auctions
+        .filter((a) => a.status === 'LIVE')
+        .map((a) => `${a.id}:${a.totalBids}`)
+        .join('|'),
+    [auctions]
+  );
+
+  useEffect(() => {
+    if (!isFirebaseUser || !liveBidSignature) return;
+    let cancelled = false;
+    const liveAuctionIds = auctions.filter((a) => a.status === 'LIVE').map((a) => a.id);
+    if (liveAuctionIds.length === 0) return;
+
     const fetchAllBids = async () => {
       try {
-        const liveAuctionIds = auctions.filter((a) => a.status === 'LIVE').map((a) => a.id);
-        if (liveAuctionIds.length === 0) return;
         const map: Record<string, Array<{ bidAmount: number; userId: string }>> = {};
         for (const auctionId of liveAuctionIds) {
+          if (cancelled) return;
           try {
-            const bidsSnap = await getDocs(query(collection(db, 'auctions', auctionId, 'bids'), limit(500)));
+            const bidsSnap = await getDocs(
+              query(collection(db, 'auctions', auctionId, 'bids'), limit(100))
+            );
             if (!bidsSnap.empty) {
               const rows = bidsSnap.docs.map((d) => {
                 const data = d.data();
@@ -437,7 +482,8 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
 
           const qBidNums = query(
             collection(db, 'auctions', auctionId, 'bidNumbers'),
-            where('auctionId', '==', auctionId)
+            where('auctionId', '==', auctionId),
+            limit(100)
           );
           const snap = await getDocs(qBidNums);
           const rows = snap.docs.map((d: { data: () => Record<string, unknown> }) => {
@@ -451,15 +497,19 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
             map[auctionId] = rows;
           }
         }
-        setAuctionAllBidsMap(map);
+        if (!cancelled) {
+          setAuctionAllBidsMap(map);
+        }
       } catch {
         // ignore fetch failures
       }
     };
+
     void fetchAllBids();
-    const timer = window.setInterval(fetchAllBids, 4000);
-    return () => window.clearInterval(timer);
-  }, [auctions, isFirebaseUser]);
+    return () => {
+      cancelled = true;
+    };
+  }, [liveBidSignature, myBids.length, isFirebaseUser, auctions]);
 
   const enteredAuctionIds = useMemo(
     () => new Set(myBids.map((b) => b.auctionId)),

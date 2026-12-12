@@ -19,6 +19,11 @@ import {
   supportsMultipleVideoLinks,
 } from '../types/models';
 import { roundPkr, safeNum, safeStr } from '../utils/crypto';
+import {
+  clearSessionDraft,
+  loadSessionDraft,
+  saveSessionDraft,
+} from '../utils/draftPersistence';
 import * as adminApi from '../services/adminApi';
 import * as fsService from '../services/firestoreService';
 
@@ -169,26 +174,87 @@ export function useClientCampaigns(params: {
     voucherMaxDiscountPct = 30,
   } = params;
 
+  const PROMOTE_DRAFT_KEY = 'boss_promote_draft_v1';
+  const savedPromoteDraft = useMemo(
+    () =>
+      loadSessionDraft<{
+        selectedPlatformGroup?: ServicePlatformGroup;
+        selectedTypeId?: string;
+        targetUrls?: string[];
+        targetCount?: number;
+        isBoosted?: boolean;
+        applyReturnVoucher?: boolean;
+        showPaymentDialog?: boolean;
+      }>(PROMOTE_DRAFT_KEY),
+    []
+  );
+
+  const initialType = useMemo(() => {
+    if (savedPromoteDraft?.selectedTypeId) {
+      const match = CAMPAIGN_TYPES.find((c) => c.id === savedPromoteDraft.selectedTypeId);
+      if (match) return match;
+    }
+    return CAMPAIGN_TYPES[1];
+  }, [savedPromoteDraft?.selectedTypeId]);
+
   const [serverPricingPlans, setServerPricingPlans] = useState<adminApi.PricingPlanDto[]>([]);
   const [serverQuote, setServerQuote] = useState<adminApi.PricingQuoteDto | null>(null);
   const [selectedPlatformGroup, setSelectedPlatformGroup] = useState<ServicePlatformGroup>(
-    ServicePlatformGroup.ALL
+    savedPromoteDraft?.selectedPlatformGroup || ServicePlatformGroup.ALL
   );
-  const [selectedType, setSelectedType] = useState<CampaignTypeConfig>(CAMPAIGN_TYPES[1]); // YT_VIEWS_60S
-  const [targetUrls, setTargetUrls] = useState<string[]>(['']);
+  const [selectedType, setSelectedType] = useState<CampaignTypeConfig>(initialType);
+  const [targetUrls, setTargetUrls] = useState<string[]>(
+    Array.isArray(savedPromoteDraft?.targetUrls) && savedPromoteDraft.targetUrls.length > 0
+      ? savedPromoteDraft.targetUrls
+      : ['']
+  );
   const targetUrl = targetUrls[0] || '';
   const setTargetUrl = useCallback((url: string) => {
     setTargetUrls((prev) => [url, ...prev.slice(1)]);
   }, []);
-  const [targetCount, setTargetCount] = useState(CAMPAIGN_TYPES[1].minCount);
-  const [targetCountString, setTargetCountString] = useState(String(CAMPAIGN_TYPES[1].minCount));
-  const [isBoosted, setIsBoosted] = useState(false);
-  const [applyReturnVoucher, setApplyReturnVoucher] = useState(false);
+  const [targetCount, setTargetCount] = useState(
+    savedPromoteDraft?.targetCount && savedPromoteDraft.targetCount > 0
+      ? savedPromoteDraft.targetCount
+      : initialType.minCount
+  );
+  const [targetCountString, setTargetCountString] = useState(
+    String(
+      savedPromoteDraft?.targetCount && savedPromoteDraft.targetCount > 0
+        ? savedPromoteDraft.targetCount
+        : initialType.minCount
+    )
+  );
+  const [isBoosted, setIsBoosted] = useState(Boolean(savedPromoteDraft?.isBoosted));
+  const [applyReturnVoucher, setApplyReturnVoucher] = useState(
+    Boolean(savedPromoteDraft?.applyReturnVoucher)
+  );
   const isSuspended = Boolean(externalIsSuspended);
-  const [showPaymentDialog, setShowPaymentDialog] = useState(false);
+  const [showPaymentDialog, setShowPaymentDialog] = useState(
+    Boolean(savedPromoteDraft?.showPaymentDialog)
+  );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [autoApprovalState, setAutoApprovalState] = useState<AutoApprovalState>({ kind: 'idle' });
   const [campaigns, setCampaigns] = useState<ClientCampaign[]>([]);
+
+  useEffect(() => {
+    saveSessionDraft(PROMOTE_DRAFT_KEY, {
+      selectedPlatformGroup,
+      selectedTypeId: selectedType.id,
+      targetUrls,
+      targetCount,
+      isBoosted,
+      applyReturnVoucher,
+      showPaymentDialog,
+    });
+  }, [
+    selectedPlatformGroup,
+    selectedType.id,
+    targetUrls,
+    targetCount,
+    isBoosted,
+    applyReturnVoucher,
+    showPaymentDialog,
+  ]);
 
   const pollingCancelRef = useRef(false);
   const fetchedCampaignsUidRef = useRef<string | null>(null);
@@ -743,6 +809,7 @@ export function useClientCampaigns(params: {
       setCampaigns((prev) => [newCampaign, ...prev]);
       setShowPaymentDialog(false);
       setTargetUrls(['']);
+      clearSessionDraft(PROMOTE_DRAFT_KEY);
 
       pollingCancelRef.current = false;
       setAutoApprovalState({

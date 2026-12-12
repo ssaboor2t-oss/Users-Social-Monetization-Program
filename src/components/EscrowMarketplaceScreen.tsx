@@ -80,6 +80,8 @@ import { fileToCompressedDataUrl, formatPkr } from '../utils/crypto';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
 import { computeUserRoleBadge, type UserRoleBadgeInfo } from '../utils/userRoleBadge';
 import { openExternalCampaignUrl } from '../utils/externalLinks';
+import { triggerRealtimeAlert } from '../utils/notificationSound';
+import { clearSessionDraft, loadSessionDraft, saveSessionDraft } from '../utils/draftPersistence';
 
 export interface EscrowMarketplaceScreenProps {
   currentUid: string;
@@ -95,7 +97,26 @@ export interface EscrowMarketplaceScreenProps {
   buyerFeePct?: number;
   sellerFeePct?: number;
   currentUserRoleBadge?: UserRoleBadgeInfo;
+  sharedListings?: MarketplaceListing[];
+  sharedDeals?: EscrowDeal[];
+  sharedInquiries?: ListingInquiry[];
+  sharedNotifications?: AppNotification[];
+  seenInquiryAtMap?: Record<string, number>;
+  onMarkInquirySeen?: (inquiryId: string, upToMillis?: number) => void;
   onNotify: (msg: string) => void;
+}
+
+const ESCROW_UI_STATE_KEY = 'boss_escrow_ui_state_v1';
+
+interface EscrowPersistedUiState {
+  subTab: MarketplaceSubTab;
+  showCreateListing: boolean;
+  showDirectDeal: boolean;
+  buyingListingId: string | null;
+  payingAwaitingDealId: string | null;
+  activeDealId: string | null;
+  activeInquiryListingId: string | null;
+  activeInquiryId: string | null;
 }
 
 type MarketplaceSubTab = 'BROWSE' | 'DEALS' | 'MY_LISTINGS';
@@ -217,27 +238,6 @@ function formatLastSeen(ms?: number): string {
   if (diffHr < 24) return `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
   return `${diffDay}d ago`;
-}
-
-function playNotificationPing(): void {
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(1174.66, ctx.currentTime + 0.12);
-    gain.gain.setValueAtTime(0.06, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.28);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.3);
-  } catch {
-    // Ignore autoplay restrictions
-  }
 }
 
 const PresencePill: React.FC<{ info?: UserPresenceInfo; compact?: boolean }> = ({ info, compact }) => {
@@ -457,30 +457,43 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
   buyerFeePct = 5,
   sellerFeePct = 5,
   currentUserRoleBadge,
+  sharedListings,
+  sharedDeals,
+  sharedInquiries,
+  sharedNotifications,
+  seenInquiryAtMap,
+  onMarkInquirySeen,
   onNotify,
 }) => {
   const activeGateways = gateways && gateways.length > 0 ? gateways : LOCKED_OFFICIAL_GATEWAYS;
   const cleanEmail = (currentUserEmail || '').trim().toLowerCase();
+  const initialUiState = useMemo(() => loadSessionDraft<EscrowPersistedUiState>(ESCROW_UI_STATE_KEY), []);
 
-  const [subTab, setSubTab] = useState<MarketplaceSubTab>('BROWSE');
+  const [subTab, setSubTab] = useState<MarketplaceSubTab>(() => initialUiState?.subTab || 'BROWSE');
   const [typeFilter, setTypeFilter] = useState<ItemTypeFilter>('ALL');
   const [selectedCategory, setSelectedCategory] = useState<EscrowCategory>(EscrowCategory.ALL);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const [listings, setListings] = useState<MarketplaceListing[]>([]);
-  const [deals, setDeals] = useState<EscrowDeal[]>([]);
-  const [inquiries, setInquiries] = useState<ListingInquiry[]>([]);
+  const [localListings, setLocalListings] = useState<MarketplaceListing[]>([]);
+  const [localDeals, setLocalDeals] = useState<EscrowDeal[]>([]);
+  const [localInquiries, setLocalInquiries] = useState<ListingInquiry[]>([]);
   const [reviews, setReviews] = useState<SellerReview[]>([]);
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [localNotifications, setLocalNotifications] = useState<AppNotification[]>([]);
   const [presenceMap, setPresenceMap] = useState<Record<string, UserPresenceInfo>>({});
   const [expandedListingReviews, setExpandedListingReviews] = useState<Record<string, boolean>>({});
   const [dismissedNotifIds, setDismissedNotifIds] = useState<Record<string, boolean>>({});
 
-  const [showCreateListing, setShowCreateListing] = useState(false);
-  const [showDirectDeal, setShowDirectDeal] = useState(false);
+  const [showCreateListing, setShowCreateListing] = useState<boolean>(
+    () => Boolean(initialUiState?.showCreateListing)
+  );
+  const [showDirectDeal, setShowDirectDeal] = useState<boolean>(
+    () => Boolean(initialUiState?.showDirectDeal)
+  );
   const [buyingListing, setBuyingListing] = useState<MarketplaceListing | null>(null);
   const [payingAwaitingDeal, setPayingAwaitingDeal] = useState<EscrowDeal | null>(null);
-  const [activeDealId, setActiveDealId] = useState<string | null>(null);
+  const [activeDealId, setActiveDealId] = useState<string | null>(
+    () => initialUiState?.activeDealId || null
+  );
   const [activeInquiryTarget, setActiveInquiryTarget] = useState<{
     listing?: MarketplaceListing;
     inquiry?: ListingInquiry;
@@ -492,30 +505,32 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
   const [deletingListingId, setDeletingListingId] = useState<string | null>(null);
 
   const prevUnreadCountRef = useRef<number | null>(null);
+  const restoredTargetsDoneRef = useRef<{
+    buying: boolean;
+    paying: boolean;
+    inquiry: boolean;
+  }>({ buying: false, paying: false, inquiry: false });
 
   useEffect(() => {
-    const unsubListings = observeMarketplaceListings(
-      isFirebaseUser ? currentUid : null,
-      setListings
-    );
-    const unsubDeals = observeUserEscrowDeals(
-      isFirebaseUser ? currentUid : null,
-      cleanEmail,
-      setDeals
-    );
-    const unsubInquiries = observeUserListingInquiries(
-      isFirebaseUser ? currentUid : null,
-      cleanEmail,
-      setInquiries
-    );
+    const unsubListings =
+      sharedListings === undefined
+        ? observeMarketplaceListings(isFirebaseUser ? currentUid : null, setLocalListings)
+        : () => {};
+    const unsubDeals =
+      sharedDeals === undefined
+        ? observeUserEscrowDeals(isFirebaseUser ? currentUid : null, cleanEmail, setLocalDeals)
+        : () => {};
+    const unsubInquiries =
+      sharedInquiries === undefined
+        ? observeUserListingInquiries(isFirebaseUser ? currentUid : null, cleanEmail, setLocalInquiries)
+        : () => {};
     const unsubReviews = isFirebaseUser
       ? observeAllSellerReviews(setReviews)
       : () => {};
-    const unsubNotifs = observeUserNotifications(
-      isFirebaseUser ? currentUid : null,
-      cleanEmail,
-      setNotifications
-    );
+    const unsubNotifs =
+      sharedNotifications === undefined
+        ? observeUserNotifications(isFirebaseUser ? currentUid : null, cleanEmail, setLocalNotifications)
+        : () => {};
     const unsubPresence = isFirebaseUser
       ? observeEscrowPresenceMap(setPresenceMap)
       : () => {};
@@ -527,7 +542,71 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
       unsubNotifs();
       unsubPresence();
     };
-  }, [currentUid, cleanEmail, isFirebaseUser]);
+  }, [
+    currentUid,
+    cleanEmail,
+    isFirebaseUser,
+    sharedListings,
+    sharedDeals,
+    sharedInquiries,
+    sharedNotifications,
+  ]);
+
+  const listings = sharedListings ?? localListings;
+  const deals = sharedDeals ?? localDeals;
+  const inquiries = sharedInquiries ?? localInquiries;
+  const notifications = sharedNotifications ?? localNotifications;
+
+  // Restore open listing/deal/inquiry modal after Android WebView / tab activity resume
+  useEffect(() => {
+    if (!restoredTargetsDoneRef.current.buying && initialUiState?.buyingListingId && listings.length > 0) {
+      const match = listings.find((l) => l.id === initialUiState.buyingListingId);
+      if (match) setBuyingListing(match);
+      restoredTargetsDoneRef.current.buying = true;
+    }
+    if (!restoredTargetsDoneRef.current.paying && initialUiState?.payingAwaitingDealId && deals.length > 0) {
+      const match = deals.find((d) => d.id === initialUiState.payingAwaitingDealId);
+      if (match) setPayingAwaitingDeal(match);
+      restoredTargetsDoneRef.current.paying = true;
+    }
+    if (
+      !restoredTargetsDoneRef.current.inquiry &&
+      (initialUiState?.activeInquiryId || initialUiState?.activeInquiryListingId) &&
+      (listings.length > 0 || inquiries.length > 0)
+    ) {
+      const matchInq = initialUiState.activeInquiryId
+        ? inquiries.find((q) => q.id === initialUiState.activeInquiryId)
+        : undefined;
+      const targetListingId = initialUiState.activeInquiryListingId || matchInq?.listingId;
+      const matchListing = targetListingId ? listings.find((l) => l.id === targetListingId) : undefined;
+      if (matchInq || matchListing) {
+        setActiveInquiryTarget({ listing: matchListing, inquiry: matchInq });
+        restoredTargetsDoneRef.current.inquiry = true;
+      }
+    }
+  }, [initialUiState, listings, deals, inquiries]);
+
+  useEffect(() => {
+    saveSessionDraft<EscrowPersistedUiState>(ESCROW_UI_STATE_KEY, {
+      subTab,
+      showCreateListing,
+      showDirectDeal,
+      buyingListingId: buyingListing?.id || null,
+      payingAwaitingDealId: payingAwaitingDeal?.id || null,
+      activeDealId,
+      activeInquiryListingId:
+        activeInquiryTarget?.listing?.id || activeInquiryTarget?.inquiry?.listingId || null,
+      activeInquiryId: activeInquiryTarget?.inquiry?.id || null,
+    });
+  }, [
+    subTab,
+    showCreateListing,
+    showDirectDeal,
+    buyingListing,
+    payingAwaitingDeal,
+    activeDealId,
+    activeInquiryTarget,
+  ]);
 
   // Quota-friendly Presence Heartbeat: ONLY runs once every 90 seconds while viewing Buy & Sell / Deal Room
   useEffect(() => {
@@ -564,12 +643,13 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
   );
 
   useEffect(() => {
+    if (sharedNotifications !== undefined) return;
     const count = unreadNotifications.length;
     if (prevUnreadCountRef.current !== null && count > prevUnreadCountRef.current) {
-      playNotificationPing();
+      triggerRealtimeAlert('deal');
     }
     prevUnreadCountRef.current = count;
-  }, [unreadNotifications.length]);
+  }, [unreadNotifications.length, sharedNotifications]);
 
   const reviewsByDealId = useMemo(() => {
     const map: Record<string, SellerReview> = {};
@@ -712,6 +792,20 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
       ).length,
     [inquiries, currentUid, cleanEmail]
   );
+
+  const unreadInquiryIds = useMemo(() => {
+    const set = new Set<string>();
+    inquiries.forEach((inq) => {
+      if (
+        inq.lastSenderUid &&
+        inq.lastSenderUid !== currentUid &&
+        inq.lastMessageAtMillis > (seenInquiryAtMap?.[inq.id] || 0)
+      ) {
+        set.add(inq.id);
+      }
+    });
+    return set;
+  }, [inquiries, seenInquiryAtMap, currentUid]);
 
   const ensureCloudReady = (): boolean => {
     if (isSuspended) {
@@ -937,11 +1031,15 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
           >
             <Package className="w-3.5 h-3.5" />
             My Ads ({myListings.length})
-            {sellerInquiriesCount > 0 && (
+            {unreadInquiryIds.size > 0 ? (
+              <span className="px-1.5 py-0.5 rounded-md bg-red-500 text-white text-[10px] font-black animate-pulse">
+                💬 {unreadInquiryIds.size} NEW
+              </span>
+            ) : sellerInquiriesCount > 0 ? (
               <span className="px-1.5 py-0.5 rounded-md bg-cyan-400 text-[#020617] text-[10px] font-black">
                 💬 {sellerInquiriesCount}
               </span>
-            )}
+            ) : null}
           </button>
         </div>
 
@@ -1471,10 +1569,13 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                     inq.sellerUid === currentUid ||
                     (cleanEmail.length > 0 && inq.sellerEmail.toLowerCase() === cleanEmail);
                   const liveListing = listings.find((li) => li.id === inq.listingId);
+                  const isUnreadInq = unreadInquiryIds.has(inq.id);
                   return (
                     <div
                       key={inq.id}
-                      className="rounded-xl bg-[#020617] border border-white/[0.08] p-3 flex items-center justify-between gap-2.5"
+                      className={`rounded-xl bg-[#020617] border p-3 flex items-center justify-between gap-2.5 ${
+                        isUnreadInq ? 'border-cyan-400/75 shadow-sm shadow-cyan-500/20' : 'border-white/[0.08]'
+                      }`}
                     >
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -1487,6 +1588,11 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                           >
                             {amSeller ? `Buyer: ${inq.buyerName}` : `Seller: ${inq.sellerName}`}
                           </span>
+                          {isUnreadInq && (
+                            <span className="px-1.5 py-0.5 rounded bg-red-500 text-white text-[9px] font-black animate-pulse">
+                              NEW MSG
+                            </span>
+                          )}
                           <span className="text-[10px] font-mono text-emerald-400 font-bold">
                             {formatPkr(liveListing?.askingPricePKR ?? inq.listingPricePKR)}
                           </span>
@@ -1495,7 +1601,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                           {liveListing?.title || inq.listingTitle}
                         </p>
                         {inq.lastMessageText && (
-                          <p className="text-[11px] text-slate-400 truncate">
+                          <p className={`text-[11px] truncate ${isUnreadInq ? 'text-cyan-200 font-semibold' : 'text-slate-400'}`}>
                             {inq.lastMessageText}
                           </p>
                         )}
@@ -1504,6 +1610,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                         type="button"
                         onClick={() => {
                           if (ensureCloudReady()) {
+                            onMarkInquirySeen?.(inq.id, inq.lastMessageAtMillis || Date.now());
                             setActiveInquiryTarget({
                               listing: liveListing,
                               inquiry: inq,
@@ -1800,6 +1907,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
           currentUserEmail={cleanEmail}
           ownerEmails={ownerEmails}
           presenceMap={presenceMap}
+          onMarkInquirySeen={onMarkInquirySeen}
           onClose={() => setActiveInquiryTarget(null)}
           onBuyNow={(targetListing) => {
             setActiveInquiryTarget(null);
@@ -1816,6 +1924,24 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
 
 /* ---------------- CREATE LISTING MODAL ---------------- */
 
+const CREATE_LISTING_DRAFT_KEY = 'boss_escrow_create_listing_v1';
+
+interface CreateListingDraft {
+  category: Exclude<EscrowCategory, EscrowCategory.ALL>;
+  isPhysical: boolean;
+  title: string;
+  specs: string;
+  askingInput: string;
+  stockQuantityInput: string;
+  deliveryTimeHours: number;
+  deliveryTouched: boolean;
+  previewUrl: string;
+  description: string;
+  proofImage: string;
+  proofName: string;
+  legalConfirmed: boolean;
+}
+
 const CreateListingModal: React.FC<{
   defaultPhysical?: boolean;
   sellerName: string;
@@ -1824,23 +1950,58 @@ const CreateListingModal: React.FC<{
   onClose: () => void;
   onCreated: () => void;
 }> = ({ defaultPhysical = false, sellerName, sellerEmail, sellerFeePct, onClose, onCreated }) => {
+  const savedDraft = useMemo(() => loadSessionDraft<CreateListingDraft>(CREATE_LISTING_DRAFT_KEY), []);
+
   const [category, setCategory] = useState<Exclude<EscrowCategory, EscrowCategory.ALL>>(
-    defaultPhysical ? EscrowCategory.MOBILE_ELECTRONICS : EscrowCategory.YOUTUBE_CHANNEL
+    () =>
+      savedDraft?.category ??
+      (defaultPhysical ? EscrowCategory.MOBILE_ELECTRONICS : EscrowCategory.YOUTUBE_CHANNEL)
   );
-  const [isPhysical, setIsPhysical] = useState(defaultPhysical);
-  const [title, setTitle] = useState('');
-  const [specs, setSpecs] = useState('');
-  const [askingInput, setAskingInput] = useState('');
-  const [stockQuantityInput, setStockQuantityInput] = useState('1');
-  const [deliveryTimeHours, setDeliveryTimeHours] = useState<number>(defaultPhysical ? 48 : 24);
-  const [deliveryTouched, setDeliveryTouched] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState('');
-  const [description, setDescription] = useState('');
-  const [proofImage, setProofImage] = useState<string>('');
-  const [proofName, setProofName] = useState<string>('');
-  const [legalConfirmed, setLegalConfirmed] = useState(false);
+  const [isPhysical, setIsPhysical] = useState(() => savedDraft?.isPhysical ?? defaultPhysical);
+  const [title, setTitle] = useState(() => savedDraft?.title ?? '');
+  const [specs, setSpecs] = useState(() => savedDraft?.specs ?? '');
+  const [askingInput, setAskingInput] = useState(() => savedDraft?.askingInput ?? '');
+  const [stockQuantityInput, setStockQuantityInput] = useState(
+    () => savedDraft?.stockQuantityInput ?? '1'
+  );
+  const [deliveryTimeHours, setDeliveryTimeHours] = useState<number>(
+    () => savedDraft?.deliveryTimeHours ?? (defaultPhysical ? 48 : 24)
+  );
+  const [deliveryTouched, setDeliveryTouched] = useState(() => Boolean(savedDraft?.deliveryTouched));
+  const [previewUrl, setPreviewUrl] = useState(() => savedDraft?.previewUrl ?? '');
+  const [description, setDescription] = useState(() => savedDraft?.description ?? '');
+  const [proofImage, setProofImage] = useState<string>(() => savedDraft?.proofImage ?? '');
+  const [proofName, setProofName] = useState<string>(() => savedDraft?.proofName ?? '');
+  const [legalConfirmed, setLegalConfirmed] = useState(() => Boolean(savedDraft?.legalConfirmed));
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const flushDraft = () => {
+    saveSessionDraft<CreateListingDraft>(CREATE_LISTING_DRAFT_KEY, {
+      category,
+      isPhysical,
+      title,
+      specs,
+      askingInput,
+      stockQuantityInput,
+      deliveryTimeHours,
+      deliveryTouched,
+      previewUrl,
+      description,
+      proofImage,
+      proofName,
+      legalConfirmed,
+    });
+  };
+
+  useEffect(() => {
+    flushDraft();
+  });
+
+  const handleCloseClean = () => {
+    clearSessionDraft(CREATE_LISTING_DRAFT_KEY);
+    onClose();
+  };
 
   const askingNum = parseFloat(askingInput) || 0;
   const stockNum = Math.round(Number(stockQuantityInput));
@@ -1870,6 +2031,8 @@ const CreateListingModal: React.FC<{
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load screenshot.');
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -1916,6 +2079,7 @@ const CreateListingModal: React.FC<{
         sellerEmail,
         sellerFeePct,
       });
+      clearSessionDraft(CREATE_LISTING_DRAFT_KEY);
       onCreated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create listing.');
@@ -1934,7 +2098,7 @@ const CreateListingModal: React.FC<{
               Admin reviews &amp; approves before listing goes live
             </p>
           </div>
-          <button type="button" onClick={onClose} className="text-slate-400 hover:text-white p-1 cursor-pointer">
+          <button type="button" onClick={handleCloseClean} className="text-slate-400 hover:text-white p-1 cursor-pointer">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -2110,8 +2274,33 @@ const CreateListingModal: React.FC<{
                 : isPhysical
                   ? 'Upload Item Photo Proof'
                   : 'Upload Ownership Proof Screenshot'}
-              <input type="file" accept="image/*" onChange={(e) => void handleFile(e)} className="hidden" />
+              <input
+                type="file"
+                accept="image/*"
+                onClick={flushDraft}
+                onChange={(e) => void handleFile(e)}
+                className="hidden"
+              />
             </label>
+            {proofImage && (
+              <div className="mt-2 rounded-xl bg-black border border-emerald-400/35 p-2 flex items-center justify-between gap-2">
+                <img
+                  src={proofImage}
+                  alt="Proof preview"
+                  className="h-24 w-auto max-w-[200px] object-contain rounded-lg bg-black"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProofImage('');
+                    setProofName('');
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-bold cursor-pointer"
+                >
+                  Remove
+                </button>
+              </div>
+            )}
           </div>
 
           <label className="flex items-start gap-2 rounded-xl bg-amber-500/10 border border-amber-400/40 p-2.5 cursor-pointer select-none">
@@ -2143,7 +2332,7 @@ const CreateListingModal: React.FC<{
         <div className="px-4 py-3 border-t border-[#334155] flex items-center gap-2">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseClean}
             className="py-2 px-3 rounded-xl border border-[#334155] text-slate-300 font-bold text-xs cursor-pointer"
           >
             Cancel
@@ -2163,6 +2352,28 @@ const CreateListingModal: React.FC<{
 };
 
 /* ---------------- ESCROW DEAL & PAYMENT MODAL ---------------- */
+
+interface EscrowPaymentModalDraft {
+  dealRole: 'BUYER' | 'SELLER';
+  counterpartyIdentifier: string;
+  counterpartyName: string;
+  category: Exclude<EscrowCategory, EscrowCategory.ALL>;
+  isPhysical: boolean;
+  buyerCity: string;
+  buyerAddress: string;
+  buyerPhone: string;
+  title: string;
+  deliveryTerms: string;
+  amountInput: string;
+  deliveryWindowHours: number;
+  paymentSource: EscrowPaymentSource;
+  selectedGatewayIdx: number;
+  senderTitle: string;
+  senderNumber: string;
+  tid: string;
+  proofImage: string;
+  proofName: string;
+}
 
 const EscrowDealPaymentModal: React.FC<{
   mode: 'LISTING' | 'DIRECT_PRIVATE' | 'COMPLETE_REQUEST';
@@ -2193,46 +2404,98 @@ const EscrowDealPaymentModal: React.FC<{
   onClose,
   onCreated,
 }) => {
-  const [dealRole, setDealRole] = useState<'BUYER' | 'SELLER'>('BUYER');
-  const [counterpartyIdentifier, setCounterpartyIdentifier] = useState(listing?.sellerEmail || '');
-  const [counterpartyName, setCounterpartyName] = useState(listing?.sellerName || '');
+  const draftKey = `boss_escrow_pay_modal_v1_${mode}_${listing?.id || awaitingDeal?.id || 'direct'}`;
+  const savedPayDraft = useMemo(() => loadSessionDraft<EscrowPaymentModalDraft>(draftKey), [draftKey]);
+
+  const [dealRole, setDealRole] = useState<'BUYER' | 'SELLER'>(() => savedPayDraft?.dealRole ?? 'BUYER');
+  const [counterpartyIdentifier, setCounterpartyIdentifier] = useState(
+    () => savedPayDraft?.counterpartyIdentifier ?? (listing?.sellerEmail || '')
+  );
+  const [counterpartyName, setCounterpartyName] = useState(
+    () => savedPayDraft?.counterpartyName ?? (listing?.sellerName || '')
+  );
   const [category, setCategory] = useState<Exclude<EscrowCategory, EscrowCategory.ALL>>(
-    listing?.category || awaitingDeal?.category || EscrowCategory.YOUTUBE_CHANNEL
+    () => savedPayDraft?.category ?? listing?.category ?? awaitingDeal?.category ?? EscrowCategory.YOUTUBE_CHANNEL
   );
   const [isPhysical, setIsPhysical] = useState<boolean>(
-    listing ? Boolean(listing.isPhysical) : awaitingDeal ? Boolean(awaitingDeal.isPhysical) : false
+    () =>
+      savedPayDraft?.isPhysical ??
+      (listing ? Boolean(listing.isPhysical) : awaitingDeal ? Boolean(awaitingDeal.isPhysical) : false)
   );
-  const [buyerCity, setBuyerCity] = useState('');
-  const [buyerAddress, setBuyerAddress] = useState('');
-  const [buyerPhone, setBuyerPhone] = useState('');
-  const [title, setTitle] = useState(listing?.title || awaitingDeal?.title || '');
+  const [buyerCity, setBuyerCity] = useState(() => savedPayDraft?.buyerCity ?? '');
+  const [buyerAddress, setBuyerAddress] = useState(() => savedPayDraft?.buyerAddress ?? '');
+  const [buyerPhone, setBuyerPhone] = useState(() => savedPayDraft?.buyerPhone ?? '');
+  const [title, setTitle] = useState(
+    () => savedPayDraft?.title ?? (listing?.title || awaitingDeal?.title || '')
+  );
   const [deliveryTerms, setDeliveryTerms] = useState(
-    listing
-      ? `Deliver exact listed item: ${listing.title}. ${listing.specs}`
-      : awaitingDeal?.deliveryTerms || ''
+    () =>
+      savedPayDraft?.deliveryTerms ??
+      (listing
+        ? `Deliver exact listed item: ${listing.title}. ${listing.specs}`
+        : awaitingDeal?.deliveryTerms || '')
   );
   const [amountInput, setAmountInput] = useState(
-    listing
-      ? String(listing.askingPricePKR)
-      : awaitingDeal
-        ? String(awaitingDeal.askingPricePKR)
-        : ''
+    () =>
+      savedPayDraft?.amountInput ??
+      (listing
+        ? String(listing.askingPricePKR)
+        : awaitingDeal
+          ? String(awaitingDeal.askingPricePKR)
+          : '')
   );
   const [deliveryWindowHours, setDeliveryWindowHours] = useState<number>(
-    listing?.deliveryTimeHours ??
+    () =>
+      savedPayDraft?.deliveryWindowHours ??
+      listing?.deliveryTimeHours ??
       (listing?.isPhysical || awaitingDeal?.isPhysical ? 48 : 24)
   );
 
-  const [paymentSource, setPaymentSource] = useState<EscrowPaymentSource>('BANK_TRANSFER');
-  const [selectedGatewayIdx, setSelectedGatewayIdx] = useState(0);
+  const [paymentSource, setPaymentSource] = useState<EscrowPaymentSource>(
+    () => savedPayDraft?.paymentSource ?? 'BANK_TRANSFER'
+  );
+  const [selectedGatewayIdx, setSelectedGatewayIdx] = useState(() => savedPayDraft?.selectedGatewayIdx ?? 0);
   const [copiedAcc, setCopiedAcc] = useState(false);
-  const [senderTitle, setSenderTitle] = useState('');
-  const [senderNumber, setSenderNumber] = useState('');
-  const [tid, setTid] = useState('');
-  const [proofImage, setProofImage] = useState('');
-  const [proofName, setProofName] = useState('');
+  const [senderTitle, setSenderTitle] = useState(() => savedPayDraft?.senderTitle ?? '');
+  const [senderNumber, setSenderNumber] = useState(() => savedPayDraft?.senderNumber ?? '');
+  const [tid, setTid] = useState(() => savedPayDraft?.tid ?? '');
+  const [proofImage, setProofImage] = useState(() => savedPayDraft?.proofImage ?? '');
+  const [proofName, setProofName] = useState(() => savedPayDraft?.proofName ?? '');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const flushDraft = () => {
+    saveSessionDraft<EscrowPaymentModalDraft>(draftKey, {
+      dealRole,
+      counterpartyIdentifier,
+      counterpartyName,
+      category,
+      isPhysical,
+      buyerCity,
+      buyerAddress,
+      buyerPhone,
+      title,
+      deliveryTerms,
+      amountInput,
+      deliveryWindowHours,
+      paymentSource,
+      selectedGatewayIdx,
+      senderTitle,
+      senderNumber,
+      tid,
+      proofImage,
+      proofName,
+    });
+  };
+
+  useEffect(() => {
+    flushDraft();
+  });
+
+  const handleCloseClean = () => {
+    clearSessionDraft(draftKey);
+    onClose();
+  };
 
   const isSellerRequestMode = mode === 'DIRECT_PRIVATE' && dealRole === 'SELLER';
   const isBuyerPayingNow = mode !== 'DIRECT_PRIVATE' || dealRole === 'BUYER';
@@ -2285,6 +2548,8 @@ const EscrowDealPaymentModal: React.FC<{
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load payment screenshot.');
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -2344,6 +2609,7 @@ const EscrowDealPaymentModal: React.FC<{
           senderAccountNumber: senderNumber.trim(),
           paymentProofImage: proofImage || undefined,
         });
+        clearSessionDraft(draftKey);
         onCreated(
           awaitingDeal.id,
           paymentSource === 'WALLET_BALANCE' ? 'WALLET_HELD' : 'BANK_VERIFYING'
@@ -2412,6 +2678,7 @@ const EscrowDealPaymentModal: React.FC<{
           sellerFeePct,
           deliveryWindowHours,
         });
+        clearSessionDraft(draftKey);
         onCreated(dealId, 'SELLER_REQUEST');
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Deal request send nahi ho saki.');
@@ -2493,6 +2760,7 @@ const EscrowDealPaymentModal: React.FC<{
         senderAccountNumber: senderNumber.trim(),
         paymentProofImage: proofImage || undefined,
       });
+      clearSessionDraft(draftKey);
       onCreated(dealId, paymentSource === 'WALLET_BALANCE' ? 'WALLET_HELD' : 'BANK_VERIFYING');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to start escrow deal.');
@@ -2519,7 +2787,7 @@ const EscrowDealPaymentModal: React.FC<{
                 : `${effectiveBuyerFeePct}% Escrow Protection Fee • Admin holds funds until delivery verified`}
             </p>
           </div>
-          <button type="button" onClick={onClose} className="text-slate-400 hover:text-white p-1 cursor-pointer">
+          <button type="button" onClick={handleCloseClean} className="text-slate-400 hover:text-white p-1 cursor-pointer">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -2935,8 +3203,33 @@ const EscrowDealPaymentModal: React.FC<{
                   <label className="w-full h-9 rounded-lg bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-white font-bold flex items-center justify-center gap-2 cursor-pointer">
                     <Upload className="w-3.5 h-3.5 text-emerald-400" />
                     {proofName ? `Receipt: ${proofName}` : 'Upload Payment Screenshot *'}
-                    <input type="file" accept="image/*" onChange={(e) => void handleReceipt(e)} className="hidden" />
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onClick={flushDraft}
+                      onChange={(e) => void handleReceipt(e)}
+                      className="hidden"
+                    />
                   </label>
+                  {proofImage && (
+                    <div className="rounded-lg bg-black border border-emerald-400/35 p-2 flex items-center justify-between gap-2">
+                      <img
+                        src={proofImage}
+                        alt="Payment receipt preview"
+                        className="h-20 w-auto max-w-[180px] object-contain rounded bg-black"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProofImage('');
+                          setProofName('');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-bold cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </>
@@ -2953,7 +3246,7 @@ const EscrowDealPaymentModal: React.FC<{
         <div className="px-5 py-3.5 border-t border-[#334155] flex items-center gap-2">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseClean}
             className="h-10 px-4 rounded-xl border border-[#334155] text-slate-300 font-bold text-xs cursor-pointer"
           >
             Cancel
@@ -3045,40 +3338,106 @@ const EscrowDealRoomModal: React.FC<{
           ownerEmails,
         });
 
+  interface RoomDraft {
+    chatText: string;
+    chatAttachment: string;
+    chatAttachmentName: string;
+    courierName: string;
+    trackingId: string;
+    deliveryNote: string;
+    deliveryProof: string;
+    deliveryFileName: string;
+    showDisputeBox: boolean;
+    disputeReason: string;
+    appealProof: string;
+    appealFileName: string;
+  }
+
+  const roomDraftKey = `boss_escrow_room_draft_v1_${deal.id}`;
+  const savedRoomDraft = useMemo(() => loadSessionDraft<RoomDraft>(roomDraftKey), [roomDraftKey]);
+
   const [messages, setMessages] = useState<EscrowChatMessage[]>([]);
-  const [chatText, setChatText] = useState('');
-  const [chatAttachment, setChatAttachment] = useState('');
-  const [chatAttachmentName, setChatAttachmentName] = useState('');
+  const [chatText, setChatText] = useState(() => savedRoomDraft?.chatText ?? '');
+  const [chatAttachment, setChatAttachment] = useState(() => savedRoomDraft?.chatAttachment ?? '');
+  const [chatAttachmentName, setChatAttachmentName] = useState(
+    () => savedRoomDraft?.chatAttachmentName ?? ''
+  );
   const [sendingChat, setSendingChat] = useState(false);
 
-  const [courierName, setCourierName] = useState('');
-  const [trackingId, setTrackingId] = useState('');
-  const [deliveryNote, setDeliveryNote] = useState('');
-  const [deliveryProof, setDeliveryProof] = useState('');
-  const [deliveryFileName, setDeliveryFileName] = useState('');
+  const [courierName, setCourierName] = useState(() => savedRoomDraft?.courierName ?? '');
+  const [trackingId, setTrackingId] = useState(() => savedRoomDraft?.trackingId ?? '');
+  const [deliveryNote, setDeliveryNote] = useState(() => savedRoomDraft?.deliveryNote ?? '');
+  const [deliveryProof, setDeliveryProof] = useState(() => savedRoomDraft?.deliveryProof ?? '');
+  const [deliveryFileName, setDeliveryFileName] = useState(
+    () => savedRoomDraft?.deliveryFileName ?? ''
+  );
   const [uploadingDelivery, setUploadingDelivery] = useState(false);
 
   const [buyerVerifiedChecked, setBuyerVerifiedChecked] = useState(false);
   const [confirmRelease, setConfirmRelease] = useState(false);
   const [releasing, setReleasing] = useState(false);
 
-  const [showDisputeBox, setShowDisputeBox] = useState(false);
-  const [disputeReason, setDisputeReason] = useState('');
-  const [appealProof, setAppealProof] = useState('');
-  const [appealFileName, setAppealFileName] = useState('');
+  const [showDisputeBox, setShowDisputeBox] = useState(() => Boolean(savedRoomDraft?.showDisputeBox));
+  const [disputeReason, setDisputeReason] = useState(() => savedRoomDraft?.disputeReason ?? '');
+  const [appealProof, setAppealProof] = useState(() => savedRoomDraft?.appealProof ?? '');
+  const [appealFileName, setAppealFileName] = useState(() => savedRoomDraft?.appealFileName ?? '');
   const [raisingDispute, setRaisingDispute] = useState(false);
 
   const [actionError, setActionError] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const chatInitRef = useRef(false);
+  const seenChatIdsRef = useRef<Set<string>>(new Set());
+
+  const flushRoomDraft = () => {
+    saveSessionDraft<RoomDraft>(roomDraftKey, {
+      chatText,
+      chatAttachment,
+      chatAttachmentName,
+      courierName,
+      trackingId,
+      deliveryNote,
+      deliveryProof,
+      deliveryFileName,
+      showDisputeBox,
+      disputeReason,
+      appealProof,
+      appealFileName,
+    });
+  };
+
+  useEffect(() => {
+    flushRoomDraft();
+  });
 
   useEffect(() => {
     void claimSellerUidOnDeal(deal);
   }, [deal]);
 
   useEffect(() => {
-    const unsub = observeEscrowDealMessages(deal.id, setMessages);
+    chatInitRef.current = false;
+    seenChatIdsRef.current.clear();
+    const unsub = observeEscrowDealMessages(deal.id, (nextMsgs) => {
+      setMessages(nextMsgs);
+      if (!chatInitRef.current) {
+        nextMsgs.forEach((m) => seenChatIdsRef.current.add(m.id));
+        chatInitRef.current = true;
+        return;
+      }
+      let shouldAlert = false;
+      nextMsgs.forEach((m) => {
+        if (!seenChatIdsRef.current.has(m.id)) {
+          seenChatIdsRef.current.add(m.id);
+          if (m.senderRole !== 'system' && m.senderUid !== currentUid) {
+            shouldAlert = true;
+          }
+        }
+      });
+      if (shouldAlert) {
+        triggerRealtimeAlert('message');
+      }
+    });
     return () => unsub();
-  }, [deal.id]);
+  }, [deal.id, currentUid]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -3463,7 +3822,7 @@ const EscrowDealRoomModal: React.FC<{
                     <img
                       src={deal.courierSlipImage}
                       alt="Courier receipt slip"
-                      className="h-16 w-24 object-cover rounded-lg border border-white/20 bg-black shrink-0"
+                      className="h-20 w-28 object-contain rounded-lg border border-white/20 bg-black shrink-0"
                     />
                   )}
                 </div>
@@ -3526,12 +3885,19 @@ const EscrowDealRoomModal: React.FC<{
                   <input
                     type="file"
                     accept="image/*"
+                    onClick={flushRoomDraft}
                     onChange={async (e) => {
                       const f = e.target.files?.[0];
                       if (!f) return;
-                      const url = await fileToCompressedDataUrl(f);
-                      setDeliveryProof(url);
-                      setDeliveryFileName(f.name);
+                      try {
+                        const url = await fileToCompressedDataUrl(f);
+                        setDeliveryProof(url);
+                        setDeliveryFileName(f.name);
+                      } catch (err) {
+                        setActionError(err instanceof Error ? err.message : 'Photo load nahi ho saki.');
+                      } finally {
+                        e.target.value = '';
+                      }
                     }}
                     className="hidden"
                   />
@@ -3549,6 +3915,25 @@ const EscrowDealRoomModal: React.FC<{
                       : 'Mark as Delivered (Submit Handover Proof)'}
                 </button>
               </div>
+              {deliveryProof && (
+                <div className="rounded-lg bg-black border border-cyan-400/35 p-2 flex items-center justify-between gap-2">
+                  <img
+                    src={deliveryProof}
+                    alt="Delivery proof preview"
+                    className="h-20 w-auto max-w-[180px] object-contain rounded bg-black"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeliveryProof('');
+                      setDeliveryFileName('');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-bold cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -3700,12 +4085,19 @@ const EscrowDealRoomModal: React.FC<{
                     <input
                       type="file"
                       accept="image/*"
+                      onClick={flushRoomDraft}
                       onChange={async (e) => {
                         const f = e.target.files?.[0];
                         if (!f) return;
-                        const url = await fileToCompressedDataUrl(f);
-                        setAppealProof(url);
-                        setAppealFileName(f.name);
+                        try {
+                          const url = await fileToCompressedDataUrl(f);
+                          setAppealProof(url);
+                          setAppealFileName(f.name);
+                        } catch (err) {
+                          setActionError(err instanceof Error ? err.message : 'Photo load nahi ho saki.');
+                        } finally {
+                          e.target.value = '';
+                        }
                       }}
                       className="hidden"
                     />
@@ -3719,6 +4111,25 @@ const EscrowDealRoomModal: React.FC<{
                     {raisingDispute ? 'Freezing...' : 'Submit Appeal & Freeze Funds'}
                   </button>
                 </div>
+                {appealProof && (
+                  <div className="rounded-lg bg-black border border-red-400/35 p-2 flex items-center justify-between gap-2">
+                    <img
+                      src={appealProof}
+                      alt="Appeal proof preview"
+                      className="h-20 w-auto max-w-[180px] object-contain rounded bg-black"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAppealProof('');
+                        setAppealFileName('');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-bold cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -3784,9 +4195,13 @@ const EscrowDealRoomModal: React.FC<{
 
             {chatAttachment && (
               <div className="px-3 py-1.5 border-t border-[#334155] bg-[#0B1221] flex items-center justify-between gap-2 text-[10px]">
-                <span className="inline-flex items-center gap-1.5 text-emerald-300 font-bold truncate">
-                  <ImagePlus className="w-3.5 h-3.5 shrink-0" />
-                  Photo ready: {chatAttachmentName || 'image'}
+                <span className="inline-flex items-center gap-2 text-emerald-300 font-bold truncate">
+                  <img
+                    src={chatAttachment}
+                    alt="Attachment preview"
+                    className="h-10 w-10 rounded object-contain bg-black border border-emerald-400/35 shrink-0"
+                  />
+                  <span className="truncate">Photo ready: {chatAttachmentName || 'image'}</span>
                 </span>
                 <button
                   type="button"
@@ -3810,6 +4225,7 @@ const EscrowDealRoomModal: React.FC<{
                 <input
                   type="file"
                   accept="image/*"
+                  onClick={flushRoomDraft}
                   onChange={async (e) => {
                     const f = e.target.files?.[0];
                     if (!f) return;
@@ -3874,6 +4290,12 @@ const EscrowDealRoomModal: React.FC<{
 
 /* ---------------- PRE-PURCHASE BUYER-SELLER INQUIRY CHAT MODAL ---------------- */
 
+interface InquiryDraft {
+  text: string;
+  attachment: string;
+  attachmentName: string;
+}
+
 const PrePurchaseInquiryModal: React.FC<{
   initialListing?: MarketplaceListing;
   initialInquiry?: ListingInquiry;
@@ -3884,6 +4306,7 @@ const PrePurchaseInquiryModal: React.FC<{
   currentUserEmail: string;
   ownerEmails?: string[];
   presenceMap: Record<string, UserPresenceInfo>;
+  onMarkInquirySeen?: (inquiryId: string, upToMillis?: number) => void;
   onClose: () => void;
   onBuyNow: (listing: MarketplaceListing) => void;
   onNotify: (msg: string) => void;
@@ -3897,6 +4320,7 @@ const PrePurchaseInquiryModal: React.FC<{
   currentUserEmail,
   ownerEmails,
   presenceMap,
+  onMarkInquirySeen,
   onClose,
   onBuyNow,
   onNotify,
@@ -3939,25 +4363,68 @@ const PrePurchaseInquiryModal: React.FC<{
   const counterpartyName = isSeller ? buyerName : sellerName;
   const counterpartyEmail = isSeller ? buyerEmail : sellerEmail;
 
+  const inqDraftKey = `boss_escrow_inq_draft_v1_${inquiryId || listingId || 'new'}`;
+  const savedInqDraft = useMemo(() => loadSessionDraft<InquiryDraft>(inqDraftKey), [inqDraftKey]);
+
   const [messages, setMessages] = useState<ListingInquiryMessage[]>([]);
   const [threadCreatedLocally, setThreadCreatedLocally] = useState(false);
-  const [text, setText] = useState('');
-  const [attachment, setAttachment] = useState('');
-  const [attachmentName, setAttachmentName] = useState('');
+  const [text, setText] = useState(() => savedInqDraft?.text ?? '');
+  const [attachment, setAttachment] = useState(() => savedInqDraft?.attachment ?? '');
+  const [attachmentName, setAttachmentName] = useState(() => savedInqDraft?.attachmentName ?? '');
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const inqInitRef = useRef(false);
+  const seenMsgIdsRef = useRef<Set<string>>(new Set());
+
+  const flushInqDraft = () => {
+    saveSessionDraft<InquiryDraft>(inqDraftKey, { text, attachment, attachmentName });
+  };
+
+  useEffect(() => {
+    flushInqDraft();
+  });
 
   const threadActive = Boolean(liveInquiry || threadCreatedLocally);
 
   useEffect(() => {
+    if (inquiryId) {
+      onMarkInquirySeen?.(inquiryId, liveInquiry?.lastMessageAtMillis || Date.now());
+    }
+  }, [inquiryId, liveInquiry?.lastMessageAtMillis, onMarkInquirySeen]);
+
+  useEffect(() => {
     if (!inquiryId || !threadActive) {
       setMessages([]);
+      inqInitRef.current = false;
+      seenMsgIdsRef.current.clear();
       return;
     }
-    const unsub = observeListingInquiryMessages(inquiryId, setMessages);
+    inqInitRef.current = false;
+    seenMsgIdsRef.current.clear();
+    const unsub = observeListingInquiryMessages(inquiryId, (nextMsgs) => {
+      setMessages(nextMsgs);
+      onMarkInquirySeen?.(inquiryId, Date.now());
+      if (!inqInitRef.current) {
+        nextMsgs.forEach((m) => seenMsgIdsRef.current.add(m.id));
+        inqInitRef.current = true;
+        return;
+      }
+      let shouldAlert = false;
+      nextMsgs.forEach((m) => {
+        if (!seenMsgIdsRef.current.has(m.id)) {
+          seenMsgIdsRef.current.add(m.id);
+          if (m.senderUid !== currentUid) {
+            shouldAlert = true;
+          }
+        }
+      });
+      if (shouldAlert) {
+        triggerRealtimeAlert('message');
+      }
+    });
     return () => unsub();
-  }, [inquiryId, threadActive]);
+  }, [inquiryId, threadActive, currentUid, onMarkInquirySeen]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -4132,9 +4599,13 @@ const PrePurchaseInquiryModal: React.FC<{
 
         {attachment && (
           <div className="mx-4 mb-2 px-3 py-1.5 rounded-lg border border-emerald-400/35 bg-[#0B1221] flex items-center justify-between gap-2 text-[10px]">
-            <span className="inline-flex items-center gap-1.5 text-emerald-300 font-bold truncate">
-              <ImagePlus className="w-3.5 h-3.5 shrink-0" />
-              Photo ready: {attachmentName || 'image'}
+            <span className="inline-flex items-center gap-2 text-emerald-300 font-bold truncate">
+              <img
+                src={attachment}
+                alt="Attachment preview"
+                className="h-10 w-10 rounded object-contain bg-black border border-emerald-400/35 shrink-0"
+              />
+              <span className="truncate">Photo ready: {attachmentName || 'image'}</span>
             </span>
             <button
               type="button"
@@ -4166,6 +4637,7 @@ const PrePurchaseInquiryModal: React.FC<{
             <input
               type="file"
               accept="image/*"
+              onClick={flushInqDraft}
               onChange={async (e) => {
                 const f = e.target.files?.[0];
                 if (!f) return;

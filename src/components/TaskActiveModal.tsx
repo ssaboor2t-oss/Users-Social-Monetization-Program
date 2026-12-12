@@ -31,6 +31,11 @@ import {
   sha256File,
 } from '../utils/crypto';
 import {
+  clearSessionDraft,
+  loadSessionDraft,
+  saveSessionDraft,
+} from '../utils/draftPersistence';
+import {
   detectPlatformLaunchMeta,
   normalizeExternalUrl,
   openExternalCampaignUrl,
@@ -173,24 +178,64 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   const totalWatchSeconds = Math.max(1, task.durationSeconds || 30);
   const totalWatchMs = totalWatchSeconds * 1000;
 
-  // Background-safe real wall-clock watch timer refs (Date.now() based; never paused when switching apps)
-  const accumulatedMsRef = useRef<number>(0);
-  const startedAtRef = useRef<number | null>(null);
+  const TASK_DRAFT_KEY = 'boss_task_modal_draft_v1';
+  const savedTaskDraft = useMemo(() => {
+    const d = loadSessionDraft<{
+      taskId?: string;
+      accumulatedMs?: number;
+      startedAt?: number | null;
+      isTimerRunning?: boolean;
+      proofBase64?: string | null;
+      proofHash?: string | null;
+      proofLabel?: string | null;
+      appInstalledConfirmed?: boolean;
+    }>(TASK_DRAFT_KEY);
+    return d && d.taskId === task.id ? d : null;
+  }, [task.id]);
 
-  const [isTimerRunning, setIsTimerRunning] = useState(false);
-  const [remainingSeconds, setRemainingSeconds] = useState(
-    !isTaskInvalid && isVideoTask ? totalWatchSeconds : 0
-  );
+  // Background-safe real wall-clock watch timer refs (Date.now() based; never paused when switching apps)
+  const accumulatedMsRef = useRef<number>(savedTaskDraft?.accumulatedMs || 0);
+  const startedAtRef = useRef<number | null>(savedTaskDraft?.startedAt ?? null);
+
+  const [isTimerRunning, setIsTimerRunning] = useState(Boolean(savedTaskDraft?.isTimerRunning));
+  const [remainingSeconds, setRemainingSeconds] = useState(() => {
+    if (isTaskInvalid || !isVideoTask) return 0;
+    const elapsed =
+      (savedTaskDraft?.accumulatedMs || 0) +
+      (savedTaskDraft?.startedAt ? Math.max(0, Date.now() - savedTaskDraft.startedAt) : 0);
+    return Math.ceil(Math.max(0, totalWatchMs - elapsed) / 1000);
+  });
   const [antiFraudWarning, setAntiFraudWarning] = useState<string | null>(null);
-  const [proofBase64, setProofBase64] = useState<string | null>(null);
-  const [proofHash, setProofHash] = useState<string | null>(null);
-  const [proofLabel, setProofLabel] = useState<string | null>(null);
+  const [proofBase64, setProofBase64] = useState<string | null>(savedTaskDraft?.proofBase64 || null);
+  const [proofHash, setProofHash] = useState<string | null>(savedTaskDraft?.proofHash || null);
+  const [proofLabel, setProofLabel] = useState<string | null>(savedTaskDraft?.proofLabel || null);
   const [appInstalledConfirmed, setAppInstalledConfirmed] = useState(
-    task.category !== TaskCategory.APP_DOWNLOAD && task.category !== TaskCategory.PLAY_STORE_TESTER
+    savedTaskDraft?.appInstalledConfirmed !== undefined
+      ? savedTaskDraft.appInstalledConfirmed
+      : task.category !== TaskCategory.APP_DOWNLOAD && task.category !== TaskCategory.PLAY_STORE_TESTER
   );
   const [submitting, setSubmitting] = useState(false);
   const [launchingApp, setLaunchingApp] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const flushTaskDraft = useCallback(() => {
+    saveSessionDraft(TASK_DRAFT_KEY, {
+      taskId: task.id,
+      accumulatedMs: accumulatedMsRef.current,
+      startedAt: startedAtRef.current,
+      isTimerRunning,
+      proofBase64,
+      proofHash,
+      proofLabel,
+      appInstalledConfirmed,
+    });
+  }, [task.id, isTimerRunning, proofBase64, proofHash, proofLabel, appInstalledConfirmed]);
+
+  useEffect(() => {
+    if (!isTaskInvalid) {
+      flushTaskDraft();
+    }
+  }, [isTaskInvalid, flushTaskDraft]);
 
   const syncRemainingFromClock = useCallback(() => {
     if (!isVideoTask) {
@@ -244,13 +289,17 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
       startedAtRef.current = null;
       setIsTimerRunning(false);
       setRemainingSeconds(0);
+      clearSessionDraft(TASK_DRAFT_KEY);
       onCancel();
     }
   }, [isTaskInvalid, onCancel]);
 
-  // Reset wall-clock timer & proof state cleanly whenever transitioning to a new task in Auto-Play queue
+  // Reset wall-clock timer & proof state cleanly when transitioning to a different task in Auto-Play queue
+  const prevTaskIdRef = useRef<string>(task.id);
   useEffect(() => {
     if (isTaskInvalid) return;
+    if (prevTaskIdRef.current === task.id) return;
+    prevTaskIdRef.current = task.id;
     accumulatedMsRef.current = 0;
     startedAtRef.current = null;
     setIsTimerRunning(false);
@@ -264,6 +313,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     );
     setSubmitting(false);
     setLaunchingApp(false);
+    clearSessionDraft(TASK_DRAFT_KEY);
   }, [task.id, task.category, task.durationSeconds, isVideoTask, isTaskInvalid]);
 
   // Wall-clock sync loop (NEVER pauses when app goes to background so user can watch in real app)
@@ -605,18 +655,28 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
               {proofHash && <BadgeCheck className="w-4 h-4 text-emerald-400 shrink-0" />}
             </div>
 
-            {proofLabel && (
-              <p className="text-[11px] font-mono text-emerald-400 bg-emerald-400/10 border border-emerald-400/30 rounded-lg px-2.5 py-1.5 truncate">
-                {proofLabel}
-              </p>
+            {proofBase64 && (
+              <div className="rounded-lg bg-black border border-emerald-400/30 p-2 flex items-center gap-2.5">
+                <img
+                  src={proofBase64}
+                  alt="Screenshot proof preview"
+                  className="h-14 w-16 rounded object-contain bg-black shrink-0"
+                />
+                {proofLabel && (
+                  <p className="text-[11px] font-mono text-emerald-400 truncate flex-1">
+                    {proofLabel}
+                  </p>
+                )}
+              </div>
             )}
 
             <label className="w-full h-10 rounded-xl bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer">
               <ImagePlus className="w-4 h-4 text-emerald-400" />
-              Upload Real Gallery Screenshot
+              {proofBase64 ? 'Change Real Gallery Screenshot' : 'Upload Real Gallery Screenshot'}
               <input
                 type="file"
                 accept="image/*"
+                onClick={flushTaskDraft}
                 onChange={(e) => void handleFileChange(e)}
                 className="hidden"
               />
@@ -634,7 +694,10 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
         <div className="px-4 sm:px-5 py-3 border-t border-[#334155] flex items-center gap-2">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={() => {
+              clearSessionDraft(TASK_DRAFT_KEY);
+              onCancel();
+            }}
             className="h-11 px-3.5 rounded-xl border border-[#334155] text-slate-300 hover:text-white text-xs font-bold cursor-pointer shrink-0"
           >
             Cancel
@@ -642,7 +705,10 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
           {onSkip && typeof queueTotal === 'number' && queueTotal > 1 && (
             <button
               type="button"
-              onClick={onSkip}
+              onClick={() => {
+                clearSessionDraft(TASK_DRAFT_KEY);
+                onSkip();
+              }}
               disabled={submitting}
               className="h-11 px-3.5 rounded-xl bg-[#1E293B] border border-[#334155] hover:border-cyan-400/50 text-cyan-300 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
             >
@@ -662,7 +728,11 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
                   screenshotHash: proofHash || undefined,
                   screenshotBase64: proofBase64 || undefined,
                 }
-              ).finally(() => setSubmitting(false));
+              )
+                .then((ok) => {
+                  if (ok) clearSessionDraft(TASK_DRAFT_KEY);
+                })
+                .finally(() => setSubmitting(false));
             }}
             className="flex-1 h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-500 text-[#020617] text-xs font-extrabold transition cursor-pointer"
           >

@@ -18,6 +18,7 @@ import {
 } from '../types/models';
 import { submitWalletDeposit } from '../services/auctionService';
 import { fileToCompressedDataUrl, formatPkr } from '../utils/crypto';
+import { clearSessionDraft, loadSessionDraft, saveSessionDraft } from '../utils/draftPersistence';
 
 export interface WalletDepositModalProps {
   bankDetails?: PlatformBankDetails | null;
@@ -64,17 +65,62 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
     return base;
   }, [bankDetails, gateways]);
 
-  const [selectedGatewayId, setSelectedGatewayId] = useState(gatewayList[0]?.id ?? '');
-  const [amountInput, setAmountInput] = useState('500');
-  const [transactionId, setTransactionId] = useState('');
-  const [senderTitle, setSenderTitle] = useState(userName || '');
-  const [senderNumber, setSenderNumber] = useState('');
-  const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
-  const [screenshotName, setScreenshotName] = useState<string | null>(null);
+  const DRAFT_KEY = 'boss_wallet_deposit_draft_v1';
+  const initialDraft = useMemo(
+    () =>
+      loadSessionDraft<{
+        selectedGatewayId?: string;
+        amountInput?: string;
+        transactionId?: string;
+        senderTitle?: string;
+        senderNumber?: string;
+        screenshotUrl?: string | null;
+        screenshotName?: string | null;
+      }>(DRAFT_KEY),
+    []
+  );
+
+  const [selectedGatewayId, setSelectedGatewayId] = useState(
+    initialDraft?.selectedGatewayId || gatewayList[0]?.id || ''
+  );
+  const [amountInput, setAmountInput] = useState(initialDraft?.amountInput || '500');
+  const [transactionId, setTransactionId] = useState(initialDraft?.transactionId || '');
+  const [senderTitle, setSenderTitle] = useState(
+    initialDraft?.senderTitle !== undefined ? initialDraft.senderTitle : userName || ''
+  );
+  const [senderNumber, setSenderNumber] = useState(initialDraft?.senderNumber || '');
+  const [screenshotUrl, setScreenshotUrl] = useState<string | null>(
+    initialDraft?.screenshotUrl || null
+  );
+  const [screenshotName, setScreenshotName] = useState<string | null>(
+    initialDraft?.screenshotName || null
+  );
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
+
+  const flushDraft = () => {
+    if (submittedId) return;
+    saveSessionDraft(DRAFT_KEY, {
+      selectedGatewayId,
+      amountInput,
+      transactionId,
+      senderTitle,
+      senderNumber,
+      screenshotUrl,
+      screenshotName,
+    });
+  };
+
+  React.useEffect(() => {
+    flushDraft();
+  });
+
+  const handleClose = () => {
+    clearSessionDraft(DRAFT_KEY);
+    onDismiss();
+  };
 
   const selectedGateway =
     gatewayList.find((g) => g.id === selectedGatewayId) || gatewayList[0];
@@ -91,7 +137,7 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
     if (!file) return;
     setErrorMsg(null);
     try {
-      const dataUrl = await fileToCompressedDataUrl(file, 960, 0.72);
+      const dataUrl = await fileToCompressedDataUrl(file);
       setScreenshotUrl(dataUrl);
       setScreenshotName(file.name);
     } catch {
@@ -136,6 +182,7 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
         userName,
         userEmail,
       });
+      clearSessionDraft(DRAFT_KEY);
       setSubmittedId(id);
       onNotify(
         `✅ Deposit request (${formatPkr(amt)}) submit ho gayi! Admin verify hote hi balance add ho jayega.`
@@ -167,7 +214,7 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onDismiss}
+            onClick={handleClose}
             className="text-slate-400 hover:text-white p-1 cursor-pointer shrink-0"
             aria-label="Close deposit modal"
           >
@@ -367,7 +414,7 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
                       <img
                         src={screenshotUrl}
                         alt="Receipt preview"
-                        className="h-16 w-16 rounded-lg object-cover border border-white/15 shrink-0"
+                        className="h-16 w-16 rounded-lg object-contain bg-black border border-white/15 shrink-0"
                       />
                       <div className="min-w-0 flex-1 text-left">
                         <p className="text-xs font-bold text-emerald-300 truncate">
@@ -389,6 +436,7 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
                   <input
                     type="file"
                     accept="image/*"
+                    onClick={flushDraft}
                     onChange={(e) => void handleFileChange(e)}
                     className="hidden"
                   />
@@ -406,7 +454,7 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
             <div className="px-5 py-3.5 border-t border-[#334155] flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={onDismiss}
+                onClick={handleClose}
                 className="flex-1 h-11 rounded-xl border border-[#334155] text-slate-300 text-xs font-bold cursor-pointer"
               >
                 Cancel

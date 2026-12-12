@@ -33,7 +33,10 @@ import * as fsService from './services/firestoreService';
 import { observeUserWalletDeposits } from './services/auctionService';
 import { useEarnDashboard } from './hooks/useEarnDashboard';
 import { useClientCampaigns } from './hooks/useClientCampaigns';
+import { useEscrowLiveAlerts } from './hooks/useEscrowLiveAlerts';
 import { EarnDashboard } from './components/EarnDashboard';
+import { registerNotificationAudioUnlock } from './utils/notificationSound';
+import { loadSessionString, saveSessionString } from './utils/draftPersistence';
 
 const AuthScreen = lazy(() =>
   import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
@@ -142,8 +145,25 @@ export const App: React.FC = () => {
   });
 
   const [pendingKycData, setPendingKycData] = useState<KycRegistrationData | null>(null);
-  const [currentTab, setCurrentTab] = useState<AppTab>('EARN');
-  const [showDepositModal, setShowDepositModal] = useState(false);
+  const [currentTab, setCurrentTab] = useState<AppTab>(() => {
+    const saved = loadSessionString('boss_active_tab_v1') as AppTab | null;
+    const validTabs: AppTab[] = [
+      'EARN',
+      'PROMOTE',
+      'AUCTIONS',
+      'ESCROW',
+      'TEAM',
+      'PROFILE',
+      'WALLET',
+      'DOWNLOAD',
+      'RULES',
+      'SUPPORT',
+    ];
+    return saved && validTabs.includes(saved) ? saved : 'EARN';
+  });
+  const [showDepositModal, setShowDepositModal] = useState<boolean>(
+    () => loadSessionString('boss_show_deposit_modal_v1') === '1'
+  );
   const [userWalletDeposits, setUserWalletDeposits] = useState<WalletDeposit[]>([]);
   const [showSecurityModal, setShowSecurityModal] = useState(false);
   const [showInfoModal, setShowInfoModal] = useState(false);
@@ -152,14 +172,23 @@ export const App: React.FC = () => {
   const [releaseLinks, setReleaseLinks] = useState<ReleaseLinksConfig>(DEFAULT_RELEASE_LINKS);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
 
-  // Initialize Over-The-Air (OTA) Live Update & Admin Force-Reload Listeners
+  // Unlock Web Audio notification tones on first user tap & initialize OTA auto-updater
   useEffect(() => {
+    registerNotificationAudioUnlock();
     const unbind = initOtaAutoUpdater(
       (links) => setReleaseLinks(links),
       (msg) => setUiToast(msg)
     );
     return () => unbind();
   }, []);
+
+  useEffect(() => {
+    saveSessionString('boss_active_tab_v1', currentTab);
+  }, [currentTab]);
+
+  useEffect(() => {
+    saveSessionString('boss_show_deposit_modal_v1', showDepositModal ? '1' : null);
+  }, [showDepositModal]);
 
   // Unlock app cleanly once persisted Firebase Auth session restores
   useEffect(() => {
@@ -373,6 +402,18 @@ export const App: React.FC = () => {
       currentTab === 'EARN' || currentTab === 'PROMOTE' || currentTab === 'TEAM'
         ? currentTab
         : 'WALLET_SUPPORT',
+  });
+
+  const escrowLive = useEscrowLiveAlerts({
+    uid: activeSession?.isFirebaseUser ? effectiveUserId : null,
+    email: activeSession?.email ?? null,
+    enabled: Boolean(
+      activeSession &&
+        !activeSession.isDemoGuest &&
+        activeSession.isFirebaseUser &&
+        isSessionUnlocked
+    ),
+    onAlert: showToast,
   });
 
   const normalizedSessionEmail = (activeSession?.email || '').trim().toLowerCase();
@@ -818,12 +859,13 @@ export const App: React.FC = () => {
           <nav className="hidden md:flex items-center gap-1.5">
             {navItems.map(({ id, label, Icon }) => {
               const active = currentTab === id;
+              const badgeCount = id === 'ESCROW' ? escrowLive.totalAttentionCount : 0;
               return (
                 <button
                   key={id}
                   type="button"
                   onClick={() => setCurrentTab(id)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`relative inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'bg-emerald-400 text-[#020617] font-extrabold shadow-sm shadow-emerald-500/20'
                       : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
@@ -837,6 +879,11 @@ export const App: React.FC = () => {
                         ? 'Win Gifts (Boli)'
                         : label}
                   </span>
+                  {badgeCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[9px] font-black leading-none animate-pulse">
+                      {badgeCount > 99 ? '99+' : badgeCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1172,6 +1219,12 @@ export const App: React.FC = () => {
               gateways={earn.platformSettings.gateways}
               buyerFeePct={earn.platformSettings.escrowBuyerFeePct}
               sellerFeePct={earn.platformSettings.escrowSellerFeePct}
+              sharedListings={escrowLive.listings}
+              sharedDeals={escrowLive.deals}
+              sharedInquiries={escrowLive.inquiries}
+              sharedNotifications={escrowLive.notifications}
+              seenInquiryAtMap={escrowLive.seenInquiryAtMap}
+              onMarkInquirySeen={escrowLive.markInquirySeen}
               onNotify={showToast}
             />
           </Suspense>
@@ -1229,6 +1282,7 @@ export const App: React.FC = () => {
         <div className={`grid h-16 px-1 ${navItems.length >= 5 ? 'grid-cols-5' : 'grid-cols-4'}`}>
           {navItems.map(({ id, label, Icon }) => {
             const active = currentTab === id;
+            const badgeCount = id === 'ESCROW' ? escrowLive.totalAttentionCount : 0;
             return (
               <button
                 key={id}
@@ -1240,6 +1294,11 @@ export const App: React.FC = () => {
               >
                 {active && (
                   <span className="absolute top-0 w-8 h-0.5 rounded-full bg-gradient-to-r from-amber-400 to-emerald-400" />
+                )}
+                {badgeCount > 0 && (
+                  <span className="absolute top-1.5 right-3 px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[9px] font-black leading-none animate-pulse">
+                    {badgeCount > 99 ? '99+' : badgeCount}
+                  </span>
                 )}
                 <Icon className="w-5 h-5 shrink-0" />
                 <span className="text-[10px] font-bold tracking-tight whitespace-nowrap truncate max-w-full">

@@ -286,7 +286,7 @@ function parsePrizeTiers(rawList: unknown): AuctionPrizeTier[] | undefined {
 }
 
 export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): Unsubscribe {
-  const q = query(collection(db, 'auctions'), orderBy('createdAt', 'desc'), limit(50));
+  const q = query(collection(db, 'auctions'), orderBy('createdAt', 'desc'), limit(25));
   return onSnapshot(
     q,
     (snap) => {
@@ -409,7 +409,7 @@ export function observeUserAuctionBids(
     onData([]);
     return () => {};
   }
-  const q = query(collection(db, 'auctionBids'), where('userId', '==', uid), limit(100));
+  const q = query(collection(db, 'auctionBids'), where('userId', '==', uid), limit(25));
   return onSnapshot(
     q,
     (snap) => {
@@ -1049,8 +1049,8 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
 
     // 1. Fetch all bids from both subcollection and top-level auctionBids
     const [subSnap, topSnap] = await Promise.allSettled([
-      getDocs(query(collection(db, 'auctions', auctionId, 'bids'), limit(600))),
-      getDocs(query(collection(db, 'auctionBids'), where('auctionId', '==', auctionId), limit(600))),
+      getDocs(query(collection(db, 'auctions', auctionId, 'bids'), limit(250))),
+      getDocs(query(collection(db, 'auctionBids'), where('auctionId', '==', auctionId), limit(250))),
     ]);
 
     interface RawBidDoc {
