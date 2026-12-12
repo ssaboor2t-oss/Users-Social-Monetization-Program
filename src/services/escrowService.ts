@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   increment,
@@ -25,6 +26,9 @@ import {
   EscrowDeal,
   EscrowDealStatus,
   EscrowPaymentSource,
+  formatEscrowDeliveryTimeLabel,
+  ListingInquiry,
+  ListingInquiryMessage,
   MarketplaceListing,
   MarketplaceListingStatus,
   normalizeTransactionId,
@@ -68,6 +72,25 @@ function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceL
   const stRaw = safeStr(raw.status, 'PENDING_REVIEW').toUpperCase();
   const status: MarketplaceListingStatus =
     stRaw === 'ACTIVE' || stRaw === 'SOLD' || stRaw === 'REJECTED' ? stRaw : 'PENDING_REVIEW';
+  const isPhysical = Boolean(raw.isPhysical);
+  const stockQuantity =
+    typeof raw.stockQuantity === 'number' && Number.isFinite(raw.stockQuantity)
+      ? Math.max(0, Math.floor(raw.stockQuantity))
+      : status === 'SOLD'
+        ? 0
+        : 1;
+  const deliveryTimeHours =
+    typeof raw.deliveryTimeHours === 'number' &&
+    Number.isFinite(raw.deliveryTimeHours) &&
+    raw.deliveryTimeHours >= 1
+      ? Math.round(raw.deliveryTimeHours)
+      : isPhysical
+        ? 48
+        : 24;
+  const deliveryTimeLabel = formatEscrowDeliveryTimeLabel(
+    deliveryTimeHours,
+    safeStr(raw.deliveryTimeLabel)
+  );
 
   return {
     id,
@@ -77,10 +100,13 @@ function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceL
     category: normalizeEscrowCategory(raw.category),
     title: safeStr(raw.title, 'Untitled Listing'),
     specs: safeStr(raw.specs),
-    isPhysical: Boolean(raw.isPhysical),
+    isPhysical,
     askingPricePKR: asking,
     sellerFeePKR: safeNum(raw.sellerFeePKR, breakdown.sellerFeePKR),
     sellerNetPayoutPKR: safeNum(raw.sellerNetPayoutPKR, breakdown.sellerNetPayoutPKR),
+    stockQuantity,
+    deliveryTimeHours,
+    deliveryTimeLabel,
     previewUrl: safeStr(raw.previewUrl) || undefined,
     description: safeStr(raw.description),
     proofImageUrl: safeStr(raw.proofImageUrl),
@@ -121,6 +147,7 @@ function mapDocToDeal(id: string, raw: Record<string, unknown>): EscrowDeal {
     category: normalizeEscrowCategory(raw.category),
     title: safeStr(raw.title, 'Escrow Deal'),
     deliveryTerms: safeStr(raw.deliveryTerms),
+    deliveryTimeLabel: safeStr(raw.deliveryTimeLabel) || undefined,
     previewUrl: safeStr(raw.previewUrl) || undefined,
     isPhysical: Boolean(raw.isPhysical),
     buyerCity: safeStr(raw.buyerCity) || undefined,
@@ -283,6 +310,8 @@ export async function createMarketplaceListing(params: {
   specs: string;
   isPhysical: boolean;
   askingPricePKR: number;
+  stockQuantity: number;
+  deliveryTimeHours: number;
   previewUrl?: string;
   description: string;
   proofImageUrl: string;
@@ -295,6 +324,16 @@ export async function createMarketplaceListing(params: {
   if (breakdown.askingPricePKR < 100) {
     throw new Error('Minimum listing asking price is Rs. 100 PKR.');
   }
+  const stockQty = Math.round(Number(params.stockQuantity));
+  if (!Number.isFinite(stockQty) || stockQty < 1 || stockQty > 10000) {
+    throw new Error('Available Stock Quantity kam az kam 1 (aur max 10,000) honi chahiye.');
+  }
+  const deliveryHours = Math.min(
+    720,
+    Math.max(1, Math.round(Number(params.deliveryTimeHours) || (params.isPhysical ? 48 : 24)))
+  );
+  const deliveryLabel = formatEscrowDeliveryTimeLabel(deliveryHours);
+
   const listingId = `lst_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const cleanEmail = (params.sellerEmail || auth.currentUser?.email || '')
     .trim()
@@ -313,6 +352,9 @@ export async function createMarketplaceListing(params: {
     askingPricePKR: breakdown.askingPricePKR,
     sellerFeePKR: breakdown.sellerFeePKR,
     sellerNetPayoutPKR: breakdown.sellerNetPayoutPKR,
+    stockQuantity: stockQty,
+    deliveryTimeHours: deliveryHours,
+    deliveryTimeLabel: deliveryLabel,
     description: params.description.trim().slice(0, 1500),
     proofImageUrl: params.proofImageUrl.slice(0, 700000),
     status: 'PENDING_REVIEW',
@@ -328,6 +370,85 @@ export async function createMarketplaceListing(params: {
     return listingId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `marketplaceListings/${listingId}`, false);
+    const e = err as { code?: string; message?: string } | null;
+    throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
+  }
+}
+
+/**
+ * Seller updates `stockQuantity` on their own listing. Restocking a SOLD listing > 0 restores ACTIVE status.
+ */
+export async function updateMarketplaceListingStock(
+  listingId: string,
+  nextStock: number
+): Promise<void> {
+  const uid = requireSignedInUid();
+  const clampedStock = Math.round(Number(nextStock));
+  if (!Number.isFinite(clampedStock) || clampedStock < 0 || clampedStock > 10000) {
+    throw new Error('Stock quantity 0 se 10,000 ke darmiyan honi chahiye.');
+  }
+  const ref = doc(db, 'marketplaceListings', listingId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
+    throw new Error('Yeh ad database mein maujood nahi hai.');
+  }
+  const raw = snap.data();
+  if (safeStr(raw.sellerUid) !== uid) {
+    throw new Error('Sirf apni listing ka stock update kar sakte hain.');
+  }
+  const curStatusRaw = safeStr(raw.status, 'PENDING_REVIEW').toUpperCase();
+  const curStatus: MarketplaceListingStatus =
+    curStatusRaw === 'ACTIVE' || curStatusRaw === 'SOLD' || curStatusRaw === 'REJECTED'
+      ? curStatusRaw
+      : 'PENDING_REVIEW';
+  const nextStatus: MarketplaceListingStatus =
+    curStatus === 'SOLD' && clampedStock > 0 ? 'ACTIVE' : curStatus;
+
+  try {
+    await updateDoc(ref, {
+      stockQuantity: clampedStock,
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `marketplaceListings/${listingId}`, false);
+    const e = err as { code?: string; message?: string } | null;
+    throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
+  }
+}
+
+/**
+ * Seller deletes their own listing, provided no active funded deal is currently locked on it.
+ */
+export async function deleteMarketplaceListing(
+  listingId: string,
+  userDeals: EscrowDeal[]
+): Promise<void> {
+  const uid = requireSignedInUid();
+  const lockedStatuses: EscrowDealStatus[] = [
+    'PAYMENT_VERIFYING',
+    'ESCROW_HELD',
+    'DELIVERED',
+    'DISPUTED',
+  ];
+  const hasLockedDeal = userDeals.some(
+    (d) => d.listingId === listingId && lockedStatuses.includes(d.status)
+  );
+  if (hasLockedDeal) {
+    throw new Error(
+      'Is ad par abhi aik active Escrow deal lock hai — deal complete ya resolve hone ke baad hi delete ho sakti hai.'
+    );
+  }
+  const ref = doc(db, 'marketplaceListings', listingId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return;
+  if (safeStr(snap.data().sellerUid) !== uid) {
+    throw new Error('Sirf apna ad delete kar sakte hain.');
+  }
+  try {
+    await deleteDoc(ref);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `marketplaceListings/${listingId}`, false);
     const e = err as { code?: string; message?: string } | null;
     throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
   }
@@ -413,6 +534,7 @@ export async function createEscrowDeal(params: {
   category: Exclude<EscrowCategory, EscrowCategory.ALL>;
   title: string;
   deliveryTerms: string;
+  deliveryTimeLabel?: string;
   previewUrl?: string;
   isPhysical?: boolean;
   buyerCity?: string;
@@ -457,26 +579,48 @@ export async function createEscrowDeal(params: {
     throw new Error('Self-dealing blocked: Counterparty email cannot match your own email address.');
   }
 
-  // Extra server-side listing ownership check to prevent buying own listing
+  let listingStockUpdate: { ref: ReturnType<typeof doc>; nextStock: number } | null = null;
+  let resolvedDeliveryHours = params.deliveryWindowHours;
+  let resolvedDeliveryLabel = params.deliveryTimeLabel;
+
+  // Extra server-side listing ownership & live stock check
   if (params.listingId && params.listingId.trim()) {
-    try {
-      const listingSnap = await getDoc(doc(db, 'marketplaceListings', params.listingId.trim()));
-      if (listingSnap.exists()) {
-        const lData = listingSnap.data();
-        const lSellerUid = safeStr(lData.sellerUid).trim();
-        const lSellerEmail = safeStr(lData.sellerEmail).trim().toLowerCase();
-        if (
-          lSellerUid === buyerUid ||
-          (cleanBuyerEmail && lSellerEmail === cleanBuyerEmail) ||
-          (authEmail && lSellerEmail === authEmail)
-        ) {
-          throw new Error('Self-dealing blocked: You cannot purchase your own marketplace listing.');
-        }
-      }
-    } catch (lErr) {
-      if (lErr instanceof Error && lErr.message.startsWith('Self-dealing blocked')) {
-        throw lErr;
-      }
+    const cleanListingId = params.listingId.trim();
+    const listingRef = doc(db, 'marketplaceListings', cleanListingId);
+    const listingSnap = await getDoc(listingRef);
+    if (!listingSnap.exists()) {
+      throw new Error('Yeh listing ab available nahi hai.');
+    }
+    const lData = listingSnap.data();
+    const lSellerUid = safeStr(lData.sellerUid).trim();
+    const lSellerEmail = safeStr(lData.sellerEmail).trim().toLowerCase();
+    if (
+      lSellerUid === buyerUid ||
+      (cleanBuyerEmail && lSellerEmail === cleanBuyerEmail) ||
+      (authEmail && lSellerEmail === authEmail)
+    ) {
+      throw new Error('Self-dealing blocked: You cannot purchase your own marketplace listing.');
+    }
+    const lStatus = safeStr(lData.status, 'ACTIVE').toUpperCase();
+    if (lStatus !== 'ACTIVE') {
+      throw new Error('Yeh listing abhi active nahi hai.');
+    }
+    const currentStock =
+      typeof lData.stockQuantity === 'number' && Number.isFinite(lData.stockQuantity)
+        ? Math.max(0, Math.floor(lData.stockQuantity))
+        : 1;
+    if (currentStock <= 0) {
+      throw new Error('Yeh item Out of Stock ho chuka hai.');
+    }
+    listingStockUpdate = {
+      ref: listingRef,
+      nextStock: currentStock - 1,
+    };
+    if (typeof lData.deliveryTimeHours === 'number' && lData.deliveryTimeHours >= 1) {
+      resolvedDeliveryHours = lData.deliveryTimeHours;
+    }
+    if (typeof lData.deliveryTimeLabel === 'string' && lData.deliveryTimeLabel.trim()) {
+      resolvedDeliveryLabel = lData.deliveryTimeLabel.trim();
     }
   }
 
@@ -642,13 +786,22 @@ export async function createEscrowDeal(params: {
     orderCreatedAt: serverTimestamp(),
     deliveryDeadlineAt: Timestamp.fromMillis(
       Date.now() +
-        Math.min(336, Math.max(1, Math.round(params.deliveryWindowHours ?? 24))) * 3600 * 1000
+        Math.min(720, Math.max(1, Math.round(resolvedDeliveryHours ?? (isPhysicalItem ? 48 : 24)))) *
+          3600 *
+          1000
     ),
     isPhysical: isPhysicalItem,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
+  if (resolvedDeliveryLabel?.trim()) {
+    dealPayload.deliveryTimeLabel = resolvedDeliveryLabel.trim().slice(0, 80);
+  } else {
+    dealPayload.deliveryTimeLabel = formatEscrowDeliveryTimeLabel(
+      resolvedDeliveryHours ?? (isPhysicalItem ? 48 : 24)
+    );
+  }
   if (isPhysicalItem) {
     dealPayload.buyerCity = cleanCity;
     dealPayload.buyerAddress = cleanAddress;
@@ -663,6 +816,13 @@ export async function createEscrowDeal(params: {
   }
 
   batch.set(dealRef, dealPayload);
+
+  if (listingStockUpdate) {
+    batch.update(listingStockUpdate.ref, {
+      stockQuantity: listingStockUpdate.nextStock,
+      updatedAt: serverTimestamp(),
+    });
+  }
 
   // Instant Seller Notification in `notifications` collection
   const notifId = `notif_${dealId}_new`;
@@ -1661,5 +1821,263 @@ export function observeEscrowPresenceMap(
     },
     () => onMap({})
   );
+}
+
+/* ---------------- PRE-PURCHASE LISTING INQUIRY CHAT ---------------- */
+
+export function getListingInquiryId(listingId: string, buyerUid: string): string {
+  return `inq_${listingId}_${buyerUid}`;
+}
+
+function mapDocToInquiry(id: string, raw: Record<string, unknown>): ListingInquiry {
+  return {
+    id,
+    listingId: safeStr(raw.listingId),
+    listingTitle: safeStr(raw.listingTitle, 'Marketplace Ad'),
+    listingPricePKR: safeNum(raw.listingPricePKR, 0),
+    listingImageUrl: safeStr(raw.listingImageUrl) || undefined,
+    isPhysical: Boolean(raw.isPhysical),
+    stockQuantity:
+      typeof raw.stockQuantity === 'number' && Number.isFinite(raw.stockQuantity)
+        ? Math.max(0, Math.floor(raw.stockQuantity))
+        : 1,
+    deliveryTimeHours:
+      typeof raw.deliveryTimeHours === 'number' && Number.isFinite(raw.deliveryTimeHours)
+        ? raw.deliveryTimeHours
+        : undefined,
+    deliveryTimeLabel: safeStr(raw.deliveryTimeLabel) || undefined,
+    buyerUid: safeStr(raw.buyerUid),
+    buyerName: safeStr(raw.buyerName, 'Buyer'),
+    buyerEmail: safeStr(raw.buyerEmail).toLowerCase(),
+    sellerUid: safeStr(raw.sellerUid),
+    sellerName: safeStr(raw.sellerName, 'Seller'),
+    sellerEmail: safeStr(raw.sellerEmail).toLowerCase(),
+    lastMessageText: safeStr(raw.lastMessageText) || undefined,
+    lastSenderUid: safeStr(raw.lastSenderUid) || undefined,
+    lastMessageAtMillis: tsToMillis(raw.lastMessageAt ?? raw.updatedAt ?? raw.createdAt),
+    createdAtMillis: tsToMillis(raw.createdAt),
+    updatedAtMillis: tsToMillis(raw.updatedAt ?? raw.createdAt),
+  };
+}
+
+/**
+ * Observes all pre-purchase inquiries where current user is Buyer OR Seller.
+ */
+export function observeUserListingInquiries(
+  currentUid: string | null | undefined,
+  currentEmail: string | null | undefined,
+  onInquiries: (inquiries: ListingInquiry[]) => void
+): Unsubscribe {
+  if (!currentUid || auth.currentUser?.uid !== currentUid) {
+    onInquiries([]);
+    return () => {};
+  }
+
+  const cleanEmail = (currentEmail || auth.currentUser?.email || '').trim().toLowerCase();
+  const buckets = new Map<string, Map<string, ListingInquiry>>();
+
+  const emit = () => {
+    const merged = new Map<string, ListingInquiry>();
+    buckets.forEach((b) => b.forEach((v, k) => merged.set(k, v)));
+    onInquiries(
+      Array.from(merged.values()).sort((a, b) => b.lastMessageAtMillis - a.lastMessageAtMillis)
+    );
+  };
+
+  const attach = (key: string, qRef: ReturnType<typeof query>) => {
+    const bucket = new Map<string, ListingInquiry>();
+    buckets.set(key, bucket);
+    return onSnapshot(
+      qRef,
+      (snap) => {
+        bucket.clear();
+        snap.docs.forEach((d) =>
+          bucket.set(d.id, mapDocToInquiry(d.id, d.data() as Record<string, unknown>))
+        );
+        emit();
+      },
+      (err) => {
+        console.warn(`listingInquiries observer (${key}) notice:`, err);
+      }
+    );
+  };
+
+  const unsubs: Unsubscribe[] = [
+    attach(
+      'buyerUid',
+      query(collection(db, 'listingInquiries'), where('buyerUid', '==', currentUid), limit(40))
+    ),
+    attach(
+      'sellerUid',
+      query(collection(db, 'listingInquiries'), where('sellerUid', '==', currentUid), limit(40))
+    ),
+  ];
+
+  if (cleanEmail) {
+    unsubs.push(
+      attach(
+        'sellerEmail',
+        query(collection(db, 'listingInquiries'), where('sellerEmail', '==', cleanEmail), limit(40))
+      )
+    );
+  }
+
+  return () => {
+    unsubs.forEach((u) => {
+      try {
+        u();
+      } catch {
+        // ignore
+      }
+    });
+  };
+}
+
+export function observeListingInquiryMessages(
+  inquiryId: string,
+  onMessages: (messages: ListingInquiryMessage[]) => void
+): Unsubscribe {
+  if (!inquiryId || !auth.currentUser?.uid) {
+    onMessages([]);
+    return () => {};
+  }
+  return onSnapshot(
+    query(
+      collection(db, 'listingInquiries', inquiryId, 'messages'),
+      orderBy('createdAt', 'asc'),
+      limit(100)
+    ),
+    (snap) => {
+      const msgs: ListingInquiryMessage[] = snap.docs.map((d) => {
+        const raw = d.data();
+        const roleRaw = safeStr(raw.senderRole, 'buyer').toLowerCase();
+        return {
+          id: d.id,
+          inquiryId,
+          listingId: safeStr(raw.listingId),
+          senderUid: safeStr(raw.senderUid),
+          senderName: safeStr(raw.senderName, 'Member'),
+          senderEmail: safeStr(raw.senderEmail),
+          senderRole: roleRaw === 'seller' ? 'seller' : 'buyer',
+          text: safeStr(raw.text),
+          attachmentUrl: safeStr(raw.attachmentUrl) || undefined,
+          createdAtMillis: tsToMillis(raw.createdAt),
+        };
+      });
+      onMessages(msgs);
+    },
+    (err) => {
+      console.warn('Listing inquiry messages observer notice:', err);
+    }
+  );
+}
+
+export async function sendListingInquiryMessage(params: {
+  inquiryId: string;
+  listingId: string;
+  listingTitle: string;
+  listingPricePKR: number;
+  listingImageUrl?: string;
+  isPhysical: boolean;
+  stockQuantity: number;
+  deliveryTimeHours?: number;
+  deliveryTimeLabel?: string;
+  buyerUid: string;
+  buyerName: string;
+  buyerEmail: string;
+  sellerUid: string;
+  sellerName: string;
+  sellerEmail: string;
+  senderRole: 'buyer' | 'seller';
+  senderName: string;
+  senderEmail: string;
+  text: string;
+  attachmentUrl?: string;
+}): Promise<void> {
+  const uid = requireSignedInUid();
+  const cleanText = params.text.trim().slice(0, 1000);
+  if (!cleanText && !params.attachmentUrl) return;
+  if (params.sellerUid === params.buyerUid) {
+    throw new Error('Aap apni hi listing par pre-purchase chat nahi kar sakte.');
+  }
+
+  const inqRef = doc(db, 'listingInquiries', params.inquiryId);
+  const msgId = `iqm_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const msgRef = doc(db, 'listingInquiries', params.inquiryId, 'messages', msgId);
+  const previewText = cleanText || '📷 Photo attached';
+
+  const existingSnap = await getDoc(inqRef);
+  const batch = writeBatch(db);
+
+  if (!existingSnap.exists()) {
+    if (params.buyerUid !== uid) {
+      throw new Error('Thread initiate karne ke liye Buyer ka message zaroori hai.');
+    }
+    const parentPayload: Record<string, unknown> = {
+      listingId: params.listingId.slice(0, 128),
+      listingTitle: params.listingTitle.trim().slice(0, 160),
+      listingPricePKR: safeNum(params.listingPricePKR, 0),
+      isPhysical: Boolean(params.isPhysical),
+      stockQuantity: Math.max(0, Math.floor(params.stockQuantity)),
+      deliveryTimeHours: params.deliveryTimeHours ?? (params.isPhysical ? 48 : 24),
+      deliveryTimeLabel: formatEscrowDeliveryTimeLabel(
+        params.deliveryTimeHours,
+        params.deliveryTimeLabel
+      ),
+      buyerUid: params.buyerUid.slice(0, 128),
+      buyerName: (params.buyerName || 'Buyer').trim().slice(0, 120),
+      buyerEmail: (params.buyerEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160),
+      sellerUid: params.sellerUid.slice(0, 128),
+      sellerName: (params.sellerName || 'Seller').trim().slice(0, 120),
+      sellerEmail: params.sellerEmail.trim().toLowerCase().slice(0, 160),
+      lastMessageText: previewText.slice(0, 1100),
+      lastSenderUid: uid,
+      lastMessageAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.listingImageUrl) {
+      parentPayload.listingImageUrl = params.listingImageUrl.slice(0, 700000);
+    }
+    batch.set(inqRef, parentPayload);
+  } else {
+    batch.update(inqRef, {
+      lastMessageText: previewText.slice(0, 1100),
+      lastSenderUid: uid,
+      lastMessageAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      listingTitle: params.listingTitle.trim().slice(0, 160),
+      listingPricePKR: safeNum(params.listingPricePKR, 0),
+      stockQuantity: Math.max(0, Math.floor(params.stockQuantity)),
+      deliveryTimeLabel: formatEscrowDeliveryTimeLabel(
+        params.deliveryTimeHours,
+        params.deliveryTimeLabel
+      ),
+    });
+  }
+
+  const msgPayload: Record<string, unknown> = {
+    inquiryId: params.inquiryId,
+    listingId: params.listingId.slice(0, 128),
+    senderUid: uid,
+    senderName: (params.senderName || 'Member').trim().slice(0, 120),
+    senderEmail: (params.senderEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160),
+    senderRole: params.senderRole,
+    text: previewText,
+    createdAt: serverTimestamp(),
+  };
+  if (params.attachmentUrl) {
+    msgPayload.attachmentUrl = params.attachmentUrl.slice(0, 700000);
+  }
+
+  batch.set(msgRef, msgPayload);
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `listingInquiries/${params.inquiryId}`, false);
+    const e = err as { code?: string; message?: string } | null;
+    throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
+  }
 }
 

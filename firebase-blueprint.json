@@ -296,6 +296,51 @@
         "userSharePKR": { "type": "number" },
         "taxPercent": { "type": "number" }
       }
+    },
+    "MarketplaceListing": {
+      "title": "MarketplaceListing",
+      "description": "Verified Buy & Sell marketplace listing with stock management and seller-controlled delivery time",
+      "type": "object",
+      "properties": {
+        "sellerUid": { "type": "string" },
+        "sellerName": { "type": "string" },
+        "sellerEmail": { "type": "string" },
+        "category": { "type": "string" },
+        "title": { "type": "string" },
+        "specs": { "type": "string" },
+        "isPhysical": { "type": "boolean" },
+        "askingPricePKR": { "type": "number" },
+        "stockQuantity": { "type": "integer" },
+        "deliveryTimeHours": { "type": "integer" },
+        "deliveryTimeLabel": { "type": "string" },
+        "description": { "type": "string" },
+        "proofImageUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING_REVIEW", "ACTIVE", "SOLD", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sellerUid", "sellerEmail", "title", "askingPricePKR", "stockQuantity", "status", "createdAt", "updatedAt"]
+    },
+    "ListingInquiry": {
+      "title": "ListingInquiry",
+      "description": "Pre-purchase buyer-seller inquiry chat thread opened before locking escrow payment",
+      "type": "object",
+      "properties": {
+        "listingId": { "type": "string" },
+        "listingTitle": { "type": "string" },
+        "listingPricePKR": { "type": "number" },
+        "buyerUid": { "type": "string" },
+        "buyerName": { "type": "string" },
+        "buyerEmail": { "type": "string" },
+        "sellerUid": { "type": "string" },
+        "sellerName": { "type": "string" },
+        "sellerEmail": { "type": "string" },
+        "lastMessageText": { "type": "string" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["listingId", "listingTitle", "buyerUid", "sellerUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -362,6 +407,14 @@
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/User" },
       "description": "Live user profiles and online presence across Android APK, Windows EXE, and Web"
+    },
+    "/marketplaceListings/{listingId}": {
+      "schema": { "$ref": "#/entities/MarketplaceListing" },
+      "description": "Public Buy & Sell marketplace ads with stock quantities and seller delivery timeframes"
+    },
+    "/listingInquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/ListingInquiry" },
+      "description": "Pre-purchase buyer-seller inquiry threads opened prior to locking escrow"
     }
   }
 }

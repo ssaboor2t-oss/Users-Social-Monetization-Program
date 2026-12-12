@@ -1774,6 +1774,28 @@ export function calculateEscrowBreakdown(
 
 export type MarketplaceListingStatus = 'PENDING_REVIEW' | 'ACTIVE' | 'SOLD' | 'REJECTED';
 
+export const ESCROW_DELIVERY_TIME_OPTIONS: Array<{
+  hours: number;
+  label: string;
+}> = [
+  { hours: 24, label: 'Instant / Within 24 Hours' },
+  { hours: 48, label: '1–2 Days' },
+  { hours: 120, label: '3–5 Days' },
+  { hours: 168, label: '5–7 Days' },
+];
+
+export function formatEscrowDeliveryTimeLabel(hours?: number, explicitLabel?: string): string {
+  const clean = (explicitLabel || '').trim();
+  if (clean) return clean;
+  const h = typeof hours === 'number' && Number.isFinite(hours) ? Math.round(hours) : 24;
+  const preset = ESCROW_DELIVERY_TIME_OPTIONS.find((opt) => opt.hours === h);
+  if (preset) return preset.label;
+  if (h <= 24) return 'Instant / Within 24 Hours';
+  if (h <= 48) return '1–2 Days';
+  if (h <= 120) return '3–5 Days';
+  return '5–7 Days';
+}
+
 export interface MarketplaceListing {
   id: string;
   sellerUid: string;
@@ -1786,6 +1808,9 @@ export interface MarketplaceListing {
   askingPricePKR: number;
   sellerFeePKR: number;
   sellerNetPayoutPKR: number;
+  stockQuantity: number;
+  deliveryTimeHours?: number;
+  deliveryTimeLabel?: string;
   previewUrl?: string;
   description: string;
   proofImageUrl: string;
@@ -1814,6 +1839,7 @@ export interface EscrowDeal {
   category: Exclude<EscrowCategory, EscrowCategory.ALL>;
   title: string;
   deliveryTerms: string;
+  deliveryTimeLabel?: string;
   previewUrl?: string;
   isPhysical: boolean;
   buyerCity?: string;
@@ -1901,6 +1927,42 @@ export interface EscrowChatMessage {
   senderName: string;
   senderEmail: string;
   senderRole: 'buyer' | 'seller' | 'admin' | 'system';
+  text: string;
+  attachmentUrl?: string;
+  createdAtMillis: number;
+}
+
+export interface ListingInquiry {
+  id: string;
+  listingId: string;
+  listingTitle: string;
+  listingPricePKR: number;
+  listingImageUrl?: string;
+  isPhysical: boolean;
+  stockQuantity: number;
+  deliveryTimeHours?: number;
+  deliveryTimeLabel?: string;
+  buyerUid: string;
+  buyerName: string;
+  buyerEmail: string;
+  sellerUid: string;
+  sellerName: string;
+  sellerEmail: string;
+  lastMessageText?: string;
+  lastSenderUid?: string;
+  lastMessageAtMillis: number;
+  createdAtMillis: number;
+  updatedAtMillis: number;
+}
+
+export interface ListingInquiryMessage {
+  id: string;
+  inquiryId: string;
+  listingId: string;
+  senderUid: string;
+  senderName: string;
+  senderEmail: string;
+  senderRole: 'buyer' | 'seller';
   text: string;
   attachmentUrl?: string;
   createdAtMillis: number;

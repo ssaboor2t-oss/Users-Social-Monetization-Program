@@ -14,6 +14,8 @@ import {
   Lock,
   MapPin,
   MessageSquare,
+  Minus,
+  Package,
   Phone,
   Plus,
   Search,
@@ -22,6 +24,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Star,
+  Trash2,
   Truck,
   Upload,
   Wallet,
@@ -31,11 +34,15 @@ import {
   AppNotification,
   calculateEscrowBreakdown,
   ESCROW_CATEGORY_META,
+  ESCROW_DELIVERY_TIME_OPTIONS,
   EscrowCategory,
   EscrowChatMessage,
   EscrowDeal,
   EscrowDealStatus,
   EscrowPaymentSource,
+  formatEscrowDeliveryTimeLabel,
+  ListingInquiry,
+  ListingInquiryMessage,
   LOCKED_OFFICIAL_GATEWAYS,
   MarketplaceListing,
   OfficialGateway,
@@ -48,20 +55,26 @@ import {
   createEscrowDeal,
   createMarketplaceListing,
   createSellerEscrowRequest,
+  deleteMarketplaceListing,
+  getListingInquiryId,
   markNotificationRead,
   observeAllSellerReviews,
   observeEscrowDealMessages,
   observeEscrowPresenceMap,
+  observeListingInquiryMessages,
   observeMarketplaceListings,
   observeUserEscrowDeals,
+  observeUserListingInquiries,
   observeUserNotifications,
   parseCounterpartyIdentifier,
   payAwaitingEscrowDeal,
   raiseEscrowDispute,
   sendEscrowChatMessage,
+  sendListingInquiryMessage,
   submitEscrowDeliveryProof,
   submitSellerReview,
   updateEscrowPresenceHeartbeat,
+  updateMarketplaceListingStock,
 } from '../services/escrowService';
 import { fileToCompressedDataUrl, formatPkr } from '../utils/crypto';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
@@ -456,6 +469,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
 
   const [listings, setListings] = useState<MarketplaceListing[]>([]);
   const [deals, setDeals] = useState<EscrowDeal[]>([]);
+  const [inquiries, setInquiries] = useState<ListingInquiry[]>([]);
   const [reviews, setReviews] = useState<SellerReview[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [presenceMap, setPresenceMap] = useState<Record<string, UserPresenceInfo>>({});
@@ -467,6 +481,15 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
   const [buyingListing, setBuyingListing] = useState<MarketplaceListing | null>(null);
   const [payingAwaitingDeal, setPayingAwaitingDeal] = useState<EscrowDeal | null>(null);
   const [activeDealId, setActiveDealId] = useState<string | null>(null);
+  const [activeInquiryTarget, setActiveInquiryTarget] = useState<{
+    listing?: MarketplaceListing;
+    inquiry?: ListingInquiry;
+  } | null>(null);
+
+  const [stockDrafts, setStockDrafts] = useState<Record<string, string>>({});
+  const [updatingStockId, setUpdatingStockId] = useState<string | null>(null);
+  const [confirmDeleteListingId, setConfirmDeleteListingId] = useState<string | null>(null);
+  const [deletingListingId, setDeletingListingId] = useState<string | null>(null);
 
   const prevUnreadCountRef = useRef<number | null>(null);
 
@@ -479,6 +502,11 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
       isFirebaseUser ? currentUid : null,
       cleanEmail,
       setDeals
+    );
+    const unsubInquiries = observeUserListingInquiries(
+      isFirebaseUser ? currentUid : null,
+      cleanEmail,
+      setInquiries
     );
     const unsubReviews = isFirebaseUser
       ? observeAllSellerReviews(setReviews)
@@ -494,6 +522,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
     return () => {
       unsubListings();
       unsubDeals();
+      unsubInquiries();
       unsubReviews();
       unsubNotifs();
       unsubPresence();
@@ -649,6 +678,41 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
     [deals]
   );
 
+  const lockedDealListingIds = useMemo(() => {
+    const lockedStatuses: EscrowDealStatus[] = [
+      'PAYMENT_VERIFYING',
+      'ESCROW_HELD',
+      'DELIVERED',
+      'DISPUTED',
+    ];
+    const set = new Set<string>();
+    deals.forEach((d) => {
+      if (d.listingId && lockedStatuses.includes(d.status)) {
+        set.add(d.listingId);
+      }
+    });
+    return set;
+  }, [deals]);
+
+  const inquiriesByListingId = useMemo(() => {
+    const map: Record<string, ListingInquiry[]> = {};
+    inquiries.forEach((inq) => {
+      if (!map[inq.listingId]) map[inq.listingId] = [];
+      map[inq.listingId].push(inq);
+    });
+    return map;
+  }, [inquiries]);
+
+  const sellerInquiriesCount = useMemo(
+    () =>
+      inquiries.filter(
+        (inq) =>
+          inq.sellerUid === currentUid ||
+          (cleanEmail.length > 0 && inq.sellerEmail.toLowerCase() === cleanEmail)
+      ).length,
+    [inquiries, currentUid, cleanEmail]
+  );
+
   const ensureCloudReady = (): boolean => {
     if (isSuspended) {
       onNotify('Account suspended: Escrow actions blocked.');
@@ -659,6 +723,38 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
       return false;
     }
     return true;
+  };
+
+  const handleUpdateListingStock = async (listing: MarketplaceListing, targetStock: number) => {
+    if (!ensureCloudReady()) return;
+    setUpdatingStockId(listing.id);
+    try {
+      await updateMarketplaceListingStock(listing.id, targetStock);
+      setStockDrafts((prev) => ({ ...prev, [listing.id]: String(Math.max(0, Math.round(targetStock))) }));
+      onNotify(
+        targetStock > 0
+          ? `"${listing.title}" ka stock update ho gaya (In Stock: ${Math.round(targetStock)})!`
+          : `"${listing.title}" ko Out of Stock (0) mark kar diya gaya hai.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Stock update nahi ho saka.');
+    } finally {
+      setUpdatingStockId(null);
+    }
+  };
+
+  const handleDeleteListing = async (listing: MarketplaceListing) => {
+    if (!ensureCloudReady()) return;
+    setDeletingListingId(listing.id);
+    try {
+      await deleteMarketplaceListing(listing.id, deals);
+      setConfirmDeleteListingId(null);
+      onNotify(`Ad "${listing.title}" delete kar diya gaya hai.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Ad delete nahi ho saka.');
+    } finally {
+      setDeletingListingId(null);
+    }
   };
 
   return (
@@ -833,13 +929,19 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
           <button
             type="button"
             onClick={() => setSubTab('MY_LISTINGS')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1.5 ${
               subTab === 'MY_LISTINGS'
                 ? 'bg-emerald-400 text-[#020617]'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            My Listings ({myListings.length})
+            <Package className="w-3.5 h-3.5" />
+            My Ads ({myListings.length})
+            {sellerInquiriesCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-md bg-cyan-400 text-[#020617] text-[10px] font-black">
+                💬 {sellerInquiriesCount}
+              </span>
+            )}
           </button>
         </div>
 
@@ -975,10 +1077,20 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                   (cleanEmail.length > 0 && item.sellerEmail.toLowerCase() === cleanEmail);
                 const stats = sellerStats.get(item.sellerUid, item.sellerEmail);
                 const isReviewsOpen = Boolean(expandedListingReviews[item.id]);
+                const isOutOfStock = item.stockQuantity <= 0;
+                const deliveryLabel = formatEscrowDeliveryTimeLabel(
+                  item.deliveryTimeHours,
+                  item.deliveryTimeLabel
+                );
+                const itemInquiriesCount = (inquiriesByListingId[item.id] || []).length;
                 return (
                   <div
                     key={item.id}
-                    className="rounded-2xl bg-[#0B1221] border border-white/[0.09] hover:border-emerald-400/45 overflow-hidden flex flex-col justify-between shadow-lg transition"
+                    className={`rounded-2xl bg-[#0B1221] border overflow-hidden flex flex-col justify-between shadow-lg transition ${
+                      isOutOfStock
+                        ? 'border-red-500/35 opacity-95'
+                        : 'border-white/[0.09] hover:border-emerald-400/45'
+                    }`}
                   >
                     <div>
                       {item.proofImageUrl && (
@@ -986,7 +1098,9 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                           <img
                             src={item.proofImageUrl}
                             alt={item.title}
-                            className="max-h-full max-w-full w-auto h-auto object-contain drop-shadow-md"
+                            className={`max-h-full max-w-full w-auto h-auto object-contain drop-shadow-md ${
+                              isOutOfStock ? 'grayscale opacity-75' : ''
+                            }`}
                           />
                           <span
                             className="absolute top-2.5 left-2.5 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md backdrop-blur-md border border-white/15"
@@ -994,8 +1108,20 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                           >
                             {catMeta.shortLabel}
                           </span>
-                          <span className="absolute top-2.5 right-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-emerald-950/90 text-emerald-300 border border-emerald-400/45 inline-flex items-center gap-1">
-                            <ShieldCheck className="w-3 h-3" /> Verified
+                          <span
+                            className={`absolute top-2.5 right-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md border inline-flex items-center gap-1 ${
+                              isOutOfStock
+                                ? 'bg-red-950/95 text-red-300 border-red-400/60'
+                                : 'bg-emerald-950/90 text-emerald-300 border-emerald-400/45'
+                            }`}
+                          >
+                            {isOutOfStock ? (
+                              <>Out of Stock</>
+                            ) : (
+                              <>
+                                <Package className="w-3 h-3" /> In Stock: {item.stockQuantity}
+                              </>
+                            )}
                           </span>
                           <span
                             className={`absolute bottom-2 left-2.5 text-[9px] font-black px-2 py-0.5 rounded-md border backdrop-blur-md ${
@@ -1009,6 +1135,23 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                         </div>
                       )}
                       <div className="p-4 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${
+                              isOutOfStock
+                                ? 'bg-red-500/15 text-red-300 border-red-400/45'
+                                : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40'
+                            }`}
+                          >
+                            <Package className="w-3 h-3" />
+                            {isOutOfStock ? 'Out of Stock' : `In Stock: ${item.stockQuantity}`}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/10 text-cyan-200">
+                            <Clock className="w-3 h-3 text-cyan-400" />
+                            {deliveryLabel}
+                          </span>
+                        </div>
+
                         <h3 className="text-sm font-extrabold text-white leading-snug line-clamp-2">
                           {item.title}
                         </h3>
@@ -1118,17 +1261,49 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                         </div>
                       )}
 
-                      <button
-                        type="button"
-                        disabled={isMine}
-                        onClick={() => {
-                          if (ensureCloudReady()) setBuyingListing(item);
-                        }}
-                        className="w-full h-10 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-[#1E293B] disabled:text-slate-400 text-[#020617] font-extrabold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
-                      >
-                        <Lock className="w-3.5 h-3.5" />
-                        {isMine ? 'Your Active Listing' : '🛒 Buy Safely via Escrow'}
-                      </button>
+                      {isMine ? (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSubTab('MY_LISTINGS')}
+                            className="flex-1 h-10 rounded-xl bg-[#1E293B] hover:bg-[#283548] border border-white/10 text-slate-200 font-extrabold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                          >
+                            <Package className="w-3.5 h-3.5 text-emerald-400" />
+                            Manage in My Ads
+                            {itemInquiriesCount > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-400 text-[#020617] text-[9px] font-black">
+                                💬 {itemInquiriesCount}
+                              </span>
+                            )}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (ensureCloudReady()) {
+                                setActiveInquiryTarget({ listing: item });
+                              }
+                            }}
+                            className="h-10 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/45 text-cyan-200 font-extrabold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5 text-cyan-300" />
+                            💬 Ask Seller / Chat
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isOutOfStock}
+                            onClick={() => {
+                              if (ensureCloudReady() && !isOutOfStock) setBuyingListing(item);
+                            }}
+                            className="h-10 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-red-950/70 disabled:border disabled:border-red-500/40 disabled:text-red-300 disabled:cursor-not-allowed text-[#020617] font-extrabold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            {isOutOfStock ? 'Out of Stock' : '🛒 Buy Safely'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -1275,12 +1450,80 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
         </div>
       )}
 
-      {/* TAB 3: MY LISTINGS */}
+      {/* TAB 3: MY ADS & PRE-PURCHASE INQUIRIES */}
       {subTab === 'MY_LISTINGS' && (
-        <div className="space-y-3">
+        <div className="space-y-4">
+          {/* Pre-Purchase Buyer-Seller Inquiries Inbox */}
+          {inquiries.length > 0 && (
+            <div className="rounded-2xl bg-[#0B1221] border border-cyan-400/35 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs sm:text-sm font-extrabold text-cyan-300 inline-flex items-center gap-1.5">
+                  <MessageSquare className="w-4 h-4 text-cyan-400" />
+                  Pre-Purchase Buyer-Seller Inquiries ({inquiries.length})
+                </h3>
+                <span className="text-[10px] text-slate-400">
+                  Payment lock karne se pehle sawal-jawab
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {inquiries.map((inq) => {
+                  const amSeller =
+                    inq.sellerUid === currentUid ||
+                    (cleanEmail.length > 0 && inq.sellerEmail.toLowerCase() === cleanEmail);
+                  const liveListing = listings.find((li) => li.id === inq.listingId);
+                  return (
+                    <div
+                      key={inq.id}
+                      className="rounded-xl bg-[#020617] border border-white/[0.08] p-3 flex items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${
+                              amSeller
+                                ? 'bg-amber-400/15 text-amber-200 border-amber-400/40'
+                                : 'bg-cyan-400/15 text-cyan-200 border-cyan-400/40'
+                            }`}
+                          >
+                            {amSeller ? `Buyer: ${inq.buyerName}` : `Seller: ${inq.sellerName}`}
+                          </span>
+                          <span className="text-[10px] font-mono text-emerald-400 font-bold">
+                            {formatPkr(liveListing?.askingPricePKR ?? inq.listingPricePKR)}
+                          </span>
+                        </div>
+                        <p className="text-xs font-extrabold text-white truncate">
+                          {liveListing?.title || inq.listingTitle}
+                        </p>
+                        {inq.lastMessageText && (
+                          <p className="text-[11px] text-slate-400 truncate">
+                            {inq.lastMessageText}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (ensureCloudReady()) {
+                            setActiveInquiryTarget({
+                              listing: liveListing,
+                              inquiry: inq,
+                            });
+                          }
+                        }}
+                        className="h-9 px-3 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-[#020617] font-extrabold text-[11px] shrink-0 cursor-pointer"
+                      >
+                        {amSeller ? '💬 Reply' : '💬 Open Chat'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {myListings.length === 0 ? (
             <div className="rounded-3xl bg-[#0B1221] border border-white/[0.08] p-8 text-center space-y-2">
-              <p className="text-sm font-extrabold text-white">You haven&apos;t created any listings yet</p>
+              <p className="text-sm font-extrabold text-white">You haven&apos;t posted any ads yet</p>
               <p className="text-xs text-slate-400">
                 Create a listing and once Admin approves it, it goes live in the Public Marketplace.
               </p>
@@ -1295,32 +1538,170 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
                     : l.status === 'REJECTED'
                       ? 'bg-red-500/20 text-red-300 border-red-400/50'
                       : 'bg-amber-400/15 text-amber-300 border-amber-400/45';
+              const draftRaw = stockDrafts[l.id] ?? String(l.stockQuantity);
+              const parsedDraft = Math.max(0, Math.min(10000, Math.round(Number(draftRaw) || 0)));
+              const isOutOfStock = l.stockQuantity <= 0;
+              const hasLockedDeal = lockedDealListingIds.has(l.id);
+              const isConfirmingDelete = confirmDeleteListingId === l.id;
+              const isUpdatingThisStock = updatingStockId === l.id;
+              const isDeletingThis = deletingListingId === l.id;
+              const adInquiries = inquiriesByListingId[l.id] || [];
+              const deliveryLabel = formatEscrowDeliveryTimeLabel(
+                l.deliveryTimeHours,
+                l.deliveryTimeLabel
+              );
+
               return (
                 <div
                   key={l.id}
-                  className="rounded-2xl bg-[#0B1221] border border-white/[0.08] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="rounded-2xl bg-[#0B1221] border border-white/[0.08] p-4 space-y-3"
                 >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${stCls}`}>
-                        {l.status === 'PENDING_REVIEW' ? 'Pending Admin Approval' : l.status}
-                      </span>
-                      <span className="text-[11px] text-slate-400">
-                        {ESCROW_CATEGORY_META[l.category].label}
-                      </span>
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${stCls}`}>
+                          {l.status === 'PENDING_REVIEW' ? 'Pending Admin Approval' : l.status}
+                        </span>
+                        <span
+                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border inline-flex items-center gap-1 ${
+                            isOutOfStock
+                              ? 'bg-red-500/15 text-red-300 border-red-400/45'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/45'
+                          }`}
+                        >
+                          <Package className="w-3 h-3" />
+                          {isOutOfStock ? 'Out of Stock (0)' : `In Stock: ${l.stockQuantity}`}
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/10 text-cyan-200 inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3 text-cyan-400" />
+                          {deliveryLabel}
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          {ESCROW_CATEGORY_META[l.category].label}
+                        </span>
+                      </div>
+                      <h4 className="text-sm font-extrabold text-white truncate">{l.title}</h4>
+                      <p className="text-[11px] text-slate-400">
+                        Asking: <strong className="text-white">{formatPkr(l.askingPricePKR)}</strong> | {sellerFeePct}%
+                        Seller Fee: <strong className="text-amber-300">{formatPkr(l.sellerFeePKR)}</strong>{' '}
+                        | You Receive:{' '}
+                        <strong className="text-emerald-400">{formatPkr(l.sellerNetPayoutPKR)}</strong>
+                      </p>
+                      {l.rejectionReason && (
+                        <p className="text-[11px] text-red-300">Reason: {l.rejectionReason}</p>
+                      )}
                     </div>
-                    <h4 className="text-sm font-extrabold text-white truncate">{l.title}</h4>
-                    <p className="text-[11px] text-slate-400">
-                      Asking: <strong className="text-white">{formatPkr(l.askingPricePKR)}</strong> | 5%
-                      Seller Fee: <strong className="text-amber-300">{formatPkr(l.sellerFeePKR)}</strong>{' '}
-                      | You Receive:{' '}
-                      <strong className="text-emerald-400">{formatPkr(l.sellerNetPayoutPKR)}</strong>
-                    </p>
-                    {l.rejectionReason && (
-                      <p className="text-[11px] text-red-300">Reason: {l.rejectionReason}</p>
-                    )}
+                    <span className="text-[10px] font-mono text-slate-500 shrink-0">{l.id}</span>
                   </div>
-                  <span className="text-[10px] font-mono text-slate-500 shrink-0">{l.id}</span>
+
+                  {/* Seller Stock Update & Delete Controls */}
+                  <div className="pt-2.5 border-t border-white/[0.07] flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold text-slate-300">Stock Quantity:</span>
+                      <div className="inline-flex items-center rounded-xl bg-[#020617] border border-[#334155] overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStockDrafts((p) => ({
+                              ...p,
+                              [l.id]: String(Math.max(0, parsedDraft - 1)),
+                            }))
+                          }
+                          className="h-9 w-8 flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                          aria-label="Decrease stock"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10000}
+                          value={draftRaw}
+                          onChange={(e) =>
+                            setStockDrafts((p) => ({ ...p, [l.id]: e.target.value }))
+                          }
+                          className="w-16 h-9 bg-transparent text-center text-xs font-mono font-extrabold text-white outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStockDrafts((p) => ({
+                              ...p,
+                              [l.id]: String(Math.min(10000, parsedDraft + 1)),
+                            }))
+                          }
+                          className="h-9 w-8 flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                          aria-label="Increase stock"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isUpdatingThisStock}
+                        onClick={() => void handleUpdateListingStock(l, parsedDraft)}
+                        className="h-9 px-3.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-[#020617] font-extrabold text-xs cursor-pointer"
+                      >
+                        {isUpdatingThisStock
+                          ? 'Updating...'
+                          : isOutOfStock && parsedDraft > 0
+                            ? 'Restock & Go Live'
+                            : 'Update Stock'}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {adInquiries.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setActiveInquiryTarget({
+                              listing: l,
+                              inquiry: adInquiries[0],
+                            })
+                          }
+                          className="h-9 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/45 text-cyan-200 font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          Buyer Chat ({adInquiries.length})
+                        </button>
+                      )}
+
+                      {hasLockedDeal ? (
+                        <span className="h-9 px-3 rounded-xl bg-amber-500/10 border border-amber-400/35 text-amber-200 text-[11px] font-bold inline-flex items-center gap-1.5">
+                          <Lock className="w-3.5 h-3.5 text-amber-300" />
+                          Active Deal Locked (Delete Blocked)
+                        </span>
+                      ) : isConfirmingDelete ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteListingId(null)}
+                            className="h-9 px-3 rounded-xl border border-[#334155] text-slate-300 text-xs font-bold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeletingThis}
+                            onClick={() => void handleDeleteListing(l)}
+                            className="h-9 px-3.5 rounded-xl bg-red-500 hover:bg-red-400 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
+                          >
+                            {isDeletingThis ? 'Deleting...' : 'Confirm Delete'}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteListingId(l.id)}
+                          className="h-9 px-3 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-400/45 text-red-200 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete Ad
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               );
             })
@@ -1406,6 +1787,28 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
           onNotify={onNotify}
         />
       )}
+
+      {/* MODAL: PRE-PURCHASE BUYER-SELLER INQUIRY CHAT */}
+      {activeInquiryTarget && (
+        <PrePurchaseInquiryModal
+          initialListing={activeInquiryTarget.listing}
+          initialInquiry={activeInquiryTarget.inquiry}
+          allListings={listings}
+          currentUid={currentUid}
+          currentUserName={currentUserName}
+          currentUserEmail={cleanEmail}
+          ownerEmails={ownerEmails}
+          presenceMap={presenceMap}
+          onClose={() => setActiveInquiryTarget(null)}
+          onBuyNow={(targetListing) => {
+            setActiveInquiryTarget(null);
+            if (ensureCloudReady() && targetListing.stockQuantity > 0) {
+              setBuyingListing(targetListing);
+            }
+          }}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 };
@@ -1427,6 +1830,9 @@ const CreateListingModal: React.FC<{
   const [title, setTitle] = useState('');
   const [specs, setSpecs] = useState('');
   const [askingInput, setAskingInput] = useState('');
+  const [stockQuantityInput, setStockQuantityInput] = useState('1');
+  const [deliveryTimeHours, setDeliveryTimeHours] = useState<number>(defaultPhysical ? 48 : 24);
+  const [deliveryTouched, setDeliveryTouched] = useState(false);
   const [previewUrl, setPreviewUrl] = useState('');
   const [description, setDescription] = useState('');
   const [proofImage, setProofImage] = useState<string>('');
@@ -1436,11 +1842,15 @@ const CreateListingModal: React.FC<{
   const [submitting, setSubmitting] = useState(false);
 
   const askingNum = parseFloat(askingInput) || 0;
+  const stockNum = Math.round(Number(stockQuantityInput));
   const breakdown = calculateEscrowBreakdown(askingNum, 5, sellerFeePct);
   const placeholders = getEscrowCategoryPlaceholders(category, isPhysical);
 
   const syncItemTypeAndCategory = (nextPhysical: boolean) => {
     setIsPhysical(nextPhysical);
+    if (!deliveryTouched) {
+      setDeliveryTimeHours(nextPhysical ? 48 : 24);
+    }
     const currentIsPhys = Boolean(ESCROW_CATEGORY_META[category]?.isPhysicalDefault);
     if (currentIsPhys !== nextPhysical) {
       setCategory(
@@ -1471,6 +1881,10 @@ const CreateListingModal: React.FC<{
       setError('Minimum asking price is Rs. 100 PKR.');
       return;
     }
+    if (!Number.isFinite(stockNum) || stockNum < 1 || stockNum > 10000) {
+      setError('Available Stock Quantity kam az kam 1 (aur max 10,000) honi chahiye.');
+      return;
+    }
     if (description.trim().length < 10) {
       setError('Please enter item description & details (min 10 characters).');
       return;
@@ -1492,6 +1906,8 @@ const CreateListingModal: React.FC<{
         specs,
         isPhysical,
         askingPricePKR: askingNum,
+        stockQuantity: stockNum,
+        deliveryTimeHours,
         previewUrl: previewUrl.trim() || undefined,
         description,
         proofImageUrl: proofImage,
@@ -1532,7 +1948,9 @@ const CreateListingModal: React.FC<{
                 onChange={(e) => {
                   const nextCat = e.target.value as Exclude<EscrowCategory, EscrowCategory.ALL>;
                   setCategory(nextCat);
-                  setIsPhysical(Boolean(ESCROW_CATEGORY_META[nextCat]?.isPhysicalDefault));
+                  const phys = Boolean(ESCROW_CATEGORY_META[nextCat]?.isPhysicalDefault);
+                  setIsPhysical(phys);
+                  if (!deliveryTouched) setDeliveryTimeHours(phys ? 48 : 24);
                 }}
                 className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400"
               >
@@ -1610,6 +2028,44 @@ const CreateListingModal: React.FC<{
                 placeholder="e.g. 15000"
                 className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-emerald-400 font-mono font-bold outline-none focus:border-emerald-400"
               />
+            </div>
+          </div>
+
+          {/* Seller Stock Quantity & Delivery / Handover Time */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-slate-300 mb-1">
+                Available Stock Quantity *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={10000}
+                required
+                value={stockQuantityInput}
+                onChange={(e) => setStockQuantityInput(e.target.value)}
+                placeholder="1"
+                className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-white font-mono font-bold outline-none focus:border-emerald-400"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-300 mb-1">
+                Delivery / Handover Time *
+              </label>
+              <select
+                value={deliveryTimeHours}
+                onChange={(e) => {
+                  setDeliveryTimeHours(Number(e.target.value) || 24);
+                  setDeliveryTouched(true);
+                }}
+                className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400"
+              >
+                {ESCROW_DELIVERY_TIME_OPTIONS.map((opt) => (
+                  <option key={opt.hours} value={opt.hours}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
@@ -1762,7 +2218,8 @@ const EscrowDealPaymentModal: React.FC<{
         : ''
   );
   const [deliveryWindowHours, setDeliveryWindowHours] = useState<number>(
-    listing?.isPhysical || awaitingDeal?.isPhysical ? 72 : 24
+    listing?.deliveryTimeHours ??
+      (listing?.isPhysical || awaitingDeal?.isPhysical ? 48 : 24)
   );
 
   const [paymentSource, setPaymentSource] = useState<EscrowPaymentSource>('BANK_TRANSFER');
@@ -1799,8 +2256,8 @@ const EscrowDealPaymentModal: React.FC<{
 
   const syncItemTypeAndCategory = (nextPhysical: boolean) => {
     setIsPhysical(nextPhysical);
-    if (nextPhysical && deliveryWindowHours < 72) {
-      setDeliveryWindowHours(72);
+    if (nextPhysical && deliveryWindowHours < 48) {
+      setDeliveryWindowHours(48);
     }
     const currentIsPhys = Boolean(ESCROW_CATEGORY_META[category]?.isPhysicalDefault);
     if (currentIsPhys !== nextPhysical) {
@@ -2013,6 +2470,9 @@ const EscrowDealPaymentModal: React.FC<{
         buyerPhone: isPhysical ? buyerPhone.trim() : undefined,
         title,
         deliveryTerms: deliveryTerms.trim() || 'Deliver agreed item/service safely.',
+        deliveryTimeLabel:
+          listing?.deliveryTimeLabel ||
+          formatEscrowDeliveryTimeLabel(listing?.deliveryTimeHours ?? deliveryWindowHours),
         previewUrl: listing?.previewUrl,
         sellerUid: targetUid || listing?.sellerUid,
         sellerName:
@@ -2024,7 +2484,7 @@ const EscrowDealPaymentModal: React.FC<{
         askingPricePKR: askingNum,
         buyerFeePct,
         sellerFeePct,
-        deliveryWindowHours,
+        deliveryWindowHours: listing?.deliveryTimeHours ?? deliveryWindowHours,
         paymentSource,
         paymentMethod: activeGateway ? `${activeGateway.bankName} (${activeGateway.name})` : 'Bank Transfer',
         transactionId: tid.trim(),
@@ -2147,7 +2607,7 @@ const EscrowDealPaymentModal: React.FC<{
                       setCategory(nextCat);
                       const phys = Boolean(ESCROW_CATEGORY_META[nextCat]?.isPhysicalDefault);
                       setIsPhysical(phys);
-                      if (phys && deliveryWindowHours < 72) setDeliveryWindowHours(72);
+                      if (phys && deliveryWindowHours < 48) setDeliveryWindowHours(48);
                     }}
                     className="w-full h-10 px-3 rounded-xl bg-[#020617] border border-[#334155] text-white outline-none focus:border-emerald-400"
                   >
@@ -2297,23 +2757,40 @@ const EscrowDealPaymentModal: React.FC<{
             </div>
           )}
 
-          {mode !== 'COMPLETE_REQUEST' && (
+          {isSellerRequestMode ? (
             <div className="rounded-xl bg-[#020617] border border-white/[0.08] p-2.5 flex items-center justify-between gap-2 text-[11px]">
               <span className="font-bold text-slate-300 flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-emerald-400" />
-                Delivery Deadline Window
+                Seller Delivery Time
               </span>
               <select
                 value={deliveryWindowHours}
                 onChange={(e) => setDeliveryWindowHours(Number(e.target.value) || 24)}
                 className="h-8 px-2.5 rounded-lg bg-[#0F172A] border border-[#334155] text-white font-semibold outline-none focus:border-emerald-400"
               >
-                <option value={12}>12 Hours</option>
-                <option value={24}>24 Hours (Default)</option>
-                <option value={48}>48 Hours</option>
-                <option value={72}>72 Hours</option>
-                <option value={168}>7 Days</option>
+                {ESCROW_DELIVERY_TIME_OPTIONS.map((opt) => (
+                  <option key={opt.hours} value={opt.hours}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
+            </div>
+          ) : (
+            <div className="rounded-xl bg-[#020617] border border-cyan-400/25 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-slate-300 inline-flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                Seller Delivery Time
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-cyan-400/15 border border-cyan-400/40 text-cyan-200 font-extrabold">
+                {listing
+                  ? formatEscrowDeliveryTimeLabel(listing.deliveryTimeHours, listing.deliveryTimeLabel)
+                  : awaitingDeal
+                    ? formatEscrowDeliveryTimeLabel(
+                        awaitingDeal.isPhysical ? 48 : 24,
+                        awaitingDeal.deliveryTimeLabel
+                      )
+                    : formatEscrowDeliveryTimeLabel(isPhysical ? 48 : 24)}
+              </span>
             </div>
           )}
 
@@ -3388,6 +3865,332 @@ const EscrowDealRoomModal: React.FC<{
               <span>{actionError}</span>
             </div>
           )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------------- PRE-PURCHASE BUYER-SELLER INQUIRY CHAT MODAL ---------------- */
+
+const PrePurchaseInquiryModal: React.FC<{
+  initialListing?: MarketplaceListing;
+  initialInquiry?: ListingInquiry;
+  allListings: MarketplaceListing[];
+  currentUid: string;
+  currentUserName: string;
+  currentUserEmail: string;
+  ownerEmails?: string[];
+  presenceMap: Record<string, UserPresenceInfo>;
+  onClose: () => void;
+  onBuyNow: (listing: MarketplaceListing) => void;
+  onNotify: (msg: string) => void;
+}> = ({
+  initialListing,
+  initialInquiry,
+  allListings,
+  currentUid,
+  currentUserName,
+  currentUserEmail,
+  ownerEmails,
+  presenceMap,
+  onClose,
+  onBuyNow,
+  onNotify,
+}) => {
+  const listingId = initialListing?.id || initialInquiry?.listingId || '';
+  const liveListing = useMemo(
+    () => allListings.find((l) => l.id === listingId) || initialListing,
+    [allListings, listingId, initialListing]
+  );
+
+  const sellerUid = liveListing?.sellerUid || initialInquiry?.sellerUid || '';
+  const sellerName = liveListing?.sellerName || initialInquiry?.sellerName || 'Seller';
+  const sellerEmail = liveListing?.sellerEmail || initialInquiry?.sellerEmail || '';
+  const isSeller =
+    sellerUid === currentUid ||
+    (currentUserEmail.length > 0 && sellerEmail.toLowerCase() === currentUserEmail);
+
+  const buyerUid = initialInquiry?.buyerUid || (isSeller ? '' : currentUid);
+  const buyerName = initialInquiry?.buyerName || currentUserName;
+  const buyerEmail = initialInquiry?.buyerEmail || currentUserEmail;
+
+  const inquiryId =
+    initialInquiry?.id ||
+    (listingId && buyerUid ? getListingInquiryId(listingId, buyerUid) : '');
+
+  const listingTitle = liveListing?.title || initialInquiry?.listingTitle || 'Marketplace Ad';
+  const listingPrice = liveListing?.askingPricePKR ?? initialInquiry?.listingPricePKR ?? 0;
+  const liveStock = liveListing?.stockQuantity ?? initialInquiry?.stockQuantity ?? 1;
+  const isOutOfStock = liveStock <= 0;
+  const deliveryLabel = formatEscrowDeliveryTimeLabel(
+    liveListing?.deliveryTimeHours ?? initialInquiry?.deliveryTimeHours,
+    liveListing?.deliveryTimeLabel ?? initialInquiry?.deliveryTimeLabel
+  );
+  const counterpartyUid = isSeller ? buyerUid : sellerUid;
+  const counterpartyName = isSeller ? buyerName : sellerName;
+  const counterpartyEmail = isSeller ? buyerEmail : sellerEmail;
+
+  const [messages, setMessages] = useState<ListingInquiryMessage[]>([]);
+  const [text, setText] = useState('');
+  const [attachment, setAttachment] = useState('');
+  const [attachmentName, setAttachmentName] = useState('');
+  const [sending, setSending] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!inquiryId) return;
+    const unsub = observeListingInquiryMessages(inquiryId, setMessages);
+    return () => unsub();
+  }, [inquiryId]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length]);
+
+  const handleSend = async () => {
+    if (!inquiryId || (!text.trim() && !attachment)) return;
+    setSending(true);
+    setErr(null);
+    try {
+      await sendListingInquiryMessage({
+        inquiryId,
+        listingId,
+        listingTitle,
+        listingPricePKR: listingPrice,
+        listingImageUrl: liveListing?.proofImageUrl || initialInquiry?.listingImageUrl,
+        isPhysical: liveListing?.isPhysical ?? initialInquiry?.isPhysical ?? false,
+        stockQuantity: liveStock,
+        deliveryTimeHours: liveListing?.deliveryTimeHours ?? initialInquiry?.deliveryTimeHours,
+        deliveryTimeLabel: deliveryLabel,
+        buyerUid,
+        buyerName,
+        buyerEmail,
+        sellerUid,
+        sellerName,
+        sellerEmail,
+        senderRole: isSeller ? 'seller' : 'buyer',
+        senderName: currentUserName,
+        senderEmail: currentUserEmail,
+        text,
+        attachmentUrl: attachment || undefined,
+      });
+      setText('');
+      setAttachment('');
+      setAttachmentName('');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Message send nahi ho saka.';
+      setErr(msg);
+      onNotify(msg);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+      <div className="w-full max-w-xl rounded-2xl bg-[#0F172A] border border-cyan-400/45 shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden">
+        {/* Header with Direct Buy Now & Lock Payment CTA */}
+        <div className="px-4 sm:px-5 py-3 border-b border-[#334155] flex flex-wrap items-center justify-between gap-2 bg-[#0B1221]">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-black px-2 py-0.5 rounded bg-cyan-400/15 border border-cyan-400/40 text-cyan-200">
+                Pre-Purchase Inquiry
+              </span>
+              <span
+                className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${
+                  isOutOfStock
+                    ? 'bg-red-500/15 text-red-300 border-red-400/45'
+                    : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40'
+                }`}
+              >
+                {isOutOfStock ? 'Out of Stock' : `In Stock: ${liveStock}`}
+              </span>
+              <span className="text-[10px] font-bold text-slate-300 inline-flex items-center gap-1">
+                <Clock className="w-3 h-3 text-cyan-400" />
+                {deliveryLabel}
+              </span>
+            </div>
+            <h3 className="text-sm font-extrabold text-white truncate mt-1">{listingTitle}</h3>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300 mt-0.5">
+              <span className="font-mono font-extrabold text-emerald-400">
+                {formatPkr(listingPrice)}
+              </span>
+              <span className="text-slate-600">•</span>
+              <span className="inline-flex items-center gap-1.5">
+                {isSeller ? 'Buyer:' : 'Seller:'}{' '}
+                <strong className="text-white">{counterpartyName}</strong>
+                <RoleBadgePill
+                  short
+                  badge={computeUserRoleBadge({
+                    email: counterpartyEmail,
+                    ownerEmails,
+                  })}
+                />
+                {counterpartyUid && <PresencePill info={presenceMap[counterpartyUid]} compact />}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {!isSeller && liveListing && liveListing.status === 'ACTIVE' && (
+              <button
+                type="button"
+                disabled={isOutOfStock}
+                onClick={() => onBuyNow(liveListing)}
+                className="h-9 px-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-red-950/70 disabled:text-red-300 disabled:border disabled:border-red-400/40 disabled:cursor-not-allowed text-[#020617] font-black text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                {isOutOfStock ? 'Out of Stock' : '🔒 Buy Now & Lock Payment'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="text-slate-400 hover:text-white p-1 cursor-pointer"
+              aria-label="Close inquiry chat"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Mandatory Escrow Safety Reminder */}
+        <div className="mx-4 mt-3 rounded-xl bg-amber-500/15 border border-amber-400/50 px-3 py-2 text-[11px] text-amber-100 font-semibold leading-snug flex items-start gap-2">
+          <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+          <span>
+            Sawal-jawab ke baad payment hamesha &ldquo;Buy Now / Lock Safe Deal&rdquo; button se hi
+            lock karein — direct bahar payment na bhejein
+          </span>
+        </div>
+
+        {/* Message List */}
+        <div className="p-4 flex-1 overflow-y-auto space-y-2.5 min-h-[240px] max-h-[46vh]">
+          {messages.length === 0 ? (
+            <div className="h-full min-h-[160px] flex flex-col items-center justify-center text-center text-slate-400 space-y-1.5 px-4">
+              <MessageSquare className="w-7 h-7 text-cyan-400/70" />
+              <p className="text-xs font-bold text-slate-200">
+                Seller se pehle sawal-jawab poochein
+              </p>
+              <p className="text-[11px] text-slate-400 max-w-sm">
+                Item condition, analytics, warranty ya handover details confirm karein — phir
+                upar &ldquo;Buy Now &amp; Lock Payment&rdquo; dabakar safe escrow deal shuru karein.
+              </p>
+            </div>
+          ) : (
+            messages.map((m) => {
+              const isMine = m.senderUid === currentUid;
+              return (
+                <div
+                  key={m.id}
+                  className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                >
+                  <div
+                    className={`max-w-[85%] rounded-xl px-3 py-2 text-[11px] space-y-1 ${
+                      isMine
+                        ? 'bg-emerald-500/20 border border-emerald-400/40 text-white'
+                        : 'bg-[#1E293B] border border-[#334155] text-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-[9px] font-extrabold uppercase text-cyan-300">
+                      <span>
+                        {m.senderName} ({m.senderRole})
+                      </span>
+                    </div>
+                    <p className="leading-relaxed whitespace-pre-wrap break-words">{m.text}</p>
+                    {m.attachmentUrl && (
+                      <img
+                        src={m.attachmentUrl}
+                        alt="Inquiry attachment"
+                        className="mt-1.5 max-h-40 rounded-lg border border-white/15 object-contain bg-black"
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+          <div ref={endRef} />
+        </div>
+
+        {attachment && (
+          <div className="mx-4 mb-2 px-3 py-1.5 rounded-lg border border-emerald-400/35 bg-[#0B1221] flex items-center justify-between gap-2 text-[10px]">
+            <span className="inline-flex items-center gap-1.5 text-emerald-300 font-bold truncate">
+              <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+              Photo ready: {attachmentName || 'image'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setAttachment('');
+                setAttachmentName('');
+              }}
+              className="text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {err && (
+          <div className="mx-4 mb-2 rounded-xl bg-red-950/90 border border-red-400 p-2 text-red-100 text-[11px] flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <span>{err}</span>
+          </div>
+        )}
+
+        {/* Composer */}
+        <div className="p-3 border-t border-[#334155] bg-[#0B1221] flex items-center gap-2">
+          <label
+            className="h-9 w-9 rounded-lg bg-[#1E293B] border border-[#334155] hover:border-cyan-400 text-cyan-300 flex items-center justify-center cursor-pointer shrink-0"
+            title="Attach photo"
+          >
+            <ImagePlus className="w-4 h-4" />
+            <input
+              type="file"
+              accept="image/*"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                try {
+                  const url = await fileToCompressedDataUrl(f);
+                  setAttachment(url);
+                  setAttachmentName(f.name);
+                } catch (eImg) {
+                  setErr(eImg instanceof Error ? eImg.message : 'Photo load nahi ho saki.');
+                }
+                e.target.value = '';
+              }}
+              className="hidden"
+            />
+          </label>
+          <input
+            type="text"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void handleSend();
+              }
+            }}
+            placeholder={
+              isSeller
+                ? 'Buyer ke sawal ka jawab likhein...'
+                : 'Seller se item/channel ke bare mein sawal poochein...'
+            }
+            className="flex-1 h-9 px-3 rounded-lg bg-[#020617] border border-[#334155] text-white text-xs outline-none focus:border-cyan-400"
+          />
+          <button
+            type="button"
+            disabled={sending || (!text.trim() && !attachment)}
+            onClick={() => void handleSend()}
+            className="h-9 px-3.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-[#020617] font-extrabold text-xs inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Send className="w-3.5 h-3.5" />
+            Send
+          </button>
         </div>
       </div>
     </div>

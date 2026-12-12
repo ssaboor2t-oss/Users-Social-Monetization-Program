@@ -625,8 +625,106 @@ service cloud.firestore {
         && request.resource.data.askingPricePKR >= 100
         && request.resource.data.askingPricePKR <= 50000000
         && (!('isPhysical' in request.resource.data) || request.resource.data.isPhysical is bool)
+        && (!('stockQuantity' in request.resource.data)
+            || (request.resource.data.stockQuantity is int
+                && request.resource.data.stockQuantity >= 1
+                && request.resource.data.stockQuantity <= 10000))
+        && (!('deliveryTimeHours' in request.resource.data)
+            || (request.resource.data.deliveryTimeHours is int
+                && request.resource.data.deliveryTimeHours >= 1
+                && request.resource.data.deliveryTimeHours <= 720))
+        && (!('deliveryTimeLabel' in request.resource.data)
+            || safeStr(request.resource.data.deliveryTimeLabel, 80))
         && (!('proofImageUrl' in request.resource.data) || safeStr(request.resource.data.proofImageUrl, 750000));
-      allow update, delete: if false;
+      allow update: if
+        // Seller updates stock quantity / restocks own listing (cannot self-approve PENDING_REVIEW/REJECTED)
+        (isSignedIn()
+          && resource.data.sellerUid == request.auth.uid
+          && request.resource.data.sellerUid == resource.data.sellerUid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockQuantity', 'status', 'updatedAt'])
+          && request.resource.data.stockQuantity is int
+          && request.resource.data.stockQuantity >= 0
+          && request.resource.data.stockQuantity <= 10000
+          && (
+            (resource.data.status in ['ACTIVE', 'SOLD'] && request.resource.data.status in ['ACTIVE', 'SOLD'])
+            || (resource.data.status == 'PENDING_REVIEW' && request.resource.data.status == 'PENDING_REVIEW')
+            || (resource.data.status == 'REJECTED' && request.resource.data.status == 'REJECTED')
+          ))
+        // Buyer atomically decrements stockQuantity by 1 when locking an escrow purchase
+        || (isSignedIn()
+          && resource.data.sellerUid != request.auth.uid
+          && resource.data.status == 'ACTIVE'
+          && resource.data.get('stockQuantity', 1) >= 1
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockQuantity', 'updatedAt'])
+          && request.resource.data.stockQuantity is int
+          && request.resource.data.stockQuantity == resource.data.get('stockQuantity', 1) - 1
+          && request.resource.data.stockQuantity >= 0);
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.sellerUid == request.auth.uid);
+    }
+
+    // =========================================================================
+    // PRE-PURCHASE BUYER-SELLER INQUIRY CHAT (`listingInquiries`)
+    // =========================================================================
+    function isInquiryParticipant(data) {
+      return isSignedIn()
+        && (data.get('buyerUid', '') == request.auth.uid
+            || data.get('sellerUid', '') == request.auth.uid
+            || (authEmail() != ''
+                && data.get('sellerEmail', '') is string
+                && data.get('sellerEmail', '') != ''
+                && data.get('sellerEmail', '').lower() == authEmail()));
+    }
+
+    match /listingInquiries/{inquiryId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isInquiryParticipant(resource.data);
+      allow create: if isSignedIn()
+        && request.resource.data.buyerUid == request.auth.uid
+        && request.resource.data.sellerUid != request.auth.uid
+        && nonEmptyStr(request.resource.data.listingId, 3, 128)
+        && nonEmptyStr(request.resource.data.listingTitle, 2, 180)
+        && safeStr(request.resource.data.buyerName, 120)
+        && safeStr(request.resource.data.buyerEmail, 160)
+        && safeStr(request.resource.data.sellerUid, 128)
+        && safeStr(request.resource.data.sellerName, 120)
+        && safeStr(request.resource.data.sellerEmail, 160)
+        && (!('lastMessageText' in request.resource.data) || safeStr(request.resource.data.lastMessageText, 1200));
+      allow update: if isInquiryParticipant(resource.data)
+        && request.resource.data.buyerUid == resource.data.buyerUid
+        && request.resource.data.sellerUid == resource.data.sellerUid
+        && request.resource.data.listingId == resource.data.listingId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'lastMessageText',
+          'lastSenderUid',
+          'lastMessageAt',
+          'updatedAt',
+          'listingTitle',
+          'listingPricePKR',
+          'stockQuantity',
+          'deliveryTimeLabel'
+        ])
+        && (!('lastMessageText' in request.resource.data) || safeStr(request.resource.data.lastMessageText, 1200));
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow read, write: if isAdmin();
+        allow get, list: if exists(/databases/$(database)/documents/listingInquiries/$(inquiryId))
+          && isInquiryParticipant(get(/databases/$(database)/documents/listingInquiries/$(inquiryId)).data);
+        allow create: if isSignedIn()
+          && request.resource.data.senderUid == request.auth.uid
+          && request.resource.data.inquiryId == inquiryId
+          && request.resource.data.senderRole in ['buyer', 'seller']
+          && safeStr(request.resource.data.text, 1200)
+          && (!('attachmentUrl' in request.resource.data) || safeStr(request.resource.data.attachmentUrl, 750000))
+          && (
+            (exists(/databases/$(database)/documents/listingInquiries/$(inquiryId))
+              && isInquiryParticipant(get(/databases/$(database)/documents/listingInquiries/$(inquiryId)).data))
+            || (existsAfter(/databases/$(database)/documents/listingInquiries/$(inquiryId))
+              && (getAfter(/databases/$(database)/documents/listingInquiries/$(inquiryId)).data.get('buyerUid', '') == request.auth.uid
+                  || getAfter(/databases/$(database)/documents/listingInquiries/$(inquiryId)).data.get('sellerUid', '') == request.auth.uid))
+          );
+        allow update, delete: if false;
+      }
     }
 
     // =========================================================================
