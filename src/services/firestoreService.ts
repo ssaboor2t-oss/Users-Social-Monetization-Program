@@ -3,7 +3,10 @@ import {
   collection,
   deleteDoc,
   doc,
+  DocumentData,
+  DocumentSnapshot,
   getDoc,
+  getDocFromServer,
   getDocs,
   increment,
   limit,
@@ -1833,23 +1836,64 @@ export async function checkAccountBlockStatusForAuth(params: {
     ]),
   ]);
 
-  const userDoc =
-    uRes.status === 'fulfilled' && uRes.value && uRes.value.exists()
-      ? (uRes.value.data() as Record<string, unknown>)
-      : null;
-  const accountDoc =
-    aRes.status === 'fulfilled' && aRes.value && aRes.value.exists()
-      ? (aRes.value.data() as Record<string, unknown>)
-      : null;
+  const uSnap = uRes.status === 'fulfilled' && uRes.value && uRes.value.exists() ? uRes.value : null;
+  const aSnap = aRes.status === 'fulfilled' && aRes.value && aRes.value.exists() ? aRes.value : null;
 
-  const shadowDocs: Array<Record<string, unknown>> = [];
+  const userDoc = uSnap ? (uSnap.data() as Record<string, unknown>) : null;
+  const accountDoc = aSnap ? (aSnap.data() as Record<string, unknown>) : null;
+
+  const shadowSnaps: Array<{ snap: DocumentSnapshot<DocumentData>; docData: Record<string, unknown> }> = [];
   for (const r of shadowResults) {
     if (r.status === 'fulfilled' && r.value && r.value.exists()) {
-      shadowDocs.push(r.value.data() as Record<string, unknown>);
+      shadowSnaps.push({ snap: r.value, docData: r.value.data() as Record<string, unknown> });
     }
   }
 
-  return resolveAccountSuspensionState({ userDoc, accountDoc, shadowDocs });
+  const initialRes = resolveAccountSuspensionState({
+    userDoc,
+    accountDoc,
+    shadowDocs: shadowSnaps.map((s) => s.docData),
+  });
+
+  const anyFromCache =
+    (uSnap && uSnap.metadata.fromCache) ||
+    (aSnap && aSnap.metadata.fromCache) ||
+    shadowSnaps.some((s) => s.snap.metadata.fromCache);
+
+  if (initialRes.isBlocked && anyFromCache) {
+    const [uServerRes, aServerRes, ...serverShadowResults] = await Promise.allSettled([
+      cleanUid ? getDocFromServer(doc(db, 'users', cleanUid)) : Promise.resolve(null),
+      cleanUid ? getDocFromServer(doc(db, 'userAccounts', cleanUid)) : Promise.resolve(null),
+      ...shadowIds.flatMap((sId) => [
+        getDocFromServer(doc(db, 'users', sId)),
+        getDocFromServer(doc(db, 'userAccounts', sId)),
+      ]),
+    ]);
+
+    const serverUserDoc =
+      uServerRes.status === 'fulfilled' && uServerRes.value && uServerRes.value.exists()
+        ? (uServerRes.value.data() as Record<string, unknown>)
+        : null;
+    const serverAccountDoc =
+      aServerRes.status === 'fulfilled' && aServerRes.value && aServerRes.value.exists()
+        ? (aServerRes.value.data() as Record<string, unknown>)
+        : null;
+
+    const serverShadowDocs: Array<Record<string, unknown>> = [];
+    for (const r of serverShadowResults) {
+      if (r.status === 'fulfilled' && r.value && r.value.exists()) {
+        serverShadowDocs.push(r.value.data() as Record<string, unknown>);
+      }
+    }
+
+    return resolveAccountSuspensionState({
+      userDoc: serverUserDoc,
+      accountDoc: serverAccountDoc,
+      shadowDocs: serverShadowDocs,
+    });
+  }
+
+  return initialRes;
 }
 
 export interface CanonicalSyncAndMergeParams {
@@ -1944,14 +1988,11 @@ export async function syncAndMergeCanonicalUserAccount(
     ]),
   ]);
 
-  const canonUser =
-    canonUserRes.status === 'fulfilled' && canonUserRes.value.exists()
-      ? (canonUserRes.value.data() as Record<string, unknown>)
-      : null;
-  const canonAcc =
-    canonAccRes.status === 'fulfilled' && canonAccRes.value.exists()
-      ? (canonAccRes.value.data() as Record<string, unknown>)
-      : null;
+  const canonUserSnap = canonUserRes.status === 'fulfilled' && canonUserRes.value.exists() ? canonUserRes.value : null;
+  const canonAccSnap = canonAccRes.status === 'fulfilled' && canonAccRes.value.exists() ? canonAccRes.value : null;
+
+  const canonUser = canonUserSnap ? (canonUserSnap.data() as Record<string, unknown>) : null;
+  const canonAcc = canonAccSnap ? (canonAccSnap.data() as Record<string, unknown>) : null;
   const canonWallet =
     canonWalletRes.status === 'fulfilled' && canonWalletRes.value.exists()
       ? (canonWalletRes.value.data() as Record<string, unknown>)
@@ -1959,6 +2000,8 @@ export async function syncAndMergeCanonicalUserAccount(
 
   interface ShadowRecordBundle {
     shadowId: string;
+    userSnap: DocumentSnapshot<DocumentData> | null;
+    accSnap: DocumentSnapshot<DocumentData> | null;
     userDoc: Record<string, unknown> | null;
     accDoc: Record<string, unknown> | null;
     walletDoc: Record<string, unknown> | null;
@@ -1972,14 +2015,10 @@ export async function syncAndMergeCanonicalUserAccount(
     const aR = shadowReads[base + 1];
     const wR = shadowReads[base + 2];
     const lwR = shadowReads[base + 3];
-    const uDoc =
-      uR?.status === 'fulfilled' && uR.value.exists()
-        ? (uR.value.data() as Record<string, unknown>)
-        : null;
-    const aDoc =
-      aR?.status === 'fulfilled' && aR.value.exists()
-        ? (aR.value.data() as Record<string, unknown>)
-        : null;
+    const uSnap = uR?.status === 'fulfilled' && uR.value.exists() ? uR.value : null;
+    const aSnap = aR?.status === 'fulfilled' && aR.value.exists() ? aR.value : null;
+    const uDoc = uSnap ? (uSnap.data() as Record<string, unknown>) : null;
+    const aDoc = aSnap ? (aSnap.data() as Record<string, unknown>) : null;
     const wDoc =
       wR?.status === 'fulfilled' && wR.value.exists()
         ? (wR.value.data() as Record<string, unknown>)
@@ -1991,6 +2030,8 @@ export async function syncAndMergeCanonicalUserAccount(
     if (uDoc || aDoc || wDoc || lwDoc) {
       shadowBundles.push({
         shadowId: firestoreShadowIds[i],
+        userSnap: uSnap,
+        accSnap: aSnap,
         userDoc: uDoc,
         accDoc: aDoc,
         walletDoc: wDoc,
@@ -2000,11 +2041,47 @@ export async function syncAndMergeCanonicalUserAccount(
   }
 
   const shadowAccountDocs = shadowBundles.flatMap((b) => [b.userDoc, b.accDoc]).filter(Boolean);
-  const blockResolution = resolveAccountSuspensionState({
+  let blockResolution = resolveAccountSuspensionState({
     userDoc: canonUser,
     accountDoc: canonAcc,
     shadowDocs: shadowAccountDocs,
   });
+
+  const anyCanonicalOrShadowFromCache =
+    (canonUserSnap && canonUserSnap.metadata.fromCache) ||
+    (canonAccSnap && canonAccSnap.metadata.fromCache) ||
+    shadowBundles.some((b) => (b.userSnap && b.userSnap.metadata.fromCache) || (b.accSnap && b.accSnap.metadata.fromCache));
+
+  if (blockResolution.isBlocked && anyCanonicalOrShadowFromCache) {
+    const [serverUserRes, serverAccRes, ...serverShadowReads] = await Promise.allSettled([
+      getDocFromServer(userRef),
+      getDocFromServer(accRef),
+      ...firestoreShadowIds.flatMap((sId) => [
+        getDocFromServer(doc(db, 'users', sId)),
+        getDocFromServer(doc(db, 'userAccounts', sId)),
+      ]),
+    ]);
+
+    const sUser =
+      serverUserRes.status === 'fulfilled' && serverUserRes.value.exists()
+        ? (serverUserRes.value.data() as Record<string, unknown>)
+        : null;
+    const sAcc =
+      serverAccRes.status === 'fulfilled' && serverAccRes.value.exists()
+        ? (serverAccRes.value.data() as Record<string, unknown>)
+        : null;
+    const sShadowDocs: Array<Record<string, unknown>> = [];
+    for (const r of serverShadowReads) {
+      if (r.status === 'fulfilled' && r.value && r.value.exists()) {
+        sShadowDocs.push(r.value.data() as Record<string, unknown>);
+      }
+    }
+    blockResolution = resolveAccountSuspensionState({
+      userDoc: sUser,
+      accountDoc: sAcc,
+      shadowDocs: sShadowDocs,
+    });
+  }
 
   const canonKyc = storage.getUserKycProfile(uid);
   const shadowKycs = candidateShadowIds
