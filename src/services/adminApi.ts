@@ -1,5 +1,10 @@
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { auth, db } from '../firebase';
+import { doc, getDoc, serverTimestamp } from 'firebase/firestore';
+import {
+  auth,
+  db,
+  safeSetDoc as setDoc,
+  safeUpdateDoc as updateDoc,
+} from '../firebase';
 import {
   DEFAULT_SUPPORT_INFO,
   SupportInfo,
@@ -315,7 +320,7 @@ export async function syncAdminUserPresence(payload: {
           status: 'active',
           isBlocked: false,
           platform: clientPlatform,
-          deviceId: payload.deviceId || undefined,
+          ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
           isOnline: true,
           lastLoginAt: serverTimestamp(),
           lastActiveAt: serverTimestamp(),

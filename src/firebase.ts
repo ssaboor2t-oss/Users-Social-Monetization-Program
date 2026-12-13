@@ -6,13 +6,25 @@ import {
   setPersistence,
 } from 'firebase/auth';
 import {
+  addDoc,
+  CollectionReference,
   doc,
+  DocumentData,
+  DocumentReference,
   Firestore,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  PartialWithFieldValue,
   persistentLocalCache,
   persistentMultipleTabManager,
+  setDoc,
+  SetOptions,
+  UpdateData,
+  updateDoc,
+  WithFieldValue,
+  WriteBatch,
+  writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -27,6 +39,7 @@ function createFirestoreInstance(): Firestore {
     return initializeFirestore(
       app,
       {
+        experimentalAutoDetectLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -41,6 +54,103 @@ function createFirestoreInstance(): Firestore {
 export const db: Firestore = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+export function cleanFirestoreValue<T>(value: T): T {
+  if (value === undefined || value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const cleaned = value
+      .filter((item) => item !== undefined)
+      .map((item) => cleanFirestoreValue(item));
+    return cleaned as unknown as T;
+  }
+  if (!isPlainObject(value)) {
+    // Preserve Firestore sentinels (serverTimestamp, increment, arrayUnion, Timestamp, Date, etc.)
+    return value;
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (val !== undefined) {
+      result[key] = cleanFirestoreValue(val);
+    }
+  }
+  return result as T;
+}
+
+export function stripUndefinedFields<T extends Record<string, unknown>>(data: T): T {
+  return cleanFirestoreValue(data);
+}
+
+export function safeSetDoc<AppModelType, DbModelType extends DocumentData>(
+  reference: DocumentReference<AppModelType, DbModelType>,
+  data: WithFieldValue<AppModelType> | PartialWithFieldValue<AppModelType>,
+  options?: SetOptions
+): Promise<void> {
+  const sanitized = cleanFirestoreValue(data);
+  return options
+    ? setDoc(reference, sanitized as PartialWithFieldValue<AppModelType>, options)
+    : setDoc(reference, sanitized as WithFieldValue<AppModelType>);
+}
+
+export function safeUpdateDoc<AppModelType, DbModelType extends DocumentData>(
+  reference: DocumentReference<AppModelType, DbModelType>,
+  data: UpdateData<DbModelType>
+): Promise<void> {
+  const sanitized = cleanFirestoreValue(data);
+  return updateDoc(reference, sanitized);
+}
+
+export function safeAddDoc<AppModelType, DbModelType extends DocumentData>(
+  reference: CollectionReference<AppModelType, DbModelType>,
+  data: WithFieldValue<AppModelType>
+): Promise<DocumentReference<AppModelType, DbModelType>> {
+  const sanitized = cleanFirestoreValue(data);
+  return addDoc(reference, sanitized);
+}
+
+export function safeWriteBatch(firestoreInstance: Firestore = db): WriteBatch {
+  const batch = writeBatch(firestoreInstance);
+  const originalSet = batch.set.bind(batch);
+  const originalUpdate = batch.update.bind(batch);
+
+  batch.set = ((
+    documentRef: DocumentReference<unknown, DocumentData>,
+    data: unknown,
+    options?: SetOptions
+  ) => {
+    const sanitized = cleanFirestoreValue(data);
+    return options
+      ? originalSet(documentRef, sanitized as PartialWithFieldValue<unknown>, options)
+      : originalSet(documentRef, sanitized as WithFieldValue<unknown>);
+  }) as WriteBatch['set'];
+
+  batch.update = ((
+    documentRef: DocumentReference<unknown, DocumentData>,
+    dataOrField: unknown,
+    ...more: unknown[]
+  ) => {
+    if (isPlainObject(dataOrField)) {
+      return originalUpdate(
+        documentRef,
+        cleanFirestoreValue(dataOrField) as UpdateData<DocumentData>
+      );
+    }
+    return (originalUpdate as (...args: unknown[]) => WriteBatch)(
+      documentRef,
+      dataOrField,
+      ...more
+    );
+  }) as WriteBatch['update'];
+
+  return batch;
+}
 
 export const authPersistenceReady: Promise<void> = setPersistence(
   auth,

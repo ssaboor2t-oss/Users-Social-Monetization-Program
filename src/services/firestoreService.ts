@@ -1,5 +1,4 @@
 import {
-  addDoc,
   arrayUnion,
   collection,
   deleteDoc,
@@ -11,14 +10,20 @@ import {
   onSnapshot,
   query,
   serverTimestamp,
-  setDoc,
   Timestamp,
   Unsubscribe,
-  updateDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  safeAddDoc as addDoc,
+  safeSetDoc as setDoc,
+  safeUpdateDoc as updateDoc,
+  safeWriteBatch as writeBatch,
+} from '../firebase';
 import { currentPktDateString, safeNum, safeStr, sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
 import {

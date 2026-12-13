@@ -10,14 +10,19 @@ import {
   orderBy,
   query,
   serverTimestamp,
-  setDoc,
   Timestamp,
   Unsubscribe,
-  updateDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  safeSetDoc as setDoc,
+  safeUpdateDoc as updateDoc,
+  safeWriteBatch as writeBatch,
+} from '../firebase';
 import { safeNum, safeStr } from '../utils/crypto';
 import {
   AppNotification,

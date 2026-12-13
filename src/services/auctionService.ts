@@ -9,14 +9,17 @@ import {
   orderBy,
   query,
   serverTimestamp,
-  setDoc,
   Timestamp,
   Unsubscribe,
-  updateDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
-import { auth, db } from '../firebase';
+import {
+  auth,
+  db,
+  safeSetDoc as setDoc,
+  safeUpdateDoc as updateDoc,
+  safeWriteBatch as writeBatch,
+} from '../firebase';
 import {
   AuctionBid,
   AuctionItem,
