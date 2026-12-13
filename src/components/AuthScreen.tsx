@@ -23,6 +23,11 @@ import { BackendAuthSession, KycRegistrationData, ReleaseLinksConfig } from '../
 import { formatCnicIfPossible, formatSecondsMmSs } from '../utils/crypto';
 import * as storage from '../utils/storage';
 import * as adminApi from '../services/adminApi';
+import {
+  checkAccountBlockStatusForAuth,
+  resolveBestRealUserName,
+  syncAndMergeCanonicalUserAccount,
+} from '../services/firestoreService';
 import { NativeAppDownloads } from './NativeAppDownloads';
 
 interface AuthScreenProps {
@@ -68,6 +73,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 }) => {
   const {
     signInWithGooglePopup,
+    signOutFirebase,
     syncUserSessionPresence,
     authRedirectError,
     clearAuthRedirectError,
@@ -182,14 +188,30 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setIsSigningIn(true);
     setBusyLabel('Connecting with Google...');
     try {
+      const priorSession = storage.getBackendAuthSession();
       const result = await signInWithGooglePopup();
       const fbUser = result.user;
-      const resolvedName =
-        kycIfValid?.fullName ||
-        fbUser.displayName ||
-        fbUser.email?.split('@')[0] ||
-        'Boss Member';
-      const resolvedEmail = fbUser.email || kycIfValid?.email || '';
+      const resolvedEmail = (fbUser.email || kycIfValid?.email || '').trim().toLowerCase();
+      const previousShadowUid =
+        (priorSession?.ownerUid && priorSession.ownerUid !== fbUser.uid
+          ? priorSession.ownerUid
+          : null) ||
+        (resolvedEmail ? storage.findUidByEmail(resolvedEmail) : null);
+
+      const hintName = resolveBestRealUserName(
+        [
+          kycIfValid?.fullName,
+          priorSession &&
+          priorSession.email &&
+          resolvedEmail &&
+          priorSession.email.toLowerCase() === resolvedEmail
+            ? priorSession.name
+            : null,
+          fbUser.displayName,
+        ],
+        resolvedEmail
+      );
+
       if (kycIfValid) {
         storage.saveUserKycProfile(fbUser.uid, { ...kycIfValid, email: resolvedEmail });
         if (kycIfValid.password.length >= 4) {
@@ -198,39 +220,71 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         storage.setFingerprintEnabled(fbUser.uid, kycIfValid.enableFingerprint);
       }
 
+      const mergeRes = await syncAndMergeCanonicalUserAccount({
+        fbUser,
+        hintName,
+        hintPhone: kycIfValid?.phoneNumber,
+        hintAddress: kycIfValid?.address,
+        hintCnic: kycIfValid?.cnic,
+        previousShadowUid,
+        platform: adminApi.detectClientPlatform(),
+        deviceId,
+        authProvider: 'google',
+      });
+
+      if (mergeRes.isBlocked) {
+        await signOutFirebase().catch(() => {});
+        setIsSigningIn(false);
+        setErrorMessage(
+          'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+        );
+        return;
+      }
+
+      const finalName = mergeRes.name || hintName;
+      const finalEmail = mergeRes.email || resolvedEmail;
+
       // Admin backend verification + live Firestore/Admin user presence sync
       try {
         const idToken = await fbUser.getIdToken();
         const apiAuth = await adminApi.verifyGoogleSignIn({
           idToken,
-          email: resolvedEmail,
-          name: resolvedName,
+          email: finalEmail,
+          name: finalName,
           firebaseUid: fbUser.uid,
           photoUrl: fbUser.photoURL,
           emailVerified: fbUser.emailVerified,
           referredByCode: pendingReferralCode,
+          previousShadowUid,
           deviceId,
         });
         if (apiAuth.token) {
           adminApi.setApiBearerToken(apiAuth.token);
           storage.saveBackendAuthSession({
             token: apiAuth.token,
-            userId: apiAuth.user?.userId || fbUser.uid,
-            ownerUid: apiAuth.user?.ownerUid || fbUser.uid,
-            email: resolvedEmail,
-            name: resolvedName,
+            userId: fbUser.uid,
+            ownerUid: fbUser.uid,
+            email: finalEmail,
+            name: finalName,
             role: apiAuth.user?.role || 'member',
             emailVerified: fbUser.emailVerified,
           });
         }
-      } catch {
+      } catch (verifyErr) {
+        const vMsg = verifyErr instanceof Error ? verifyErr.message : '';
+        if (vMsg.toLowerCase().includes('block/suspend')) {
+          await signOutFirebase().catch(() => {});
+          setIsSigningIn(false);
+          setErrorMessage(vMsg);
+          return;
+        }
         // Fallback smoothly to Firebase Auth session
       }
 
       void syncUserSessionPresence({
         uid: fbUser.uid,
-        email: resolvedEmail,
-        name: resolvedName,
+        email: finalEmail,
+        name: finalName,
         photoURL: fbUser.photoURL || '',
         authMethod: 'google',
       });
@@ -238,8 +292,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setIsSigningIn(false);
       onGoogleFirebaseSuccess({
         uid: fbUser.uid,
-        name: resolvedName,
-        email: resolvedEmail,
+        name: finalName,
+        email: finalEmail,
         kycData: kycIfValid,
       });
     } catch (err) {
@@ -288,6 +342,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const matchesLocked = await storage.verifySecurityPassword(lockedUid, pwd);
       const emailOk = !lockedEmail || lockedEmail.toLowerCase() === cleanEmail.toLowerCase();
       if (matchesLocked && emailOk) {
+        const blockCheck = await checkAccountBlockStatusForAuth({
+          uid: lockedUid,
+          email: cleanEmail,
+        });
+        if (blockCheck.isBlocked) {
+          setErrorMessage(
+            'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+          );
+          return;
+        }
         void syncUserSessionPresence({
           uid: lockedUid,
           email: cleanEmail,
@@ -306,10 +370,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setIsSigningIn(false);
       if (authResp.user && authResp.token) {
         const resolvedUid = authResp.user.ownerUid || authResp.user.userId;
+        const savedKyc = storage.getUserKycProfile(resolvedUid);
+        const bestName = resolveBestRealUserName(
+          [savedKyc?.fullName, authResp.user.name],
+          authResp.user.email || cleanEmail
+        );
         void syncUserSessionPresence({
           uid: resolvedUid,
           email: authResp.user.email || cleanEmail,
-          name: authResp.user.name || 'Boss Member',
+          name: bestName,
           authMethod: 'password',
         });
         onBackendAuthSuccess({
@@ -318,7 +387,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             userId: authResp.user.userId,
             ownerUid: resolvedUid,
             email: authResp.user.email || cleanEmail,
-            name: authResp.user.name || 'Boss Member',
+            name: bestName,
             role: authResp.user.role || 'member',
             emailVerified: authResp.user.emailVerified,
           },
@@ -375,10 +444,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setLoginChallengeToken(null);
         setLoginOtpCode('');
         const resolvedUid = res.user.ownerUid || res.user.userId;
+        const savedKyc = storage.getUserKycProfile(resolvedUid);
+        const bestName = resolveBestRealUserName(
+          [savedKyc?.fullName, res.user.name],
+          res.user.email || loginEmail.trim()
+        );
         void syncUserSessionPresence({
           uid: resolvedUid,
           email: res.user.email || loginEmail.trim(),
-          name: res.user.name || 'Boss Member',
+          name: bestName,
           authMethod: 'otp',
         });
         onBackendAuthSuccess({
@@ -387,7 +461,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             userId: res.user.userId,
             ownerUid: resolvedUid,
             email: res.user.email || loginEmail.trim(),
-            name: res.user.name || 'Boss Member',
+            name: bestName,
             role: res.user.role || 'member',
             emailVerified: res.user.emailVerified,
           },

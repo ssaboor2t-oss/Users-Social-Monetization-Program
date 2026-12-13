@@ -2,6 +2,7 @@ import {
   addDoc,
   arrayUnion,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -18,7 +19,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
-import { currentPktDateString, safeNum, safeStr } from '../utils/crypto';
+import { currentPktDateString, safeNum, safeStr, sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
 import {
   calculateEarnerTaskRewardPKR,
@@ -1608,6 +1609,854 @@ export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWalle
   });
 }
 
+const PLACEHOLDER_USER_NAMES = new Set([
+  '',
+  'member',
+  'boss member',
+  'boss social member',
+  'user',
+  'earner',
+  'boss earner',
+  'client',
+  'guest',
+  'demo',
+  'unknown',
+  'nameless',
+  'n/a',
+]);
+
+export function isPlaceholderUserName(raw?: unknown): boolean {
+  if (typeof raw !== 'string') return true;
+  return PLACEHOLDER_USER_NAMES.has(raw.trim().toLowerCase());
+}
+
+export function resolveBestRealUserName(
+  candidates: Array<unknown>,
+  fallbackEmail?: string | null
+): string {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const cleaned = candidate.trim().slice(0, 120);
+      if (cleaned && !isPlaceholderUserName(cleaned)) {
+        return cleaned;
+      }
+    }
+  }
+  const cleanEmail = (fallbackEmail || '').trim().toLowerCase();
+  if (cleanEmail.includes('@')) {
+    const prefix = cleanEmail.split('@')[0]?.trim().slice(0, 120);
+    if (prefix && !isPlaceholderUserName(prefix)) {
+      return prefix;
+    }
+  }
+  return 'Boss Member';
+}
+
+interface DocBlockSignal {
+  exists: boolean;
+  explicitBlocked: boolean;
+  explicitUnblocked: boolean;
+  legacySuspendedOnly: boolean;
+  explicitIsBlockedFalse: boolean;
+  updatedMs: number;
+}
+
+function parseDocUpdatedMs(raw?: Record<string, unknown> | null): number {
+  if (!raw) return 0;
+  const updatedRaw = raw.updatedAt as
+    | { toMillis?: () => number; seconds?: number }
+    | string
+    | number
+    | undefined;
+  if (updatedRaw && typeof updatedRaw === 'object') {
+    if (typeof updatedRaw.toMillis === 'function') return updatedRaw.toMillis();
+    if (typeof updatedRaw.seconds === 'number') return updatedRaw.seconds * 1000;
+  } else if (typeof updatedRaw === 'string') {
+    const parsed = Date.parse(updatedRaw);
+    if (Number.isFinite(parsed)) return parsed;
+  } else if (typeof updatedRaw === 'number' && Number.isFinite(updatedRaw)) {
+    return updatedRaw;
+  }
+  return 0;
+}
+
+function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal {
+  if (!raw) {
+    return {
+      exists: false,
+      explicitBlocked: false,
+      explicitUnblocked: false,
+      legacySuspendedOnly: false,
+      explicitIsBlockedFalse: false,
+      updatedMs: 0,
+    };
+  }
+  const status = safeStr(raw.status).trim().toLowerCase();
+  const isBlockedStatus = status === 'blocked' || status === 'suspended' || status === 'banned';
+  const isActiveStatus = status === 'active';
+  const isBlockedTrue = raw.isBlocked === true;
+  const isBlockedFalse = raw.isBlocked === false;
+  const isBannedTrue = raw.isBanned === true;
+  const isSuspendedTrue = raw.isSuspended === true;
+
+  const explicitUnblocked =
+    (isBlockedFalse && !isBlockedStatus && !isBannedTrue) ||
+    (isActiveStatus && !isBlockedTrue && !isBannedTrue);
+
+  const explicitBlocked =
+    (isBlockedTrue && !isBlockedFalse) ||
+    (isBlockedStatus && !isBlockedFalse) ||
+    isBannedTrue;
+
+  const legacySuspendedOnly = isSuspendedTrue && !explicitBlocked && !explicitUnblocked;
+
+  return {
+    exists: true,
+    explicitBlocked,
+    explicitUnblocked,
+    legacySuspendedOnly,
+    explicitIsBlockedFalse: isBlockedFalse && !isBlockedStatus && !isBannedTrue,
+    updatedMs: parseDocUpdatedMs(raw),
+  };
+}
+
+export interface AccountBlockResolution {
+  isBlocked: boolean;
+  primaryExplicitlyUnblocked: boolean;
+}
+
+export function resolveAccountSuspensionState(params: {
+  userDoc?: Record<string, unknown> | null;
+  accountDoc?: Record<string, unknown> | null;
+  shadowDocs?: Array<Record<string, unknown> | null | undefined>;
+}): AccountBlockResolution {
+  const u = getDocBlockSignal(params.userDoc);
+  const a = getDocBlockSignal(params.accountDoc);
+
+  // If primary canonical record (users/{uid} or userAccounts/{uid}) exists, evaluate it authoritatively.
+  if (u.exists || a.exists) {
+    if (u.exists) {
+      if (u.explicitBlocked) {
+        // Respect newer explicit Admin unblock on userAccounts/{uid} if it has isBlocked === false
+        if (a.explicitIsBlockedFalse && a.updatedMs > u.updatedMs) {
+          return { isBlocked: false, primaryExplicitlyUnblocked: true };
+        }
+        return { isBlocked: true, primaryExplicitlyUnblocked: false };
+      }
+
+      if (u.explicitUnblocked) {
+        if (u.explicitIsBlockedFalse) {
+          return { isBlocked: false, primaryExplicitlyUnblocked: true };
+        }
+        // Only defer to userAccounts block if userAccounts was blocked strictly more recently (>1.5s)
+        if (a.explicitBlocked && a.updatedMs > u.updatedMs + 1500) {
+          return { isBlocked: true, primaryExplicitlyUnblocked: false };
+        }
+        return { isBlocked: false, primaryExplicitlyUnblocked: true };
+      }
+
+      if (u.legacySuspendedOnly) {
+        if (a.explicitUnblocked) {
+          return { isBlocked: false, primaryExplicitlyUnblocked: true };
+        }
+        return { isBlocked: true, primaryExplicitlyUnblocked: false };
+      }
+
+      // u exists with neither explicit block nor explicit unblock: defer to userAccounts/{uid}
+      if (a.exists) {
+        if (a.explicitBlocked || a.legacySuspendedOnly) {
+          return { isBlocked: true, primaryExplicitlyUnblocked: false };
+        }
+        return { isBlocked: false, primaryExplicitlyUnblocked: a.explicitUnblocked };
+      }
+
+      return { isBlocked: false, primaryExplicitlyUnblocked: false };
+    }
+
+    // Only userAccounts/{uid} exists
+    if (a.explicitBlocked || a.legacySuspendedOnly) {
+      return { isBlocked: true, primaryExplicitlyUnblocked: false };
+    }
+    return { isBlocked: false, primaryExplicitlyUnblocked: a.explicitUnblocked };
+  }
+
+  // Fallback to linked shadow usr_... docs ONLY when no canonical primary doc exists yet
+  const shadows = (params.shadowDocs || [])
+    .map((d) => getDocBlockSignal(d))
+    .filter((s) => s.exists);
+  if (shadows.length === 0) {
+    return { isBlocked: false, primaryExplicitlyUnblocked: false };
+  }
+  const hasExplicitShadowUnblock = shadows.some((s) => s.explicitIsBlockedFalse || s.explicitUnblocked);
+  const newestUnblockMs = Math.max(
+    0,
+    ...shadows.filter((s) => s.explicitUnblocked).map((s) => s.updatedMs)
+  );
+  const hasBlockingShadow = shadows.some(
+    (s) =>
+      (s.explicitBlocked || s.legacySuspendedOnly) &&
+      (!hasExplicitShadowUnblock || s.updatedMs > newestUnblockMs + 1500)
+  );
+  return {
+    isBlocked: hasBlockingShadow,
+    primaryExplicitlyUnblocked: hasExplicitShadowUnblock && !hasBlockingShadow,
+  };
+}
+
+export async function checkAccountBlockStatusForAuth(params: {
+  uid?: string | null;
+  email?: string | null;
+}): Promise<{ isBlocked: boolean; primaryExplicitlyUnblocked: boolean }> {
+  const cleanEmail = (params.email || auth.currentUser?.email || '').trim().toLowerCase();
+  const cleanUid = (params.uid || auth.currentUser?.uid || '').trim();
+  if (!cleanUid && !cleanEmail) {
+    return { isBlocked: false, primaryExplicitlyUnblocked: false };
+  }
+
+  const emailShadowUid = cleanEmail ? `usr_${(await sha256String(cleanEmail)).slice(0, 20)}` : '';
+  const legacyShadowUid = cleanUid && !cleanUid.startsWith('usr_') ? `usr_${cleanUid}` : '';
+  const shadowIds = Array.from(
+    new Set([emailShadowUid, legacyShadowUid].filter((id) => Boolean(id) && id !== cleanUid))
+  );
+
+  const [uRes, aRes, ...shadowResults] = await Promise.allSettled([
+    cleanUid ? getDoc(doc(db, 'users', cleanUid)) : Promise.resolve(null),
+    cleanUid ? getDoc(doc(db, 'userAccounts', cleanUid)) : Promise.resolve(null),
+    ...shadowIds.flatMap((sId) => [
+      getDoc(doc(db, 'users', sId)),
+      getDoc(doc(db, 'userAccounts', sId)),
+    ]),
+  ]);
+
+  const userDoc =
+    uRes.status === 'fulfilled' && uRes.value && uRes.value.exists()
+      ? (uRes.value.data() as Record<string, unknown>)
+      : null;
+  const accountDoc =
+    aRes.status === 'fulfilled' && aRes.value && aRes.value.exists()
+      ? (aRes.value.data() as Record<string, unknown>)
+      : null;
+
+  const shadowDocs: Array<Record<string, unknown>> = [];
+  for (const r of shadowResults) {
+    if (r.status === 'fulfilled' && r.value && r.value.exists()) {
+      shadowDocs.push(r.value.data() as Record<string, unknown>);
+    }
+  }
+
+  return resolveAccountSuspensionState({ userDoc, accountDoc, shadowDocs });
+}
+
+export interface CanonicalSyncAndMergeParams {
+  fbUser: {
+    uid: string;
+    email?: string | null;
+    displayName?: string | null;
+    photoURL?: string | null;
+    emailVerified?: boolean;
+  };
+  hintName?: string | null;
+  hintPhone?: string | null;
+  hintAddress?: string | null;
+  hintCnic?: string | null;
+  previousShadowUid?: string | null;
+  platform?: 'android_apk' | 'windows_exe' | 'web';
+  deviceId?: string;
+  authProvider?: 'google' | 'gmail_otp';
+}
+
+export interface CanonicalSyncAndMergeResult {
+  uid: string;
+  email: string;
+  name: string;
+  phone: string;
+  walletBalancePKR: number;
+  isBlocked: boolean;
+  mergedShadowCount: number;
+}
+
+export async function syncAndMergeCanonicalUserAccount(
+  params: CanonicalSyncAndMergeParams
+): Promise<CanonicalSyncAndMergeResult> {
+  const uid = params.fbUser.uid;
+  const cleanEmail = (
+    params.fbUser.email ||
+    auth.currentUser?.email ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const safeEmail = cleanEmail || 'user@gmail.com';
+  const fallbackName = resolveBestRealUserName(
+    [params.hintName, params.fbUser.displayName],
+    cleanEmail
+  );
+
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid || params.fbUser.emailVerified === false) {
+    return {
+      uid,
+      email: safeEmail,
+      name: fallbackName,
+      phone: (params.hintPhone || '').trim(),
+      walletBalancePKR: 0,
+      isBlocked: false,
+      mergedShadowCount: 0,
+    };
+  }
+
+  const deviceId = (params.deviceId || storage.getOrCreateDeviceId()).slice(0, 128);
+  const platform = params.platform || 'web';
+  const authProvider = params.authProvider || 'google';
+  const lastLoginAt = new Date().toISOString().slice(0, 64);
+
+  const emailShadowUid = cleanEmail ? `usr_${(await sha256String(cleanEmail)).slice(0, 20)}` : '';
+  const legacyShadowUid = `usr_${uid}`;
+  const mappedLocalUid = cleanEmail ? storage.findUidByEmail(cleanEmail) : null;
+  const prevShadow = params.previousShadowUid?.trim() || null;
+
+  const candidateShadowIds = Array.from(
+    new Set(
+      [emailShadowUid, legacyShadowUid, mappedLocalUid, prevShadow].filter(
+        (id): id is string => Boolean(id) && id !== uid
+      )
+    )
+  );
+  const firestoreShadowIds = candidateShadowIds.filter((id) => /^usr_[a-zA-Z0-9_-]+$/.test(id));
+
+  const userRef = doc(db, 'users', uid);
+  const accRef = doc(db, 'userAccounts', uid);
+  const walletRef = doc(db, 'userWallets', uid);
+
+  const [canonUserRes, canonAccRes, canonWalletRes, ...shadowReads] = await Promise.allSettled([
+    getDoc(userRef),
+    getDoc(accRef),
+    getDoc(walletRef),
+    ...firestoreShadowIds.flatMap((sId) => [
+      getDoc(doc(db, 'users', sId)),
+      getDoc(doc(db, 'userAccounts', sId)),
+      getDoc(doc(db, 'userWallets', sId)),
+      getDoc(doc(db, 'wallets', sId)),
+    ]),
+  ]);
+
+  const canonUser =
+    canonUserRes.status === 'fulfilled' && canonUserRes.value.exists()
+      ? (canonUserRes.value.data() as Record<string, unknown>)
+      : null;
+  const canonAcc =
+    canonAccRes.status === 'fulfilled' && canonAccRes.value.exists()
+      ? (canonAccRes.value.data() as Record<string, unknown>)
+      : null;
+  const canonWallet =
+    canonWalletRes.status === 'fulfilled' && canonWalletRes.value.exists()
+      ? (canonWalletRes.value.data() as Record<string, unknown>)
+      : null;
+
+  interface ShadowRecordBundle {
+    shadowId: string;
+    userDoc: Record<string, unknown> | null;
+    accDoc: Record<string, unknown> | null;
+    walletDoc: Record<string, unknown> | null;
+    legacyWalletDoc: Record<string, unknown> | null;
+  }
+
+  const shadowBundles: ShadowRecordBundle[] = [];
+  for (let i = 0; i < firestoreShadowIds.length; i += 1) {
+    const base = i * 4;
+    const uR = shadowReads[base];
+    const aR = shadowReads[base + 1];
+    const wR = shadowReads[base + 2];
+    const lwR = shadowReads[base + 3];
+    const uDoc =
+      uR?.status === 'fulfilled' && uR.value.exists()
+        ? (uR.value.data() as Record<string, unknown>)
+        : null;
+    const aDoc =
+      aR?.status === 'fulfilled' && aR.value.exists()
+        ? (aR.value.data() as Record<string, unknown>)
+        : null;
+    const wDoc =
+      wR?.status === 'fulfilled' && wR.value.exists()
+        ? (wR.value.data() as Record<string, unknown>)
+        : null;
+    const lwDoc =
+      lwR?.status === 'fulfilled' && lwR.value.exists()
+        ? (lwR.value.data() as Record<string, unknown>)
+        : null;
+    if (uDoc || aDoc || wDoc || lwDoc) {
+      shadowBundles.push({
+        shadowId: firestoreShadowIds[i],
+        userDoc: uDoc,
+        accDoc: aDoc,
+        walletDoc: wDoc,
+        legacyWalletDoc: lwDoc,
+      });
+    }
+  }
+
+  const shadowAccountDocs = shadowBundles.flatMap((b) => [b.userDoc, b.accDoc]).filter(Boolean);
+  const blockResolution = resolveAccountSuspensionState({
+    userDoc: canonUser,
+    accountDoc: canonAcc,
+    shadowDocs: shadowAccountDocs,
+  });
+
+  const canonKyc = storage.getUserKycProfile(uid);
+  const shadowKycs = candidateShadowIds
+    .map((id) => storage.getUserKycProfile(id))
+    .filter((k): k is NonNullable<typeof k> => Boolean(k));
+  const storedUser = storage.getUser();
+  const storedUserMatchingEmail =
+    storedUser && cleanEmail && storedUser.identifier.toLowerCase() === cleanEmail
+      ? storedUser.name
+      : null;
+
+  const firstNonEmpty = (...vals: Array<unknown>): string => {
+    for (const v of vals) {
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
+  };
+
+  const bestName = resolveBestRealUserName(
+    [
+      params.hintName,
+      ...shadowKycs.map((k) => k.fullName),
+      canonKyc?.fullName,
+      canonUser?.name,
+      canonAcc?.name,
+      canonWallet?.userName,
+      ...shadowBundles.flatMap((b) => [b.userDoc?.name, b.accDoc?.name, b.walletDoc?.userName]),
+      params.fbUser.displayName,
+      storedUserMatchingEmail,
+    ],
+    safeEmail
+  );
+
+  const bestPhone = firstNonEmpty(
+    params.hintPhone,
+    ...shadowKycs.map((k) => k.phoneNumber),
+    canonKyc?.phoneNumber,
+    canonUser?.phone,
+    canonUser?.phoneNumber,
+    canonAcc?.phone,
+    canonAcc?.phoneNumber,
+    canonWallet?.phoneNumber,
+    ...shadowBundles.flatMap((b) => [
+      b.userDoc?.phone,
+      b.userDoc?.phoneNumber,
+      b.accDoc?.phone,
+      b.accDoc?.phoneNumber,
+      b.walletDoc?.phoneNumber,
+    ])
+  ).slice(0, 30);
+
+  const bestAddress = firstNonEmpty(
+    params.hintAddress,
+    ...shadowKycs.map((k) => k.address),
+    canonKyc?.address,
+    canonWallet?.address,
+    ...shadowBundles.map((b) => b.walletDoc?.address)
+  ).slice(0, 240);
+
+  const bestCnic = firstNonEmpty(
+    params.hintCnic,
+    ...shadowKycs.map((k) => k.cnic),
+    canonKyc?.cnic,
+    canonWallet?.cnic,
+    ...shadowBundles.map((b) => b.walletDoc?.cnic)
+  ).slice(0, 20);
+
+  const bestPhoto = (
+    params.fbUser.photoURL ||
+    safeStr(canonUser?.photoURL) ||
+    safeStr(shadowBundles[0]?.userDoc?.photoURL)
+  )
+    .trim()
+    .slice(0, 1000);
+
+  const canonWalletBal = Math.max(0, safeNum(canonWallet?.balancePKR, 0));
+  const canonUserBal = Math.max(
+    0,
+    safeNum(canonUser?.balancePKR ?? canonUser?.walletBalance ?? canonAcc?.balancePKR, 0)
+  );
+  const canonVoucherBal = Math.max(0, safeNum(canonWallet?.returnVoucherBalancePKR, 0));
+
+  if (blockResolution.isBlocked) {
+    return {
+      uid,
+      email: safeEmail,
+      name: bestName,
+      phone: bestPhone,
+      walletBalancePKR: Math.max(canonWalletBal, canonUserBal),
+      isBlocked: true,
+      mergedShadowCount: 0,
+    };
+  }
+
+  // Migrate local KYC & email mapping to canonical uid
+  if (cleanEmail) {
+    storage.mapEmailToUid(cleanEmail, uid);
+  }
+  if (bestPhone || bestAddress || bestCnic || shadowKycs.length > 0) {
+    storage.saveUserKycProfile(uid, {
+      fullName: bestName,
+      address: bestAddress,
+      phoneNumber: bestPhone,
+      cnic: bestCnic,
+      email: safeEmail,
+    });
+  }
+
+  // Pick a shadow source with balance > 0 for atomic transfer (when present)
+  let transferShadowId: string | null = null;
+  let transferSourceType: 'userWallets' | 'users' | null = null;
+  let transferBalancePKR = 0;
+  let transferVoucherPKR = 0;
+
+  for (const b of shadowBundles) {
+    const wBal = Math.max(0, safeNum(b.walletDoc?.balancePKR, 0));
+    const wVoucher = Math.max(0, safeNum(b.walletDoc?.returnVoucherBalancePKR, 0));
+    if (b.walletDoc && (wBal > 0 || wVoucher > 0)) {
+      transferShadowId = b.shadowId;
+      transferSourceType = 'userWallets';
+      transferBalancePKR = wBal;
+      transferVoucherPKR = wVoucher;
+      break;
+    }
+    const uBal = Math.max(0, safeNum(b.userDoc?.balancePKR ?? b.userDoc?.walletBalance, 0));
+    if (b.userDoc && uBal > 0) {
+      transferShadowId = b.shadowId;
+      transferSourceType = 'users';
+      transferBalancePKR = uBal;
+      break;
+    }
+  }
+
+  const nextCanonWalletBal = Math.round((canonWalletBal + transferBalancePKR) * 100) / 100;
+  const nextCanonUserBal = Math.round((canonUserBal + transferBalancePKR) * 100) / 100;
+  const nextCanonVoucherBal = Math.round((canonVoucherBal + transferVoucherPKR) * 100) / 100;
+
+  const emailPrefix = safeEmail.includes('@') ? safeEmail.split('@')[0]?.toLowerCase() || '' : '';
+  const shouldUpgradeName = (existingRaw?: unknown): boolean => {
+    if (typeof existingRaw !== 'string') return true;
+    const t = existingRaw.trim();
+    if (isPlaceholderUserName(t)) return true;
+    if (emailPrefix && t.toLowerCase() === emailPrefix && bestName.toLowerCase() !== emailPrefix) {
+      return true;
+    }
+    return false;
+  };
+
+  const batch = writeBatch(db);
+  const transferMeta = transferShadowId ? { mergedFromShadowUid: transferShadowId } : {};
+
+  // 1. Canonical users/{uid}
+  if (!canonUser) {
+    batch.set(userRef, {
+      uid,
+      userId: uid,
+      ownerUid: uid,
+      email: safeEmail,
+      name: bestName,
+      ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
+      photoURL: bestPhoto,
+      role: 'user',
+      isAdmin: false,
+      status: 'active',
+      isBlocked: false,
+      isSuspended: false,
+      balancePKR: transferSourceType ? nextCanonUserBal : 0,
+      walletBalance: transferSourceType ? nextCanonUserBal : 0,
+      returnVoucherBalancePKR: 0,
+      goldenCardDiscountPct: 0,
+      goldenCardShoppingLimitPKR: 0,
+      platform,
+      deviceId,
+      isOnline: true,
+      accountType: 'both',
+      authProvider,
+      emailVerified: true,
+      ...transferMeta,
+      lastLoginAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    const userPatch: Record<string, unknown> = {
+      uid,
+      userId: uid,
+      ownerUid: uid,
+      platform,
+      deviceId,
+      isOnline: true,
+      emailVerified: true,
+      lastLoginAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (shouldUpgradeName(canonUser.name)) {
+      userPatch.name = bestName;
+    }
+    if (!safeStr(canonUser.email).trim() || (cleanEmail && safeStr(canonUser.email).trim().toLowerCase() !== cleanEmail)) {
+      userPatch.email = safeEmail;
+    }
+    if (bestPhone && !safeStr(canonUser.phone || canonUser.phoneNumber).trim()) {
+      userPatch.phone = bestPhone;
+      userPatch.phoneNumber = bestPhone;
+    }
+    if (bestPhoto && !safeStr(canonUser.photoURL).trim()) {
+      userPatch.photoURL = bestPhoto;
+    }
+    if (!safeStr(canonUser.status).trim()) {
+      userPatch.status = 'active';
+      userPatch.isBlocked = false;
+    } else if (
+      blockResolution.primaryExplicitlyUnblocked &&
+      (canonUser.isBlocked === true ||
+        ['blocked', 'suspended', 'banned'].includes(safeStr(canonUser.status).toLowerCase()))
+    ) {
+      userPatch.isBlocked = false;
+      userPatch.status = 'active';
+    }
+    if (transferShadowId && transferBalancePKR > 0) {
+      userPatch.mergedFromShadowUid = transferShadowId;
+      userPatch.balancePKR = nextCanonUserBal;
+      userPatch.walletBalance = nextCanonUserBal;
+    }
+    batch.update(userRef, userPatch);
+  }
+
+  // 2. Canonical userAccounts/{uid}
+  if (!canonAcc) {
+    batch.set(accRef, {
+      userId: uid,
+      ownerUid: uid,
+      email: safeEmail,
+      name: bestName,
+      ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
+      photoURL: bestPhoto,
+      role: 'user',
+      isAdmin: false,
+      status: 'active',
+      isBlocked: false,
+      isSuspended: false,
+      balancePKR: transferSourceType ? nextCanonUserBal : 0,
+      walletBalance: transferSourceType ? nextCanonUserBal : 0,
+      returnVoucherBalancePKR: 0,
+      goldenCardDiscountPct: 0,
+      goldenCardShoppingLimitPKR: 0,
+      platform,
+      deviceId,
+      isOnline: true,
+      accountType: 'both',
+      authProvider,
+      emailVerified: true,
+      ...transferMeta,
+      lastLoginAt,
+      lastActiveAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    const accPatch: Record<string, unknown> = {
+      userId: uid,
+      ownerUid: uid,
+      platform,
+      deviceId,
+      isOnline: true,
+      emailVerified: true,
+      lastLoginAt,
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (shouldUpgradeName(canonAcc.name)) {
+      accPatch.name = bestName;
+    }
+    if (!safeStr(canonAcc.email).trim() || (cleanEmail && safeStr(canonAcc.email).trim().toLowerCase() !== cleanEmail)) {
+      accPatch.email = safeEmail;
+    }
+    if (bestPhone && !safeStr(canonAcc.phone || canonAcc.phoneNumber).trim()) {
+      accPatch.phone = bestPhone;
+      accPatch.phoneNumber = bestPhone;
+    }
+    if (!safeStr(canonAcc.status).trim()) {
+      accPatch.status = 'active';
+      accPatch.isBlocked = false;
+    } else if (
+      blockResolution.primaryExplicitlyUnblocked &&
+      (canonAcc.isBlocked === true ||
+        ['blocked', 'suspended', 'banned'].includes(safeStr(canonAcc.status).toLowerCase()))
+    ) {
+      accPatch.isBlocked = false;
+      accPatch.status = 'active';
+    }
+    if (transferShadowId && transferBalancePKR > 0) {
+      accPatch.mergedFromShadowUid = transferShadowId;
+      accPatch.balancePKR = nextCanonUserBal;
+      accPatch.walletBalance = nextCanonUserBal;
+    }
+    batch.update(accRef, accPatch);
+  }
+
+  // 3. Canonical userWallets/{uid}
+  if (!canonWallet) {
+    const defaultCode = `BOSS-${uid.slice(-6).toUpperCase()}`;
+    const todayDate = currentPktDateString();
+    batch.set(walletRef, {
+      userId: uid,
+      ownerUid: uid,
+      userName: bestName,
+      userEmail: safeEmail,
+      phoneNumber: bestPhone,
+      address: bestAddress,
+      cnic: bestCnic,
+      deviceId,
+      referralCode: defaultCode,
+      balancePKR: transferSourceType === 'userWallets' ? nextCanonWalletBal : 0,
+      pendingBalancePKR: 0,
+      pendingEarningsPKR: 0,
+      totalEarnedPKR: 0,
+      returnVoucherBalancePKR: transferSourceType === 'userWallets' ? nextCanonVoucherBal : 0,
+      approvedTasksCount: 0,
+      pendingTasksCount: 0,
+      rejectedTasksCount: 0,
+      todayCompletedTasks: 0,
+      todayLastActiveDate: todayDate,
+      totalReferralsCount: 0,
+      activeReferees: 0,
+      referralBonusEarnedPKR: 0,
+      referralCommissionPKR: 0,
+      dailyTaskCounts: {},
+      unfollowPenaltyCount: 0,
+      penaltyFinesPKR: 0,
+      totalFinesDeductedPKR: 0,
+      hasPurchasedMin200Package: false,
+      ...(transferSourceType === 'userWallets' && transferShadowId
+        ? { mergedFromShadowUid: transferShadowId }
+        : {}),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    const walletPatch: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (shouldUpgradeName(canonWallet.userName)) {
+      walletPatch.userName = bestName;
+    }
+    if (!safeStr(canonWallet.userEmail).trim() || (cleanEmail && safeStr(canonWallet.userEmail).trim().toLowerCase() !== cleanEmail)) {
+      walletPatch.userEmail = safeEmail;
+    }
+    if (bestPhone && !safeStr(canonWallet.phoneNumber).trim()) {
+      walletPatch.phoneNumber = bestPhone;
+    }
+    if (bestAddress && !safeStr(canonWallet.address).trim()) {
+      walletPatch.address = bestAddress;
+    }
+    if (bestCnic && !safeStr(canonWallet.cnic).trim()) {
+      walletPatch.cnic = bestCnic;
+    }
+    if (transferSourceType === 'userWallets' && transferShadowId && (transferBalancePKR > 0 || transferVoucherPKR > 0)) {
+      walletPatch.mergedFromShadowUid = transferShadowId;
+      walletPatch.balancePKR = nextCanonWalletBal;
+      walletPatch.returnVoucherBalancePKR = nextCanonVoucherBal;
+    }
+    if (Object.keys(walletPatch).length > 1) {
+      batch.update(walletRef, walletPatch);
+    }
+  }
+
+  // 4. Clean up / remove duplicate usr_... shadow documents so no nameless "Member" remains
+  const shadowCleanupRefs: Array<{ collection: string; id: string }> = [];
+  for (const b of shadowBundles) {
+    if (b.userDoc) shadowCleanupRefs.push({ collection: 'users', id: b.shadowId });
+    if (b.accDoc) shadowCleanupRefs.push({ collection: 'userAccounts', id: b.shadowId });
+    if (b.walletDoc) shadowCleanupRefs.push({ collection: 'userWallets', id: b.shadowId });
+    if (b.legacyWalletDoc) shadowCleanupRefs.push({ collection: 'wallets', id: b.shadowId });
+  }
+  for (const item of shadowCleanupRefs) {
+    batch.delete(doc(db, item.collection, item.id));
+  }
+
+  let mergedShadowCount = 0;
+  try {
+    await batch.commit();
+    mergedShadowCount = shadowBundles.length;
+  } catch {
+    // Fallback to safe individual canonical heal + shadow cleanup/heal if batch had any partial rule mismatch
+    await Promise.allSettled([
+      setDoc(
+        userRef,
+        {
+          uid,
+          userId: uid,
+          ownerUid: uid,
+          email: safeEmail,
+          name: bestName,
+          ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
+          ...(bestPhoto ? { photoURL: bestPhoto } : {}),
+          platform,
+          deviceId,
+          isOnline: true,
+          emailVerified: true,
+          lastLoginAt: serverTimestamp(),
+          lastActiveAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+      setDoc(
+        accRef,
+        {
+          userId: uid,
+          ownerUid: uid,
+          email: safeEmail,
+          name: bestName,
+          ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
+          platform,
+          deviceId,
+          isOnline: true,
+          emailVerified: true,
+          lastLoginAt,
+          lastActiveAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+    ]);
+
+    for (const item of shadowCleanupRefs) {
+      try {
+        await deleteDoc(doc(db, item.collection, item.id));
+        mergedShadowCount += 1;
+      } catch {
+        // Fallback: heal & unblock shadow doc so it never stays nameless or falsely blocked
+        await updateDoc(doc(db, item.collection, item.id), {
+          isBlocked: false,
+          status: 'active',
+          mergedToUid: uid,
+          ...(item.collection === 'userWallets' || item.collection === 'wallets'
+            ? { userName: bestName, userEmail: safeEmail }
+            : { name: bestName, email: safeEmail }),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
+  }
+
+  return {
+    uid,
+    email: safeEmail,
+    name: bestName,
+    phone: bestPhone,
+    walletBalancePKR: Math.max(nextCanonWalletBal, nextCanonUserBal),
+    isBlocked: false,
+    mergedShadowCount,
+  };
+}
+
 export function observeUserAccount(ownerUid: string, onData: (account: FsUserAccount | null) => void): Unsubscribe {
   return createVisibilityAwareObserver(() => {
     if (!isCloudUserVerified(ownerUid)) {
@@ -1621,8 +2470,21 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
         onData(null);
         return;
       }
-      const primary = accRaw || userRaw || {};
-      const secondary = userRaw || accRaw || {};
+      const primary = userRaw || accRaw || {};
+      const secondary = accRaw || userRaw || {};
+      const blockResolution = resolveAccountSuspensionState({
+        userDoc: userRaw,
+        accountDoc: accRaw,
+      });
+      const resolvedEmail = safeStr(
+        primary.email || secondary.email || auth.currentUser?.email
+      )
+        .trim()
+        .toLowerCase();
+      const resolvedName = resolveBestRealUserName(
+        [primary.name, secondary.name, auth.currentUser?.displayName],
+        resolvedEmail
+      );
       const freeEnabled =
         Boolean(userRaw?.freeMonetizationEnabled) || Boolean(accRaw?.freeMonetizationEnabled);
       const rawLimit =
@@ -1635,17 +2497,13 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
         id: ownerUid,
         ownerUid: safeStr(primary.ownerUid || secondary.ownerUid, ownerUid),
         userId: safeStr(primary.userId || secondary.userId, ownerUid),
-        email: safeStr(primary.email || secondary.email),
-        name: safeStr(primary.name || secondary.name),
+        email: resolvedEmail,
+        name: resolvedName,
         role: safeStr(primary.role || secondary.role, 'user'),
         accountType: safeStr(primary.accountType || secondary.accountType, 'both'),
         authProvider: safeStr(primary.authProvider || secondary.authProvider, 'google'),
         emailVerified: Boolean(primary.emailVerified || secondary.emailVerified),
-        isSuspended:
-          Boolean(accRaw?.isSuspended) ||
-          Boolean(accRaw?.isBlocked) ||
-          Boolean(userRaw?.isSuspended) ||
-          Boolean(userRaw?.isBlocked),
+        isSuspended: blockResolution.isBlocked,
         freeMonetizationEnabled: freeEnabled,
         freePackageLimit: rawLimit,
         totalSpentPKR: Math.max(
@@ -1709,8 +2567,14 @@ export async function upsertUserAccount(params: {
   if (userAccountsPermissionDenied || !isCloudUserVerified()) return;
   const uid = requireVerifiedUid();
   const docRef = doc(db, 'userAccounts', uid);
-  const safeEmail = (params.email.trim() || auth.currentUser?.email || 'user@gmail.com').slice(0, 160);
-  const safeName = (params.name.trim() || safeEmail.split('@')[0] || 'Boss Member').slice(0, 120);
+  const safeEmail = (params.email.trim() || auth.currentUser?.email || 'user@gmail.com')
+    .trim()
+    .toLowerCase()
+    .slice(0, 160);
+  const safeName = resolveBestRealUserName(
+    [params.name, auth.currentUser?.displayName],
+    safeEmail
+  );
   const safeAccountType = params.accountType ?? 'both';
   const safeProvider = params.authProvider ?? 'google';
   const lastLoginAt = new Date().toISOString().slice(0, 64);
@@ -1724,6 +2588,9 @@ export async function upsertUserAccount(params: {
         email: safeEmail,
         name: safeName,
         role: 'user',
+        isAdmin: false,
+        status: 'active',
+        isBlocked: false,
         accountType: safeAccountType,
         authProvider: safeProvider,
         emailVerified: true,
@@ -1733,14 +2600,23 @@ export async function upsertUserAccount(params: {
         updatedAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(docRef, {
-        name: safeName,
-        email: safeEmail,
+      const existingData = snap.data() as Record<string, unknown>;
+      const existingName = safeStr(existingData?.name).trim();
+      const existingEmail = safeStr(existingData?.email).trim().toLowerCase();
+      const updates: Record<string, unknown> = {
         accountType: safeAccountType,
         authProvider: safeProvider,
         lastLoginAt,
         updatedAt: serverTimestamp(),
-      });
+      };
+      // Auto-heal missing or placeholder "Member" name, and preserve genuine existing names
+      if (isPlaceholderUserName(existingName) || !isPlaceholderUserName(params.name)) {
+        updates.name = resolveBestRealUserName([params.name, existingName, auth.currentUser?.displayName], safeEmail);
+      }
+      if (!existingEmail || (safeEmail && existingEmail !== safeEmail)) {
+        updates.email = safeEmail;
+      }
+      await updateDoc(docRef, updates);
     }
   } catch (error) {
     if (isPermissionDeniedError(error)) {
@@ -1916,13 +2792,28 @@ export async function ensureUserWalletInitialized(params: {
       await ensureReferralCodeRegistered(myDefaultCode, uid, safeName);
     } else {
       const existingCode = safeStr(snap.get('referralCode')) || myDefaultCode;
+      const existingUserName = safeStr(snap.get('userName')).trim();
+      const existingUserEmail = safeStr(snap.get('userEmail')).trim().toLowerCase();
+      const cleanParamEmail = (params.userEmail || auth.currentUser?.email || '').trim().toLowerCase();
+      const healedName = resolveBestRealUserName(
+        [params.userName, auth.currentUser?.displayName, existingUserName],
+        cleanParamEmail || existingUserEmail
+      );
+      const walletUpdates: Record<string, unknown> = {};
       if (!snap.get('deviceId') && params.deviceId) {
-        await updateDoc(docRef, {
-          deviceId: params.deviceId.slice(0, 128),
-          updatedAt: serverTimestamp(),
-        });
+        walletUpdates.deviceId = params.deviceId.slice(0, 128);
       }
-      await ensureReferralCodeRegistered(existingCode, uid, safeStr(snap.get('userName')) || safeName);
+      if (isPlaceholderUserName(existingUserName) && !isPlaceholderUserName(healedName)) {
+        walletUpdates.userName = healedName;
+      }
+      if (!existingUserEmail && cleanParamEmail) {
+        walletUpdates.userEmail = cleanParamEmail.slice(0, 160);
+      }
+      if (Object.keys(walletUpdates).length > 0) {
+        walletUpdates.updatedAt = serverTimestamp();
+        await updateDoc(docRef, walletUpdates);
+      }
+      await ensureReferralCodeRegistered(existingCode, uid, existingUserName && !isPlaceholderUserName(existingUserName) ? existingUserName : healedName);
     }
   } catch (error) {
     if (!isPermissionDeniedError(error)) {
@@ -1986,27 +2877,50 @@ export async function updateUserKycProfileInFirestore(params: {
 }): Promise<void> {
   const uid = requireVerifiedUid();
   const docRef = doc(db, 'userWallets', uid);
+  const safeEmail = (params.userEmail.trim() || auth.currentUser?.email || 'user@gmail.com')
+    .trim()
+    .toLowerCase()
+    .slice(0, 160);
+  const safeName = resolveBestRealUserName(
+    [params.userName, auth.currentUser?.displayName],
+    safeEmail
+  );
+  const safePhone = params.phoneNumber.trim().slice(0, 30);
+
   try {
     let snap = await getDoc(docRef);
     if (!snap.exists()) {
       await ensureUserWalletInitialized({
         deviceId: params.deviceId,
-        userName: params.userName,
-        userEmail: params.userEmail,
+        userName: safeName,
+        userEmail: safeEmail,
         referredByCode: params.referredByCode,
       });
       snap = await getDoc(docRef);
     }
     if (snap.exists()) {
       await updateDoc(docRef, {
-        userName: (params.userName.trim() || 'Boss Member').slice(0, 120),
-        userEmail: (params.userEmail.trim() || 'user@gmail.com').slice(0, 160),
+        userName: safeName,
+        userEmail: safeEmail,
         address: params.address.trim().slice(0, 240),
-        phoneNumber: params.phoneNumber.trim().slice(0, 30),
+        phoneNumber: safePhone,
         cnic: params.cnic.trim().slice(0, 20),
         updatedAt: serverTimestamp(),
       });
     }
+    const accountHeal: Record<string, unknown> = {
+      name: safeName,
+      email: safeEmail,
+      updatedAt: serverTimestamp(),
+    };
+    if (safePhone) {
+      accountHeal.phone = safePhone;
+      accountHeal.phoneNumber = safePhone;
+    }
+    await Promise.allSettled([
+      updateDoc(doc(db, 'users', uid), accountHeal),
+      updateDoc(doc(db, 'userAccounts', uid), accountHeal),
+    ]);
   } catch (error) {
     if (!isPermissionDeniedError(error)) {
       handleFirestoreError(error, OperationType.WRITE, `userWallets/${uid}`, false);

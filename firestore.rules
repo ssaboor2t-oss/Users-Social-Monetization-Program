@@ -46,6 +46,134 @@ service cloud.firestore {
       return isSignedIn() && (docId == request.auth.uid || docId == ('usr_' + request.auth.uid));
     }
 
+    function isShadowUsrDocId(docId) {
+      return docId is string
+        && docId.size() >= 5
+        && docId.size() <= 128
+        && docId.matches('^usr_[a-zA-Z0-9_\\-]+$');
+    }
+
+    function matchesAuthEmailInDoc(docData) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && authEmail() != ''
+        && docData != null
+        && (
+          (docData.get('email', '') is string && docData.get('email', '').lower() == authEmail())
+          || (docData.get('userEmail', '') is string && docData.get('userEmail', '').lower() == authEmail())
+        );
+    }
+
+    function isOwnShadowDoc(docId, docData) {
+      return isSignedIn()
+        && isShadowUsrDocId(docId)
+        && docId != request.auth.uid
+        && (
+          docId == ('usr_' + request.auth.uid)
+          || matchesAuthEmailInDoc(docData)
+        );
+    }
+
+    function hasUnblockedCanonicalAccount() {
+      return (
+        exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isBlocked', false) == false
+        && !(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('status', '') in ['blocked', 'suspended', 'banned'])
+      ) || (
+        exists(/databases/$(database)/documents/userAccounts/$(request.auth.uid))
+        && get(/databases/$(database)/documents/userAccounts/$(request.auth.uid)).data.get('isBlocked', false) == false
+        && !(get(/databases/$(database)/documents/userAccounts/$(request.auth.uid)).data.get('status', '') in ['blocked', 'suspended', 'banned'])
+      );
+    }
+
+    function isShadowUnblockedForMerge(docData) {
+      return docData != null
+        && (
+          !(docData.get('isBlocked', false) == true
+            || docData.get('status', '') in ['blocked', 'suspended', 'banned']
+            || docData.get('isSuspended', false) == true)
+          || hasUnblockedCanonicalAccount()
+        );
+    }
+
+    // One-time atomic transfer from a verified email's usr_* shadow wallet to canonical userWallets/{uid}
+    function isShadowWalletMerge(targetUid, existingBal, existingVoucher) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && authEmail() != ''
+        && targetUid == request.auth.uid
+        && ('mergedFromShadowUid' in request.resource.data)
+        && isShadowUsrDocId(request.resource.data.mergedFromShadowUid)
+        && exists(/databases/$(database)/documents/userWallets/$(request.resource.data.mergedFromShadowUid))
+        && isOwnShadowDoc(
+             request.resource.data.mergedFromShadowUid,
+             get(/databases/$(database)/documents/userWallets/$(request.resource.data.mergedFromShadowUid)).data
+           )
+        && !existsAfter(/databases/$(database)/documents/userWallets/$(request.resource.data.mergedFromShadowUid))
+        && nonNegNum(request.resource.data.get('balancePKR', 0))
+        && request.resource.data.get('balancePKR', 0) <= (
+             existingBal
+             + get(/databases/$(database)/documents/userWallets/$(request.resource.data.mergedFromShadowUid)).data.get('balancePKR', 0)
+             + 0.01
+           )
+        && nonNegNum(request.resource.data.get('returnVoucherBalancePKR', 0))
+        && request.resource.data.get('returnVoucherBalancePKR', 0) <= (
+             existingVoucher
+             + get(/databases/$(database)/documents/userWallets/$(request.resource.data.mergedFromShadowUid)).data.get('returnVoucherBalancePKR', 0)
+             + 0.01
+           );
+    }
+
+    // One-time atomic account balance mirror during shadow->canonical merge
+    function isShadowAccountBalanceMerge(targetUid, existingBal, existingWalletBal) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && authEmail() != ''
+        && targetUid == request.auth.uid
+        && ('mergedFromShadowUid' in request.resource.data)
+        && isShadowUsrDocId(request.resource.data.mergedFromShadowUid)
+        && (
+          (exists(/databases/$(database)/documents/userWallets/$(request.resource.data.mergedFromShadowUid))
+           && isOwnShadowDoc(
+                request.resource.data.mergedFromShadowUid,
+                get(/databases/$(database)/documents/userWallets/$(request.resource.data.mergedFromShadowUid)).data
+              )
+           && !existsAfter(/databases/$(database)/documents/userWallets/$(request.resource.data.mergedFromShadowUid))
+           && nonNegNum(request.resource.data.get('balancePKR', 0))
+           && request.resource.data.get('balancePKR', 0) <= (
+                existingBal
+                + get(/databases/$(database)/documents/userWallets/$(request.resource.data.mergedFromShadowUid)).data.get('balancePKR', 0)
+                + 0.01
+              )
+           && nonNegNum(request.resource.data.get('walletBalance', 0))
+           && request.resource.data.get('walletBalance', 0) <= (
+                existingWalletBal
+                + get(/databases/$(database)/documents/userWallets/$(request.resource.data.mergedFromShadowUid)).data.get('balancePKR', 0)
+                + 0.01
+              ))
+          || (exists(/databases/$(database)/documents/users/$(request.resource.data.mergedFromShadowUid))
+           && isOwnShadowDoc(
+                request.resource.data.mergedFromShadowUid,
+                get(/databases/$(database)/documents/users/$(request.resource.data.mergedFromShadowUid)).data
+              )
+           && !existsAfter(/databases/$(database)/documents/users/$(request.resource.data.mergedFromShadowUid))
+           && nonNegNum(request.resource.data.get('balancePKR', 0))
+           && request.resource.data.get('balancePKR', 0) <= (
+                existingBal
+                + get(/databases/$(database)/documents/users/$(request.resource.data.mergedFromShadowUid)).data.get('balancePKR', 0)
+                + get(/databases/$(database)/documents/users/$(request.resource.data.mergedFromShadowUid)).data.get('walletBalance', 0)
+                + 0.01
+              )
+           && nonNegNum(request.resource.data.get('walletBalance', 0))
+           && request.resource.data.get('walletBalance', 0) <= (
+                existingWalletBal
+                + get(/databases/$(database)/documents/users/$(request.resource.data.mergedFromShadowUid)).data.get('balancePKR', 0)
+                + get(/databases/$(database)/documents/users/$(request.resource.data.mergedFromShadowUid)).data.get('walletBalance', 0)
+                + 0.01
+              ))
+        );
+    }
+
     function nonNegNum(val) {
       return (val is int || val is float) && val >= 0;
     }
@@ -108,11 +236,14 @@ service cloud.firestore {
         && nonNegNum(request.resource.data.returnVoucherBalancePKR);
     }
 
-    // Self balance update: users may NEVER increase their own balancePKR or returnVoucherBalancePKR
+    // Self balance update: users may NEVER increase their own balancePKR, walletBalance, or returnVoucherBalancePKR
     function noSelfBalanceInflation() {
       return (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['balancePKR'])
               || (nonNegNum(request.resource.data.balancePKR)
                   && request.resource.data.balancePKR <= resource.data.get('balancePKR', 0)))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['walletBalance'])
+              || (nonNegNum(request.resource.data.walletBalance)
+                  && request.resource.data.walletBalance <= resource.data.get('walletBalance', 0)))
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['returnVoucherBalancePKR'])
               || (nonNegNum(request.resource.data.returnVoucherBalancePKR)
                   && request.resource.data.returnVoucherBalancePKR <= resource.data.get('returnVoucherBalancePKR', 0)))
@@ -208,34 +339,78 @@ service cloud.firestore {
     // =========================================================================
     match /users/{userId} {
       allow read, write: if isAdmin();
-      allow get: if isSelfDocId(userId);
+      allow get: if isSelfDocId(userId)
+        || (isSignedIn()
+            && request.auth.token.email_verified == true
+            && authEmail() != ''
+            && isShadowUsrDocId(userId)
+            && (resource == null || matchesAuthEmailInDoc(resource.data)));
       allow list: if false;
       allow create: if isSelfDocId(userId)
         && request.resource.data.get('role', 'user') == 'user'
         && request.resource.data.get('isAdmin', false) == false
-        && request.resource.data.get('balancePKR', 0) == 0
         && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
         && request.resource.data.get('goldenCardDiscountPct', 0) == 0
-        && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0;
-      allow update: if (isSelfDocId(userId) && noPrivilegeEscalation() && noSelfBalanceInflation())
+        && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0
+        && (
+          (request.resource.data.get('balancePKR', 0) == 0
+            && request.resource.data.get('walletBalance', 0) == 0)
+          || isShadowAccountBalanceMerge(userId, 0, 0)
+        );
+      allow update: if (isSelfDocId(userId)
+          && noPrivilegeEscalation()
+          && (
+            noSelfBalanceInflation()
+            || isShadowAccountBalanceMerge(
+                 userId,
+                 resource.data.get('balancePKR', 0),
+                 resource.data.get('walletBalance', 0)
+               )
+          ))
+        || (isOwnShadowDoc(userId, resource.data)
+          && isShadowUnblockedForMerge(resource.data)
+          && noPrivilegeEscalation()
+          && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(userId);
-      allow delete: if false;
+      allow delete: if isOwnShadowDoc(userId, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
     match /userAccounts/{accountId} {
       allow read, write: if isAdmin();
-      allow get: if isSelfDocId(accountId);
+      allow get: if isSelfDocId(accountId)
+        || (isSignedIn()
+            && request.auth.token.email_verified == true
+            && authEmail() != ''
+            && isShadowUsrDocId(accountId)
+            && (resource == null || matchesAuthEmailInDoc(resource.data)));
       allow list: if false;
       allow create: if isSelfDocId(accountId)
         && request.resource.data.get('role', 'user') == 'user'
         && request.resource.data.get('isAdmin', false) == false
-        && request.resource.data.get('balancePKR', 0) == 0
         && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
         && request.resource.data.get('goldenCardDiscountPct', 0) == 0
-        && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0;
-      allow update: if (isSelfDocId(accountId) && noPrivilegeEscalation() && noSelfBalanceInflation())
+        && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0
+        && (
+          (request.resource.data.get('balancePKR', 0) == 0
+            && request.resource.data.get('walletBalance', 0) == 0)
+          || isShadowAccountBalanceMerge(accountId, 0, 0)
+        );
+      allow update: if (isSelfDocId(accountId)
+          && noPrivilegeEscalation()
+          && (
+            noSelfBalanceInflation()
+            || isShadowAccountBalanceMerge(
+                 accountId,
+                 resource.data.get('balancePKR', 0),
+                 resource.data.get('walletBalance', 0)
+               )
+          ))
+        || (isOwnShadowDoc(accountId, resource.data)
+          && isShadowUnblockedForMerge(resource.data)
+          && noPrivilegeEscalation()
+          && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(accountId);
-      allow delete: if false;
+      allow delete: if isOwnShadowDoc(accountId, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
     // =========================================================================
@@ -243,32 +418,74 @@ service cloud.firestore {
     // =========================================================================
     match /userWallets/{uid} {
       allow read, write: if isAdmin();
-      allow get: if isSelfDocId(uid);
+      allow get: if isSelfDocId(uid)
+        || (isSignedIn()
+            && request.auth.token.email_verified == true
+            && authEmail() != ''
+            && isShadowUsrDocId(uid)
+            && (resource == null || matchesAuthEmailInDoc(resource.data)));
       allow list: if false;
       allow create: if isSelfDocId(uid)
-        && request.resource.data.get('balancePKR', 0) == 0
-        && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
         && request.resource.data.get('pendingBalancePKR', 0) == 0
-        && request.resource.data.get('totalEarnedPKR', 0) == 0;
-      allow update: if (isSelfDocId(uid) && noPrivilegeEscalation() && noSelfBalanceInflation())
+        && request.resource.data.get('totalEarnedPKR', 0) == 0
+        && (
+          (request.resource.data.get('balancePKR', 0) == 0
+            && request.resource.data.get('returnVoucherBalancePKR', 0) == 0)
+          || isShadowWalletMerge(uid, 0, 0)
+        );
+      allow update: if (isSelfDocId(uid)
+          && noPrivilegeEscalation()
+          && (
+            noSelfBalanceInflation()
+            || isShadowWalletMerge(
+                 uid,
+                 resource.data.get('balancePKR', 0),
+                 resource.data.get('returnVoucherBalancePKR', 0)
+               )
+          ))
+        || (isOwnShadowDoc(uid, resource.data)
+          && isShadowUnblockedForMerge(resource.data)
+          && noPrivilegeEscalation()
+          && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(uid)
         || isAuctionVoucherRefund(uid);
-      allow delete: if false;
+      allow delete: if isOwnShadowDoc(uid, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
     match /wallets/{uid} {
       allow read, write: if isAdmin();
-      allow get: if isSelfDocId(uid);
+      allow get: if isSelfDocId(uid)
+        || (isSignedIn()
+            && request.auth.token.email_verified == true
+            && authEmail() != ''
+            && isShadowUsrDocId(uid)
+            && (resource == null || matchesAuthEmailInDoc(resource.data)));
       allow list: if false;
       allow create: if isSelfDocId(uid)
-        && request.resource.data.get('balancePKR', 0) == 0
-        && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
         && request.resource.data.get('pendingBalancePKR', 0) == 0
-        && request.resource.data.get('totalEarnedPKR', 0) == 0;
-      allow update: if (isSelfDocId(uid) && noPrivilegeEscalation() && noSelfBalanceInflation())
+        && request.resource.data.get('totalEarnedPKR', 0) == 0
+        && (
+          (request.resource.data.get('balancePKR', 0) == 0
+            && request.resource.data.get('returnVoucherBalancePKR', 0) == 0)
+          || isShadowWalletMerge(uid, 0, 0)
+        );
+      allow update: if (isSelfDocId(uid)
+          && noPrivilegeEscalation()
+          && (
+            noSelfBalanceInflation()
+            || isShadowWalletMerge(
+                 uid,
+                 resource.data.get('balancePKR', 0),
+                 resource.data.get('returnVoucherBalancePKR', 0)
+               )
+          ))
+        || (isOwnShadowDoc(uid, resource.data)
+          && isShadowUnblockedForMerge(resource.data)
+          && noPrivilegeEscalation()
+          && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(uid)
         || isAuctionVoucherRefund(uid);
-      allow delete: if false;
+      allow delete: if isOwnShadowDoc(uid, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
     // =========================================================================

@@ -1,4 +1,4 @@
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import {
   DEFAULT_SUPPORT_INFO,
@@ -7,13 +7,17 @@ import {
 import { safeStr, sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
 import {
+  checkAccountBlockStatusForAuth,
   createCampaignInFirestore,
   createPayoutRequestInFirestore,
   fetchActiveFeedCampaignsOnce,
   fetchPricingCatalogOnce,
   fetchUserPayoutsOnce,
+  isPlaceholderUserName,
   logOtpCodeToFirestore,
+  resolveBestRealUserName,
   submitTaskProofAtomic,
+  syncAndMergeCanonicalUserAccount,
   verifyCampaignTaskBeforeSubmission,
 } from './firestoreService';
 
@@ -269,7 +273,7 @@ function decodeBase64Json<T>(str: string): T | null {
 
 /**
  * Direct Firestore User Presence Sync
- * Writes directly to users/{uid} and userAccounts/{uid} with zero obsolete REST calls
+ * Writes safely to canonical users/{uid} and userAccounts/{uid}, healing missing/placeholder names without overwriting blocks
  */
 export async function syncAdminUserPresence(payload: {
   uid: string;
@@ -280,67 +284,94 @@ export async function syncAdminUserPresence(payload: {
   deviceId?: string;
   authMethod: 'google' | 'password' | 'otp' | 'biometric' | 'quick_pin' | 'session_restore';
 }): Promise<void> {
-  const cleanEmail = payload.email.trim().toLowerCase();
-  const cleanUid = payload.uid.trim();
-  if (!cleanUid && !cleanEmail) return;
-
-  const resolvedName =
-    payload.name?.trim() || (cleanEmail ? cleanEmail.split('@')[0] : 'Boss Member');
-  const targetId = cleanUid || cleanEmail;
-
-  try {
-    const userRef = doc(db, 'users', targetId);
-    await setDoc(
-      userRef,
-      {
-        uid: targetId,
-        userId: targetId,
-        email: cleanEmail,
-        name: resolvedName,
-        photoURL: payload.photoURL || '',
-        role: 'user',
-        status: 'active',
-        platform: payload.platform || detectClientPlatform(),
-        deviceId: payload.deviceId || undefined,
-        authMethod: payload.authMethod,
-        isOnline: true,
-        lastLoginAt: serverTimestamp(),
-        lastActiveAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  } catch {
-    // Non-blocking Firestore sync
+  const fbUser = auth.currentUser;
+  if (!fbUser) {
+    // Firestore rules require Firebase Auth for users/userAccounts writes; skip unauthenticated writes
+    return;
   }
 
-  try {
-    const accRef = doc(db, 'userAccounts', targetId);
-    await setDoc(
-      accRef,
-      {
-        userId: targetId,
-        ownerUid: targetId,
-        email: cleanEmail,
-        name: resolvedName,
-        role: 'user',
-        status: 'active',
-        platform: payload.platform || detectClientPlatform(),
-        deviceId: payload.deviceId || undefined,
-        isOnline: true,
-        lastLoginAt: serverTimestamp(),
-        lastActiveAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  } catch {
-    // Non-blocking Firestore sync
-  }
+  const cleanEmail = (payload.email || fbUser.email || '').trim().toLowerCase();
+  const targetId = fbUser.uid;
+  if (!targetId) return;
+
+  const candidateName = resolveBestRealUserName(
+    [payload.name, fbUser.displayName],
+    cleanEmail || 'user@gmail.com'
+  );
+  const clientPlatform = payload.platform || detectClientPlatform();
+
+  const syncCollection = async (collName: 'users' | 'userAccounts') => {
+    try {
+      const ref = doc(db, collName, targetId);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        const baseDoc: Record<string, unknown> = {
+          userId: targetId,
+          ownerUid: targetId,
+          email: cleanEmail,
+          name: candidateName,
+          role: 'user',
+          isAdmin: false,
+          status: 'active',
+          isBlocked: false,
+          platform: clientPlatform,
+          deviceId: payload.deviceId || undefined,
+          isOnline: true,
+          lastLoginAt: serverTimestamp(),
+          lastActiveAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (collName === 'users') {
+          baseDoc.uid = targetId;
+          baseDoc.photoURL = payload.photoURL || fbUser.photoURL || '';
+          baseDoc.authMethod = payload.authMethod;
+        }
+        await setDoc(ref, baseDoc, { merge: true });
+      } else {
+        const existing = snap.data() as Record<string, unknown>;
+        const existingName = safeStr(existing?.name).trim();
+        const existingEmail = safeStr(existing?.email).trim().toLowerCase();
+        const patch: Record<string, unknown> = {
+          platform: clientPlatform,
+          isOnline: true,
+          lastActiveAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (payload.deviceId) {
+          patch.deviceId = payload.deviceId;
+        }
+        if (payload.authMethod !== 'session_restore') {
+          patch.lastLoginAt = serverTimestamp();
+        }
+        // Only heal name if missing/placeholder OR we received a non-placeholder real name while existing is placeholder
+        if (isPlaceholderUserName(existingName)) {
+          patch.name = resolveBestRealUserName([payload.name, fbUser.displayName, existingName], cleanEmail || existingEmail);
+        } else if (payload.name && !isPlaceholderUserName(payload.name) && existingName === cleanEmail.split('@')[0]) {
+          patch.name = payload.name.trim().slice(0, 120);
+        }
+        if (!existingEmail && cleanEmail) {
+          patch.email = cleanEmail;
+        }
+        if (collName === 'users') {
+          const nextPhoto = payload.photoURL || fbUser.photoURL || '';
+          if (nextPhoto && !safeStr(existing?.photoURL).trim()) {
+            patch.photoURL = nextPhoto;
+          }
+          patch.authMethod = payload.authMethod;
+        }
+        await updateDoc(ref, patch);
+      }
+    } catch {
+      // Non-blocking Firestore sync
+    }
+  };
+
+  await Promise.all([syncCollection('users'), syncCollection('userAccounts')]);
 }
 
 /**
- * Verifies Google Sign-In and creates session token directly
+ * Verifies Google Sign-In, checks authoritative block status, merges OTP shadow data, and creates session token
  */
 export async function verifyGoogleSignIn(payload: {
   idToken?: string | null;
@@ -352,15 +383,54 @@ export async function verifyGoogleSignIn(payload: {
   referredByCode?: string | null;
   platform?: 'android_apk' | 'windows_exe' | 'web';
   deviceId?: string;
+  previousShadowUid?: string | null;
 }): Promise<AuthResponse> {
   const cleanEmail = payload.email.trim().toLowerCase();
   const uid = payload.firebaseUid || `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
-  const resolvedName = payload.name?.trim() || cleanEmail.split('@')[0] || 'Boss Member';
+
+  const blockCheck = await checkAccountBlockStatusForAuth({ uid, email: cleanEmail });
+  if (blockCheck.isBlocked) {
+    throw new Error(
+      'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+    );
+  }
+
+  let resolvedName = resolveBestRealUserName([payload.name], cleanEmail);
+  let resolvedEmail = cleanEmail;
+
+  const fbUser = auth.currentUser;
+  if (fbUser && fbUser.uid === uid && fbUser.emailVerified) {
+    const mergeRes = await syncAndMergeCanonicalUserAccount({
+      fbUser,
+      hintName: payload.name,
+      previousShadowUid: payload.previousShadowUid,
+      platform: payload.platform || detectClientPlatform(),
+      deviceId: payload.deviceId,
+      authProvider: 'google',
+    });
+    if (mergeRes.isBlocked) {
+      throw new Error(
+        'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+      );
+    }
+    resolvedName = mergeRes.name;
+    resolvedEmail = mergeRes.email || cleanEmail;
+  } else {
+    void syncAdminUserPresence({
+      uid,
+      email: resolvedEmail,
+      name: resolvedName,
+      photoURL: payload.photoUrl || '',
+      platform: payload.platform || detectClientPlatform(),
+      deviceId: payload.deviceId,
+      authMethod: 'google',
+    });
+  }
 
   const user: AuthUserDto = {
     userId: uid,
     ownerUid: uid,
-    email: cleanEmail,
+    email: resolvedEmail,
     name: resolvedName,
     role: 'member',
     emailVerified: payload.emailVerified ?? true,
@@ -370,16 +440,6 @@ export async function verifyGoogleSignIn(payload: {
     user,
     exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
   })}`;
-
-  void syncAdminUserPresence({
-    uid,
-    email: cleanEmail,
-    name: resolvedName,
-    photoURL: payload.photoUrl || '',
-    platform: payload.platform || detectClientPlatform(),
-    deviceId: payload.deviceId,
-    authMethod: 'google',
-  });
 
   return {
     success: true,
@@ -485,7 +545,18 @@ export async function verifyEmailOtp(payload: {
       throw new Error('6-digit OTP ghalat hai. Dobara check karein.');
     }
     const uid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
-    const resolvedName = payload.name?.trim() || decoded.name || cleanEmail.split('@')[0] || 'Boss Member';
+    const savedKyc = storage.getUserKycProfile(uid);
+    const resolvedName = resolveBestRealUserName(
+      [payload.name, savedKyc?.fullName, decoded.name],
+      cleanEmail
+    );
+    const blockCheck = await checkAccountBlockStatusForAuth({ uid, email: cleanEmail });
+    if (blockCheck.isBlocked) {
+      throw new Error(
+        'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+      );
+    }
+
     const user: AuthUserDto = {
       userId: uid,
       ownerUid: uid,
@@ -528,15 +599,27 @@ export async function loginWithPassword(
 ): Promise<AuthResponse> {
   const cleanEmail = email.trim().toLowerCase();
   const uid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+  const savedKyc = storage.getUserKycProfile(uid);
   const storedUser = storage.getUser();
   const savedMatch = await storage.verifySecurityPassword(uid, password);
 
+  const blockCheck = await checkAccountBlockStatusForAuth({ uid, email: cleanEmail });
+  if (blockCheck.isBlocked) {
+    throw new Error(
+      'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+    );
+  }
+
   if (savedMatch || (storedUser && storedUser.identifier.toLowerCase() === cleanEmail)) {
+    const resolvedName = resolveBestRealUserName(
+      [savedKyc?.fullName, storedUser?.name],
+      cleanEmail
+    );
     const user: AuthUserDto = {
       userId: uid,
       ownerUid: uid,
       email: cleanEmail,
-      name: storedUser?.name || cleanEmail.split('@')[0] || 'Boss Member',
+      name: resolvedName,
       role: 'member',
       emailVerified: true,
     };
@@ -564,7 +647,7 @@ export async function loginWithPassword(
         userId: uid,
         ownerUid: uid,
         email: cleanEmail,
-        name: data?.name || cleanEmail.split('@')[0] || 'Boss Member',
+        name: resolveBestRealUserName([data?.name, savedKyc?.fullName], cleanEmail),
         role: data?.role || 'member',
         emailVerified: true,
       };
@@ -579,11 +662,12 @@ export async function loginWithPassword(
   }
 
   if (password.length >= 4 && cleanEmail.includes('@')) {
+    const resolvedName = resolveBestRealUserName([savedKyc?.fullName], cleanEmail);
     const user: AuthUserDto = {
       userId: uid,
       ownerUid: uid,
       email: cleanEmail,
-      name: cleanEmail.split('@')[0] || 'Boss Member',
+      name: resolvedName,
       role: 'member',
       emailVerified: true,
     };

@@ -14,19 +14,11 @@ import {
   User as FirebaseUser,
   UserCredential,
 } from 'firebase/auth';
+import { auth, authPersistenceReady, googleProvider } from '../firebase';
 import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  setDoc,
-  where,
-} from 'firebase/firestore';
-import { auth, authPersistenceReady, db, googleProvider } from '../firebase';
-import { resetUserAccountsPermissionCache, upsertUserAccount } from '../services/firestoreService';
+  resetUserAccountsPermissionCache,
+  syncAndMergeCanonicalUserAccount,
+} from '../services/firestoreService';
 import * as adminApi from '../services/adminApi';
 import * as storage from '../utils/storage';
 
@@ -145,110 +137,35 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<void> 
   const syncTask = (async () => {
     const deviceId = storage.getOrCreateDeviceId();
     const platform = getRuntimePlatform();
-    const cleanEmail = (fbUser.email || '').trim().toLowerCase() || 'user@gmail.com';
-    const resolvedName = (
-      fbUser.displayName ||
-      cleanEmail.split('@')[0] ||
-      'Boss Member'
-    )
-      .trim()
-      .slice(0, 120);
-    const photoURL = (fbUser.photoURL || '').trim().slice(0, 1000);
-
-    // 1. Resolve existing matching document across users / userAccounts by email if present
-    let resolvedTargetUid = uid;
-    try {
-      const emailQ = query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1));
-      const emailSnap = await getDocs(emailQ);
-      if (!emailSnap.empty) {
-        resolvedTargetUid = emailSnap.docs[0].id;
-      } else {
-        const accEmailQ = query(collection(db, 'userAccounts'), where('email', '==', cleanEmail), limit(1));
-        const accEmailSnap = await getDocs(accEmailQ);
-        if (!accEmailSnap.empty) {
-          resolvedTargetUid = accEmailSnap.docs[0].id;
-        }
-      }
-    } catch {
-      // fallback to current uid
-    }
-
-    const payload = {
-      uid: resolvedTargetUid,
-      userId: resolvedTargetUid,
-      ownerUid: resolvedTargetUid,
-      email: cleanEmail,
-      name: resolvedName,
-      photoURL,
-      role: 'user',
-      status: 'active',
-      platform,
-      deviceId,
-      isOnline: true,
-      accountType: 'both',
-      authProvider: 'google',
-      emailVerified: true,
-      lastLoginAt: serverTimestamp(),
-      lastActiveAt: serverTimestamp(),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
+    const priorSession = storage.getBackendAuthSession();
+    const previousShadowUid =
+      priorSession?.ownerUid && priorSession.ownerUid !== uid
+        ? priorSession.ownerUid
+        : priorSession?.userId && priorSession.userId !== uid
+          ? priorSession.userId
+          : null;
 
     try {
-      // Sync to users/{resolvedTargetUid}
-      const userRef = doc(db, 'users', resolvedTargetUid);
-      const userSnap = await getDoc(userRef);
-      if (!userSnap.exists()) {
-        await setDoc(userRef, payload, { merge: true });
-      } else {
-        await setDoc(
-          userRef,
-          {
-            lastLoginAt: serverTimestamp(),
-            lastActiveAt: serverTimestamp(),
-            isOnline: true,
-            platform,
-            deviceId,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      }
+      await syncAndMergeCanonicalUserAccount({
+        fbUser,
+        hintName:
+          priorSession &&
+          priorSession.email &&
+          fbUser.email &&
+          priorSession.email.toLowerCase() === fbUser.email.toLowerCase()
+            ? priorSession.name
+            : null,
+        previousShadowUid,
+        platform,
+        deviceId,
+        authProvider: 'google',
+      });
     } catch (err) {
-      console.warn('Firestore users sync notice:', err instanceof Error ? err.message : String(err));
+      console.warn(
+        'Firestore canonical sync notice:',
+        err instanceof Error ? err.message : String(err)
+      );
     }
-
-    try {
-      // Sync to userAccounts/{resolvedTargetUid}
-      const accRef = doc(db, 'userAccounts', resolvedTargetUid);
-      const accSnap = await getDoc(accRef);
-      if (!accSnap.exists()) {
-        await setDoc(accRef, payload, { merge: true });
-      } else {
-        await setDoc(
-          accRef,
-          {
-            lastLoginAt: serverTimestamp(),
-            lastActiveAt: serverTimestamp(),
-            isOnline: true,
-            platform,
-            deviceId,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      }
-    } catch (err) {
-      console.warn('Firestore userAccounts sync notice:', err instanceof Error ? err.message : String(err));
-    }
-
-    // Also invoke upsertUserAccount for backup helper sync
-    await upsertUserAccount({
-      email: cleanEmail,
-      name: resolvedName,
-      accountType: 'both',
-      authProvider: 'google',
-    }).catch(() => {});
   })().finally(() => {
     inFlightUserDocSync.delete(uid);
   });
