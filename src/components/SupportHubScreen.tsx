@@ -45,7 +45,6 @@ interface SupportHubScreenProps {
   isCheckingUpdates?: boolean;
   onOpenSecurityLock: () => void;
   onLockSession?: () => void;
-  onLinkGoogle?: () => void;
   onSignOut: () => void;
   onNotify: (msg: string) => void;
 }
@@ -68,7 +67,6 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   isCheckingUpdates,
   onOpenSecurityLock,
   onLockSession,
-  onLinkGoogle,
   onSignOut,
   onNotify,
 }) => {
@@ -296,17 +294,6 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
               >
                 <Lock className="w-3.5 h-3.5 text-emerald-400" />
                 <span>Lock Session</span>
-              </button>
-            )}
-
-            {!isGoogleCloudVerified && onLinkGoogle && (
-              <button
-                type="button"
-                onClick={onLinkGoogle}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/45 text-amber-300 font-bold text-xs py-2 px-3 transition-colors cursor-pointer"
-              >
-                <BadgeCheck className="w-3.5 h-3.5" />
-                <span>Link Google Sync</span>
               </button>
             )}
 

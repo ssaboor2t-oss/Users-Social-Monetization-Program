@@ -1911,7 +1911,7 @@ export interface CanonicalSyncAndMergeParams {
   previousShadowUid?: string | null;
   platform?: 'android_apk' | 'windows_exe' | 'web';
   deviceId?: string;
-  authProvider?: 'google' | 'gmail_otp';
+  authProvider?: 'google' | 'gmail_otp' | 'password' | 'biometric' | 'quick_pin';
 }
 
 export interface CanonicalSyncAndMergeResult {
@@ -1941,7 +1941,12 @@ export async function syncAndMergeCanonicalUserAccount(
     cleanEmail
   );
 
-  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid || params.fbUser.emailVerified === false) {
+  const isOtpOrPasswordAuth =
+    params.authProvider === 'gmail_otp' ||
+    params.authProvider === 'password' ||
+    params.authProvider === 'biometric' ||
+    params.authProvider === 'quick_pin';
+  if (!uid || (!isOtpOrPasswordAuth && (!auth.currentUser || auth.currentUser.uid !== uid)) || params.fbUser.emailVerified === false) {
     return {
       uid,
       email: safeEmail,

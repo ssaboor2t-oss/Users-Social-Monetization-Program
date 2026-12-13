@@ -19,11 +19,14 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { auth } from '../firebase';
 import { BackendAuthSession, KycRegistrationData, ReleaseLinksConfig } from '../types/models';
-import { formatCnicIfPossible, formatSecondsMmSs } from '../utils/crypto';
+import { formatCnicIfPossible, formatSecondsMmSs, sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
 import * as adminApi from '../services/adminApi';
+import { encodeBase64Json } from '../services/adminApi';
 import {
+  CanonicalSyncAndMergeResult,
   checkAccountBlockStatusForAuth,
   resolveBestRealUserName,
   syncAndMergeCanonicalUserAccount,
@@ -244,6 +247,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const finalName = mergeRes.name || hintName;
       const finalEmail = mergeRes.email || resolvedEmail;
 
+      if (finalEmail) {
+        storage.mapEmailToUid(finalEmail, fbUser.uid);
+        const emailShadowUid = `usr_${(await sha256String(finalEmail)).slice(0, 20)}`;
+        storage.syncBiometricAndSecurityCredentials(fbUser.uid, emailShadowUid);
+      }
+      if (previousShadowUid && previousShadowUid !== fbUser.uid) {
+        storage.syncBiometricAndSecurityCredentials(fbUser.uid, previousShadowUid);
+      }
+
       // Admin backend verification + live Firestore/Admin user presence sync
       try {
         const idToken = await fbUser.getIdToken();
@@ -331,35 +343,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handlePasswordLogin = async () => {
     setErrorMessage(null);
     setInfoMessage(null);
-    const cleanEmail = loginEmail.trim();
+    const cleanEmail = loginEmail.trim().toLowerCase();
     const pwd = loginPassword;
     if (!cleanEmail.includes('@') || pwd.length < 4) {
       setErrorMessage('Sahi Gmail aur Password enter karein.');
       return;
     }
 
-    if (lockedUid && storage.hasSecurityPassword(lockedUid)) {
-      const matchesLocked = await storage.verifySecurityPassword(lockedUid, pwd);
-      const emailOk = !lockedEmail || lockedEmail.toLowerCase() === cleanEmail.toLowerCase();
+    const emailShadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+    const candidateUid = lockedUid || storage.findUidByEmail(cleanEmail) || emailShadowUid;
+
+    if (storage.hasSecurityPassword(candidateUid)) {
+      const matchesLocked = await storage.verifySecurityPassword(candidateUid, pwd);
+      const emailOk = !lockedEmail || lockedEmail.toLowerCase() === cleanEmail;
       if (matchesLocked && emailOk) {
-        const blockCheck = await checkAccountBlockStatusForAuth({
-          uid: lockedUid,
-          email: cleanEmail,
-        });
-        if (blockCheck.isBlocked) {
-          setErrorMessage(
-            'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
-          );
-          return;
-        }
-        void syncUserSessionPresence({
-          uid: lockedUid,
-          email: cleanEmail,
-          name: lockedName || undefined,
-          authMethod: 'password',
-        });
-        onQuickUnlock();
-        return;
+        const restored = await restoreSavedSessionForUid(candidateUid, 'biometric');
+        if (restored) return;
       }
     }
 
@@ -375,6 +374,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           [savedKyc?.fullName, authResp.user.name],
           authResp.user.email || cleanEmail
         );
+        storage.mapEmailToUid(cleanEmail, resolvedUid);
+        storage.syncBiometricAndSecurityCredentials(resolvedUid, emailShadowUid);
+        if (authResp.user.userId && authResp.user.userId !== resolvedUid) {
+          storage.syncBiometricAndSecurityCredentials(resolvedUid, authResp.user.userId);
+        }
+        await storage.saveSecurityPassword(resolvedUid, pwd);
+
         void syncUserSessionPresence({
           uid: resolvedUid,
           email: authResp.user.email || cleanEmail,
@@ -384,7 +390,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         onBackendAuthSuccess({
           session: {
             token: authResp.token,
-            userId: authResp.user.userId,
+            userId: resolvedUid,
             ownerUid: resolvedUid,
             email: authResp.user.email || cleanEmail,
             name: bestName,
@@ -445,22 +451,30 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setLoginOtpCode('');
         const resolvedUid = res.user.ownerUid || res.user.userId;
         const savedKyc = storage.getUserKycProfile(resolvedUid);
+        const cleanEmail = loginEmail.trim().toLowerCase();
         const bestName = resolveBestRealUserName(
           [savedKyc?.fullName, res.user.name],
-          res.user.email || loginEmail.trim()
+          res.user.email || cleanEmail
         );
+        const emailShadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+        storage.mapEmailToUid(cleanEmail, resolvedUid);
+        storage.syncBiometricAndSecurityCredentials(resolvedUid, emailShadowUid);
+        if (res.user.userId && res.user.userId !== resolvedUid) {
+          storage.syncBiometricAndSecurityCredentials(resolvedUid, res.user.userId);
+        }
+
         void syncUserSessionPresence({
           uid: resolvedUid,
-          email: res.user.email || loginEmail.trim(),
+          email: res.user.email || cleanEmail,
           name: bestName,
           authMethod: 'otp',
         });
         onBackendAuthSuccess({
           session: {
             token: res.token,
-            userId: res.user.userId,
+            userId: resolvedUid,
             ownerUid: resolvedUid,
-            email: res.user.email || loginEmail.trim(),
+            email: res.user.email || cleanEmail,
             name: bestName,
             role: res.user.role || 'member',
             emailVerified: res.user.emailVerified,
@@ -478,65 +492,213 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     targetUid: string,
     unlockMethod: 'biometric' | 'quick_pin' = 'biometric'
   ): Promise<boolean> => {
-    if (lockedUid && lockedUid === targetUid) {
-      void syncUserSessionPresence({
-        uid: targetUid,
-        email: lockedEmail || loginEmail.trim(),
-        name: lockedName || undefined,
-        authMethod: unlockMethod,
-      });
-      onQuickUnlock();
-      return true;
-    }
+    setErrorMessage(null);
+    setInfoMessage(null);
+    setIsSigningIn(true);
+    setBusyLabel(
+      unlockMethod === 'quick_pin'
+        ? 'Verifying Quick PIN & Syncing Account...'
+        : 'Verifying Biometrics & Syncing Account...'
+    );
 
-    const savedToken = storage.getSavedTokenForUid(targetUid);
-    if (savedToken) {
-      setIsSigningIn(true);
-      setBusyLabel('Restoring Secure Session...');
-      try {
-        const me = await adminApi.fetchAuthMe(savedToken);
-        setIsSigningIn(false);
-        if (me.user) {
-          const resolvedUid = me.user.ownerUid || me.user.userId;
-          void syncUserSessionPresence({
-            uid: resolvedUid,
-            email: me.user.email,
-            name: me.user.name,
-            authMethod: unlockMethod,
-          });
-          onBackendAuthSuccess({
-            session: {
-              token: savedToken,
-              userId: me.user.userId,
-              ownerUid: resolvedUid,
-              email: me.user.email,
-              name: me.user.name,
-              role: me.user.role || 'member',
-              emailVerified: me.user.emailVerified,
-            },
-            isNewAccount: false,
-          });
-          return true;
+    try {
+      const priorSession = storage.getBackendAuthSession();
+      const cleanEmail = (
+        lockedEmail ||
+        loginEmail.trim() ||
+        priorSession?.email ||
+        storage.getLastRegisteredEmail() ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
+
+      const shadowUid = cleanEmail ? `usr_${(await sha256String(cleanEmail)).slice(0, 20)}` : null;
+      const mappedUid = cleanEmail ? storage.findUidByEmail(cleanEmail) : null;
+      const priorUid = priorSession?.ownerUid || priorSession?.userId;
+
+      // Authoritative Canonical UID resolution:
+      // If Firebase Auth has a logged in user whose email matches, that is canonical.
+      // Otherwise prefer mappedUid (if not usr_), priorUid (if not usr_), or targetUid.
+      let canonicalUid = targetUid;
+      if (
+        auth.currentUser &&
+        auth.currentUser.email &&
+        cleanEmail &&
+        auth.currentUser.email.toLowerCase() === cleanEmail
+      ) {
+        canonicalUid = auth.currentUser.uid;
+      } else if (mappedUid && !mappedUid.startsWith('usr_')) {
+        canonicalUid = mappedUid;
+      } else if (priorUid && !priorUid.startsWith('usr_')) {
+        canonicalUid = priorUid;
+      } else if (targetUid && !targetUid.startsWith('usr_')) {
+        canonicalUid = targetUid;
+      } else if (mappedUid) {
+        canonicalUid = mappedUid;
+      }
+
+      // Synchronize all biometric/PIN/security credentials across canonical, target, and shadow UIDs
+      if (shadowUid) {
+        storage.syncBiometricAndSecurityCredentials(canonicalUid, shadowUid);
+        if (targetUid !== canonicalUid) {
+          storage.syncBiometricAndSecurityCredentials(targetUid, shadowUid);
         }
-      } catch {
+      }
+      if (targetUid !== canonicalUid) {
+        storage.syncBiometricAndSecurityCredentials(canonicalUid, targetUid);
+      }
+      if (cleanEmail) {
+        storage.mapEmailToUid(cleanEmail, canonicalUid);
+      }
+
+      // Verify account block status with server confirmation so stale local cache never rejects unblocked users
+      const blockCheck = await checkAccountBlockStatusForAuth({
+        uid: canonicalUid,
+        email: cleanEmail || undefined,
+      });
+      if (blockCheck.isBlocked) {
         setIsSigningIn(false);
-        setErrorMessage('Saved session expire ho gaya hai. Password, 6-Digit OTP, ya Google se login karein.');
+        setErrorMessage(
+          'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+        );
         return false;
       }
+
+      const savedKyc =
+        storage.getUserKycProfile(canonicalUid) ||
+        (targetUid !== canonicalUid ? storage.getUserKycProfile(targetUid) : null);
+
+      const hintName = resolveBestRealUserName(
+        [
+          savedKyc?.fullName,
+          lockedName,
+          priorSession &&
+          priorSession.email &&
+          cleanEmail &&
+          priorSession.email.toLowerCase() === cleanEmail
+            ? priorSession.name
+            : null,
+          auth.currentUser?.displayName,
+        ],
+        cleanEmail
+      );
+
+      // Perform canonical account sync & shadow wallet merge
+      const userToSync =
+        auth.currentUser && auth.currentUser.uid === canonicalUid
+          ? auth.currentUser
+          : {
+              uid: canonicalUid,
+              email: cleanEmail || undefined,
+              displayName: hintName,
+              emailVerified: true,
+            };
+
+      const mergeRes = await syncAndMergeCanonicalUserAccount({
+        fbUser: userToSync,
+        hintName,
+        hintPhone: savedKyc?.phoneNumber,
+        hintAddress: savedKyc?.address,
+        hintCnic: savedKyc?.cnic,
+        previousShadowUid: targetUid !== canonicalUid ? targetUid : shadowUid,
+        platform: adminApi.detectClientPlatform(),
+        deviceId,
+        authProvider: unlockMethod,
+      }).catch((syncErr) => {
+        console.warn('Biometric canonical merge fallback:', syncErr);
+        return {
+          uid: canonicalUid,
+          email: cleanEmail,
+          name: hintName,
+          phone: savedKyc?.phoneNumber || '',
+          walletBalancePKR: 0,
+          isBlocked: false,
+          mergedShadowCount: 0,
+        } as CanonicalSyncAndMergeResult;
+      });
+
+      if (mergeRes.isBlocked) {
+        setIsSigningIn(false);
+        setErrorMessage(
+          'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+        );
+        return false;
+      }
+
+      const finalName = mergeRes.name || hintName;
+      const finalEmail = mergeRes.email || cleanEmail;
+
+      const savedToken =
+        storage.getSavedTokenForUid(canonicalUid) ||
+        (targetUid !== canonicalUid ? storage.getSavedTokenForUid(targetUid) : null) ||
+        priorSession?.token ||
+        `local_session:${encodeBase64Json({
+          user: {
+            userId: canonicalUid,
+            ownerUid: canonicalUid,
+            email: finalEmail,
+            name: finalName,
+            role: 'member',
+            emailVerified: true,
+          },
+          exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+        })}`;
+
+      const restoredSession: BackendAuthSession = {
+        token: savedToken,
+        userId: canonicalUid,
+        ownerUid: canonicalUid,
+        email: finalEmail,
+        name: finalName,
+        role: priorSession?.role || 'member',
+        emailVerified: true,
+      };
+
+      adminApi.setApiBearerToken(savedToken);
+      storage.saveBackendAuthSession(restoredSession);
+
+      void syncUserSessionPresence({
+        uid: canonicalUid,
+        email: finalEmail,
+        name: finalName,
+        authMethod: unlockMethod,
+      });
+
+      setIsSigningIn(false);
+      onBackendAuthSuccess({
+        session: restoredSession,
+        isNewAccount: false,
+      });
+      return true;
+    } catch (err) {
+      setIsSigningIn(false);
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Unlock session restore fail ho gaya. Password ya Google se login karein.'
+      );
+      return false;
     }
-    return false;
   };
 
   const handleVerifyQuickPinUnlock = async () => {
     setErrorMessage(null);
     const cleanPin = quickPinInput.replace(/\D/g, '');
+    const cleanEmail = (loginEmail.trim() || storage.getLastRegisteredEmail()).toLowerCase();
+    const shadowUid = cleanEmail ? `usr_${(await sha256String(cleanEmail)).slice(0, 20)}` : null;
+    const mappedUid = cleanEmail ? storage.findUidByEmail(cleanEmail) : null;
     const targetUid =
       quickPinTargetUid ||
       lockedUid ||
-      storage.findUidByEmail(loginEmail.trim() || storage.getLastRegisteredEmail());
+      mappedUid ||
+      shadowUid;
     if (!targetUid || cleanPin.length !== 4) {
       setErrorMessage('Apna 4-Digit Quick PIN darj karein.');
       return;
+    }
+    if (shadowUid && targetUid !== shadowUid) {
+      storage.syncBiometricAndSecurityCredentials(targetUid, shadowUid);
     }
     const ok = await storage.verifyQuickPin(targetUid, cleanPin, deviceId);
     if (!ok) {
@@ -591,8 +753,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleFingerprintLogin = async () => {
     setErrorMessage(null);
     setInfoMessage(null);
-    const cleanEmail = loginEmail.trim() || storage.getLastRegisteredEmail();
-    const targetUid = lockedUid || storage.findUidByEmail(cleanEmail);
+    const cleanEmail = (loginEmail.trim() || storage.getLastRegisteredEmail()).toLowerCase();
+    const shadowUid = cleanEmail ? `usr_${(await sha256String(cleanEmail)).slice(0, 20)}` : null;
+    const mappedUid = cleanEmail ? storage.findUidByEmail(cleanEmail) : null;
+    const targetUid = lockedUid || mappedUid || shadowUid;
+    if (targetUid && shadowUid && targetUid !== shadowUid) {
+      storage.syncBiometricAndSecurityCredentials(targetUid, shadowUid);
+    }
     const hasPin = Boolean(targetUid && storage.hasQuickPin(targetUid));
     const fpEnabled = Boolean(targetUid && storage.isFingerprintEnabled(targetUid));
 
@@ -622,7 +789,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setIsSigningIn(false);
 
       if (bioRes.verified) {
-        const restored = await restoreSavedSessionForUid(targetUid);
+        const restored = await restoreSavedSessionForUid(targetUid, 'biometric');
         if (!restored) {
           void handleGoogleSignIn();
         }
@@ -655,27 +822,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       return;
     }
 
-    if (!support.available && lockedUid === targetUid) {
-      setInfoMessage(
-        `${support.reason} Quick Unlock active hai — settings mein 4-Digit Quick PIN bhi zaroor set karein.`
-      );
-      onQuickUnlock();
-      return;
-    }
-
-    if (!support.available) {
-      const restored = await restoreSavedSessionForUid(targetUid);
-      if (!restored) {
-        setErrorMessage(
-          `${support.reason} Agli baar ke liye Password, 6-Digit OTP, ya Google Sign-In use karein.`
-        );
-      }
-      return;
-    }
-
-    const restored = await restoreSavedSessionForUid(targetUid);
+    const restored = await restoreSavedSessionForUid(targetUid, 'biometric');
     if (!restored) {
-      void handleGoogleSignIn();
+      setErrorMessage(
+        `${support.reason} Agli baar ke liye Password, 6-Digit OTP, ya Google Sign-In use karein.`
+      );
     }
   };
 

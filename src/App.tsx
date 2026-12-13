@@ -107,7 +107,6 @@ export const App: React.FC = () => {
   const {
     firebaseUser,
     isAuthLoading,
-    signInWithGooglePopup,
     signOutFirebase,
     syncUserSessionPresence,
   } = useAuth();
@@ -265,11 +264,14 @@ export const App: React.FC = () => {
       };
     }
     if (backendSession) {
-      const uid = backendSession.ownerUid || backendSession.userId;
+      const canonicalMappedUid = backendSession.email
+        ? storage.findUidByEmail(backendSession.email)
+        : null;
+      const uid = canonicalMappedUid || backendSession.ownerUid || backendSession.userId;
       const savedKyc = storage.getUserKycProfile(uid);
       return {
         uid,
-        userId: backendSession.userId || uid,
+        userId: uid,
         email: backendSession.email,
         displayName: fsService.resolveBestRealUserName(
           [savedKyc?.fullName, backendSession.name],
@@ -619,111 +621,6 @@ export const App: React.FC = () => {
     earn.supportInfo.email,
     handleSignOut,
   ]);
-
-  const handleLinkGoogle = async () => {
-    const prevUid = activeSession?.uid || null;
-    const prevEmail = activeSession?.email || '';
-    const prevName = activeSession?.displayName || '';
-    const prevKyc = prevUid ? storage.getUserKycProfile(prevUid) : null;
-
-    try {
-      const cred = await signInWithGooglePopup();
-      if (cred.user) {
-        const fbUser = cred.user;
-        const previousShadowUid = prevUid && prevUid !== fbUser.uid ? prevUid : null;
-        const hintName = fsService.resolveBestRealUserName(
-          [prevKyc?.fullName, prevName, fbUser.displayName],
-          fbUser.email || prevEmail
-        );
-
-        const mergeRes = await fsService.syncAndMergeCanonicalUserAccount({
-          fbUser,
-          hintName,
-          hintPhone: prevKyc?.phoneNumber,
-          hintAddress: prevKyc?.address,
-          hintCnic: prevKyc?.cnic,
-          previousShadowUid,
-          platform: adminApi.detectClientPlatform(),
-          deviceId,
-          authProvider: 'google',
-        });
-
-        if (mergeRes.isBlocked) {
-          setAdminBlockedNotice(
-            `Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`
-          );
-          showToast('Account blocked by Admin.');
-          await handleSignOut();
-          return;
-        }
-
-        setAdminBlockedNotice(null);
-        const canonicalEmail = mergeRes.email || fbUser.email || prevEmail;
-        const canonicalName = mergeRes.name || hintName;
-
-        try {
-          const idToken = await fbUser.getIdToken();
-          const apiAuth = await adminApi.verifyGoogleSignIn({
-            idToken,
-            email: canonicalEmail,
-            name: canonicalName,
-            firebaseUid: fbUser.uid,
-            photoUrl: fbUser.photoURL,
-            emailVerified: fbUser.emailVerified,
-            previousShadowUid,
-            deviceId,
-          });
-          if (apiAuth.token) {
-            const syncedSession: BackendAuthSession = {
-              token: apiAuth.token,
-              userId: fbUser.uid,
-              ownerUid: fbUser.uid,
-              email: canonicalEmail,
-              name: canonicalName,
-              role: apiAuth.user?.role || 'member',
-              emailVerified: fbUser.emailVerified,
-            };
-            adminApi.setApiBearerToken(apiAuth.token);
-            storage.saveBackendAuthSession(syncedSession);
-            setBackendSession(syncedSession);
-          }
-        } catch (err) {
-          const errMsg = err instanceof Error ? err.message : '';
-          if (errMsg.toLowerCase().includes('block/suspend')) {
-            setAdminBlockedNotice(errMsg);
-            showToast(errMsg);
-            await handleSignOut();
-            return;
-          }
-          // Otherwise fallback cleanly to Firebase Auth session
-        }
-
-        const mergedProfile: UserProfile = {
-          userId: fbUser.uid,
-          name: canonicalName,
-          identifier: canonicalEmail,
-          authType: AuthType.GOOGLE,
-          joinedTimestampMillis: Date.now(),
-          referralCode: `BOSS-${fbUser.uid.slice(-6).toUpperCase()}`,
-          isPhoneVerified: Boolean(mergeRes.phone || prevKyc?.phoneNumber),
-          isGoogleVerified: true,
-        };
-        storage.saveUser(mergedProfile);
-        setCachedGoogleUser(mergedProfile);
-        setGuestProfile(null);
-        showToast(`Google Cloud Sync enabled for ${canonicalEmail}`);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
-      if (msg.includes('auth/unauthorized-domain') && typeof window !== 'undefined') {
-        showToast(
-          `Add "${window.location.hostname}" to Firebase Console -> Authentication -> Authorized domains (gen-lang-client-0326984109).`
-        );
-      } else {
-        showToast(msg);
-      }
-    }
-  };
 
   if (!activeSession || !isSessionUnlocked) {
     return (
@@ -1318,7 +1215,6 @@ export const App: React.FC = () => {
               isCheckingUpdates={isCheckingUpdates}
               onOpenSecurityLock={() => setShowSecurityModal(true)}
               onLockSession={hasQuickLock ? () => setIsSessionUnlocked(false) : undefined}
-              onLinkGoogle={!activeSession.isFirebaseUser ? () => void handleLinkGoogle() : undefined}
               onSignOut={() => void handleSignOut()}
               onNotify={showToast}
             />

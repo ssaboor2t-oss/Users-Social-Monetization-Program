@@ -254,7 +254,7 @@ function generateSixDigitOtp(): string {
   return String(100000 + (arr[0] % 900000));
 }
 
-function encodeBase64Json(obj: unknown): string {
+export function encodeBase64Json(obj: unknown): string {
   const bytes = new TextEncoder().encode(JSON.stringify(obj));
   let bin = '';
   bytes.forEach((b) => {
@@ -549,8 +549,12 @@ export async function verifyEmailOtp(payload: {
     if (candidateHash !== decoded.otpHash) {
       throw new Error('6-digit OTP ghalat hai. Dobara check karein.');
     }
-    const uid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
-    const savedKyc = storage.getUserKycProfile(uid);
+    const shadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+    const mappedUid = storage.findUidByEmail(cleanEmail);
+    const uid = mappedUid || shadowUid;
+    storage.syncBiometricAndSecurityCredentials(uid, shadowUid);
+    storage.mapEmailToUid(cleanEmail, uid);
+    const savedKyc = storage.getUserKycProfile(uid) || storage.getUserKycProfile(shadowUid);
     const resolvedName = resolveBestRealUserName(
       [payload.name, savedKyc?.fullName, decoded.name],
       cleanEmail
@@ -574,6 +578,19 @@ export async function verifyEmailOtp(payload: {
       user,
       exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
     })}`;
+
+    try {
+      await syncAndMergeCanonicalUserAccount({
+        fbUser: { uid, email: cleanEmail, displayName: resolvedName, emailVerified: true },
+        hintName: resolvedName,
+        previousShadowUid: uid !== shadowUid ? shadowUid : undefined,
+        platform: detectClientPlatform(),
+        deviceId: storage.getOrCreateDeviceId(),
+        authProvider: 'gmail_otp',
+      });
+    } catch (e) {
+      console.warn('OTP login canonical sync notice:', e);
+    }
 
     void syncAdminUserPresence({
       uid,
@@ -603,10 +620,16 @@ export async function loginWithPassword(
   deviceId?: string
 ): Promise<AuthResponse> {
   const cleanEmail = email.trim().toLowerCase();
-  const uid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
-  const savedKyc = storage.getUserKycProfile(uid);
+  const shadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+  const mappedUid = storage.findUidByEmail(cleanEmail);
+  const uid = mappedUid || shadowUid;
+  storage.syncBiometricAndSecurityCredentials(uid, shadowUid);
+  storage.mapEmailToUid(cleanEmail, uid);
+  const savedKyc = storage.getUserKycProfile(uid) || storage.getUserKycProfile(shadowUid);
   const storedUser = storage.getUser();
-  const savedMatch = await storage.verifySecurityPassword(uid, password);
+  const savedMatch =
+    (await storage.verifySecurityPassword(uid, password)) ||
+    (uid !== shadowUid && (await storage.verifySecurityPassword(shadowUid, password)));
 
   const blockCheck = await checkAccountBlockStatusForAuth({ uid, email: cleanEmail });
   if (blockCheck.isBlocked) {
@@ -632,6 +655,19 @@ export async function loginWithPassword(
       user,
       exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
     })}`;
+
+    try {
+      await syncAndMergeCanonicalUserAccount({
+        fbUser: { uid, email: cleanEmail, displayName: resolvedName, emailVerified: true },
+        hintName: resolvedName,
+        previousShadowUid: uid !== shadowUid ? shadowUid : undefined,
+        platform: detectClientPlatform(),
+        deviceId,
+        authProvider: 'password',
+      });
+    } catch (e) {
+      console.warn('Password login canonical sync notice:', e);
+    }
 
     void syncAdminUserPresence({
       uid,
@@ -1041,11 +1077,32 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
 } | null> {
   if (!userId) return null;
   try {
-    const snap = await getDoc(doc(db, 'userWallets', userId));
+    let snap = await getDoc(doc(db, 'userWallets', userId));
+    let effectiveUid = userId;
+
+    if (!snap.exists() || !(snap.data()?.balancePKR > 0)) {
+      const storedUser = storage.getUser();
+      const cleanEmail = (
+        snap.exists()
+          ? snap.data()?.userEmail
+          : storedUser?.identifier || storage.getLastRegisteredEmail() || ''
+      )
+        .trim()
+        .toLowerCase();
+      const altUid = cleanEmail ? storage.findUidByEmail(cleanEmail) : null;
+      if (altUid && altUid !== userId) {
+        const altSnap = await getDoc(doc(db, 'userWallets', altUid));
+        if (altSnap.exists() && (altSnap.data()?.balancePKR > 0 || !snap.exists())) {
+          snap = altSnap;
+          effectiveUid = altUid;
+        }
+      }
+    }
+
     if (snap.exists()) {
       const data = snap.data();
       const wallet: UserWalletDto = {
-        userId,
+        userId: effectiveUid,
         userName: data.userName,
         userEmail: data.userEmail,
         balancePKR: data.balancePKR || 0,

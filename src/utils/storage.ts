@@ -126,6 +126,66 @@ export function clearBackendAuthSession(clearSavedUidToken = false): void {
   }
 }
 
+export function syncBiometricAndSecurityCredentials(sourceUid: string, targetUid: string): void {
+  if (!sourceUid || !targetUid || sourceUid === targetUid) return;
+
+  // 1. Quick PIN
+  const pinHash = readItem(`sec_pin_hash_${sourceUid}`) || readItem(`sec_pin_hash_${targetUid}`);
+  const pinSalt = readItem(`sec_pin_salt_${sourceUid}`) || readItem(`sec_pin_salt_${targetUid}`);
+  const pinDev = readItem(`sec_pin_dev_${sourceUid}`) || readItem(`sec_pin_dev_${targetUid}`);
+  if (pinHash && pinSalt) {
+    writeItem(`sec_pin_hash_${sourceUid}`, pinHash);
+    writeItem(`sec_pin_salt_${sourceUid}`, pinSalt);
+    if (pinDev) writeItem(`sec_pin_dev_${sourceUid}`, pinDev);
+    writeItem(`sec_pin_hash_${targetUid}`, pinHash);
+    writeItem(`sec_pin_salt_${targetUid}`, pinSalt);
+    if (pinDev) writeItem(`sec_pin_dev_${targetUid}`, pinDev);
+  }
+
+  // 2. Fingerprint & Biometric
+  const fpEnabled =
+    readItem(`sec_fp_enabled_${sourceUid}`) === '1' || readItem(`sec_fp_enabled_${targetUid}`) === '1';
+  if (fpEnabled) {
+    writeItem(`sec_fp_enabled_${sourceUid}`, '1');
+    writeItem(`sec_fp_enabled_${targetUid}`, '1');
+  }
+  const nativeBio =
+    readItem(`native_bio_enrolled_${sourceUid}`) === '1' ||
+    readItem(`native_bio_enrolled_${targetUid}`) === '1';
+  if (nativeBio) {
+    writeItem(`native_bio_enrolled_${sourceUid}`, '1');
+    writeItem(`native_bio_enrolled_${targetUid}`, '1');
+  }
+  const webAuthn = readItem(`webauthn_cred_${sourceUid}`) || readItem(`webauthn_cred_${targetUid}`);
+  if (webAuthn) {
+    writeItem(`webauthn_cred_${sourceUid}`, webAuthn);
+    writeItem(`webauthn_cred_${targetUid}`, webAuthn);
+  }
+
+  // 3. Security Password
+  const pwdHash = readItem(`sec_pwd_hash_${sourceUid}`) || readItem(`sec_pwd_hash_${targetUid}`);
+  const pwdSalt = readItem(`sec_pwd_salt_${sourceUid}`) || readItem(`sec_pwd_salt_${targetUid}`);
+  if (pwdHash && pwdSalt) {
+    writeItem(`sec_pwd_hash_${sourceUid}`, pwdHash);
+    writeItem(`sec_pwd_salt_${sourceUid}`, pwdSalt);
+    writeItem(`sec_pwd_hash_${targetUid}`, pwdHash);
+    writeItem(`sec_pwd_salt_${targetUid}`, pwdSalt);
+  }
+
+  // 4. Token & KYC Profile
+  const token =
+    readItem(`backend_token_uid_${sourceUid}`) || readItem(`backend_token_uid_${targetUid}`);
+  if (token) {
+    writeItem(`backend_token_uid_${sourceUid}`, token);
+    writeItem(`backend_token_uid_${targetUid}`, token);
+  }
+  const kyc = readItem(`kyc_profile_${sourceUid}`) || readItem(`kyc_profile_${targetUid}`);
+  if (kyc) {
+    writeItem(`kyc_profile_${sourceUid}`, kyc);
+    writeItem(`kyc_profile_${targetUid}`, kyc);
+  }
+}
+
 export async function saveSecurityPassword(uid: string, rawPassword: string): Promise<void> {
   const saltBytes = new Uint8Array(16);
   crypto.getRandomValues(saltBytes);
@@ -135,31 +195,77 @@ export async function saveSecurityPassword(uid: string, rawPassword: string): Pr
   const hashHex = await sha256String(`${saltHex}:${uid}:${rawPassword}`);
   writeItem(`sec_pwd_salt_${uid}`, saltHex);
   writeItem(`sec_pwd_hash_${uid}`, hashHex);
+
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid) {
+    const altHashHex = await sha256String(`${saltHex}:${altUid}:${rawPassword}`);
+    writeItem(`sec_pwd_salt_${altUid}`, saltHex);
+    writeItem(`sec_pwd_hash_${altUid}`, altHashHex);
+  }
 }
 
 export function clearSecurityPassword(uid: string): void {
   removeItem(`sec_pwd_salt_${uid}`);
   removeItem(`sec_pwd_hash_${uid}`);
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid) {
+    removeItem(`sec_pwd_salt_${altUid}`);
+    removeItem(`sec_pwd_hash_${altUid}`);
+  }
 }
 
 export function hasSecurityPassword(uid: string): boolean {
-  return Boolean(readItem(`sec_pwd_hash_${uid}`));
+  if (Boolean(readItem(`sec_pwd_hash_${uid}`))) return true;
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid && Boolean(readItem(`sec_pwd_hash_${altUid}`))) {
+    return true;
+  }
+  return false;
 }
 
 export async function verifySecurityPassword(uid: string, inputPassword: string): Promise<boolean> {
   const saltHex = readItem(`sec_pwd_salt_${uid}`);
   const storedHash = readItem(`sec_pwd_hash_${uid}`);
-  if (!saltHex || !storedHash) return false;
-  const candidateHash = await sha256String(`${saltHex}:${uid}:${inputPassword}`);
-  return candidateHash === storedHash;
+  if (saltHex && storedHash) {
+    const candidateHash = await sha256String(`${saltHex}:${uid}:${inputPassword}`);
+    if (candidateHash === storedHash) return true;
+  }
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid) {
+    const altSalt = readItem(`sec_pwd_salt_${altUid}`);
+    const altHash = readItem(`sec_pwd_hash_${altUid}`);
+    if (altSalt && altHash) {
+      const candidateAlt = await sha256String(`${altSalt}:${altUid}:${inputPassword}`);
+      if (candidateAlt === altHash) {
+        syncBiometricAndSecurityCredentials(altUid, uid);
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function setFingerprintEnabled(uid: string, enabled: boolean): void {
   writeItem(`sec_fp_enabled_${uid}`, enabled ? '1' : '0');
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid) {
+    writeItem(`sec_fp_enabled_${altUid}`, enabled ? '1' : '0');
+  }
 }
 
 export function isFingerprintEnabled(uid: string): boolean {
-  return readItem(`sec_fp_enabled_${uid}`) === '1';
+  if (readItem(`sec_fp_enabled_${uid}`) === '1') return true;
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid && readItem(`sec_fp_enabled_${altUid}`) === '1') {
+    return true;
+  }
+  return false;
 }
 
 export async function saveQuickPin(uid: string, pin4: string, deviceId?: string): Promise<void> {
@@ -175,16 +281,38 @@ export async function saveQuickPin(uid: string, pin4: string, deviceId?: string)
   writeItem(`sec_pin_salt_${uid}`, saltHex);
   writeItem(`sec_pin_hash_${uid}`, hashHex);
   writeItem(`sec_pin_dev_${uid}`, boundDeviceId);
+
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid) {
+    const altHashHex = await sha256String(`${saltHex}:${altUid}:${boundDeviceId}:${cleanPin}`);
+    writeItem(`sec_pin_salt_${altUid}`, saltHex);
+    writeItem(`sec_pin_hash_${altUid}`, altHashHex);
+    writeItem(`sec_pin_dev_${altUid}`, boundDeviceId);
+  }
 }
 
 export function clearQuickPin(uid: string): void {
   removeItem(`sec_pin_salt_${uid}`);
   removeItem(`sec_pin_hash_${uid}`);
   removeItem(`sec_pin_dev_${uid}`);
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid) {
+    removeItem(`sec_pin_salt_${altUid}`);
+    removeItem(`sec_pin_hash_${altUid}`);
+    removeItem(`sec_pin_dev_${altUid}`);
+  }
 }
 
 export function hasQuickPin(uid: string): boolean {
-  return Boolean(readItem(`sec_pin_hash_${uid}`));
+  if (Boolean(readItem(`sec_pin_hash_${uid}`))) return true;
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid && Boolean(readItem(`sec_pin_hash_${altUid}`))) {
+    return true;
+  }
+  return false;
 }
 
 export async function verifyQuickPin(
@@ -197,9 +325,25 @@ export async function verifyQuickPin(
   const saltHex = readItem(`sec_pin_salt_${uid}`);
   const storedHash = readItem(`sec_pin_hash_${uid}`);
   const boundDeviceId = readItem(`sec_pin_dev_${uid}`) || deviceId || getOrCreateDeviceId();
-  if (!saltHex || !storedHash) return false;
-  const candidateHash = await sha256String(`${saltHex}:${uid}:${boundDeviceId}:${cleanPin}`);
-  return candidateHash === storedHash;
+  if (saltHex && storedHash) {
+    const candidateHash = await sha256String(`${saltHex}:${uid}:${boundDeviceId}:${cleanPin}`);
+    if (candidateHash === storedHash) return true;
+  }
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid) {
+    const altSalt = readItem(`sec_pin_salt_${altUid}`);
+    const altHash = readItem(`sec_pin_hash_${altUid}`);
+    const altDev = readItem(`sec_pin_dev_${altUid}`) || boundDeviceId;
+    if (altSalt && altHash) {
+      const candidateAlt = await sha256String(`${altSalt}:${altUid}:${altDev}:${cleanPin}`);
+      if (candidateAlt === altHash) {
+        syncBiometricAndSecurityCredentials(altUid, uid);
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function isQuickLockConfigured(uid: string): boolean {
@@ -350,11 +494,23 @@ function base64UrlToUint8Array(b64url: string): Uint8Array {
 }
 
 export function getWebAuthnCredentialId(uid: string): string | null {
-  return readItem(`webauthn_cred_${uid}`);
+  const direct = readItem(`webauthn_cred_${uid}`);
+  if (direct) return direct;
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid) {
+    return readItem(`webauthn_cred_${altUid}`);
+  }
+  return null;
 }
 
 export function clearWebAuthnCredentialId(uid: string): void {
   removeItem(`webauthn_cred_${uid}`);
+  const lastEmail = getLastRegisteredEmail();
+  const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
+  if (altUid && altUid !== uid) {
+    removeItem(`webauthn_cred_${altUid}`);
+  }
 }
 
 export async function enrollPlatformBiometric(

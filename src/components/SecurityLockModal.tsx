@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, Fingerprint, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
+import { sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
 
 interface SecurityLockModalProps {
@@ -64,6 +65,13 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
       if (enrollRes.ok) {
         setFingerprintEnabled(true);
         storage.setFingerprintEnabled(userId, true);
+        const cleanEmail = userEmail.trim().toLowerCase();
+        if (cleanEmail) {
+          const shadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+          storage.syncBiometricAndSecurityCredentials(userId, shadowUid);
+          const mappedUid = storage.findUidByEmail(cleanEmail);
+          if (mappedUid) storage.syncBiometricAndSecurityCredentials(userId, mappedUid);
+        }
         onSaved('Hardware Fingerprint / Biometric unlock enable ho gaya!');
         setInfoMsg(enrollRes.message);
       } else {
@@ -74,6 +82,13 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
     } else {
       setFingerprintEnabled(true);
       storage.setFingerprintEnabled(userId, true);
+      const cleanEmail = userEmail.trim().toLowerCase();
+      if (cleanEmail) {
+        const shadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+        storage.syncBiometricAndSecurityCredentials(userId, shadowUid);
+        const mappedUid = storage.findUidByEmail(cleanEmail);
+        if (mappedUid) storage.syncBiometricAndSecurityCredentials(userId, mappedUid);
+      }
       setInfoMsg(
         `${currentStatus.reason} Backup ke liye neeche 4-Digit Quick PIN zaroor set karein.`
       );
@@ -94,6 +109,15 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
     setFingerprintEnabled(true);
     setHasExistingPin(true);
     setQuickPin('');
+
+    const cleanEmail = userEmail.trim().toLowerCase();
+    if (cleanEmail) {
+      const shadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+      storage.syncBiometricAndSecurityCredentials(userId, shadowUid);
+      const mappedUid = storage.findUidByEmail(cleanEmail);
+      if (mappedUid) storage.syncBiometricAndSecurityCredentials(userId, mappedUid);
+    }
+
     setInfoMsg('4-Digit Quick PIN is device ke sath securely bind ho gaya!');
     onSaved('4-Digit Quick PIN save ho gaya!');
   };
@@ -116,6 +140,13 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
       return;
     }
     await storage.saveSecurityPassword(userId, trimmed);
+    const cleanEmail = userEmail.trim().toLowerCase();
+    if (cleanEmail) {
+      const shadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+      storage.syncBiometricAndSecurityCredentials(userId, shadowUid);
+      const mappedUid = storage.findUidByEmail(cleanEmail);
+      if (mappedUid) storage.syncBiometricAndSecurityCredentials(userId, mappedUid);
+    }
     setHasExistingPassword(true);
     onSaved('App Login Password save ho gaya!');
     onClose();
