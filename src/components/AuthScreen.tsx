@@ -53,7 +53,6 @@ interface AuthScreenProps {
     kycProfile?: KycRegistrationData;
     isNewAccount?: boolean;
   }) => void;
-  onQuickUnlock: () => void;
   onSwitchAccount: () => void;
   blockedNotice?: string | null;
   releaseLinks?: ReleaseLinksConfig;
@@ -69,7 +68,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   deviceId,
   onGoogleFirebaseSuccess,
   onBackendAuthSuccess,
-  onQuickUnlock,
   onSwitchAccount,
   blockedNotice,
   releaseLinks,
@@ -628,22 +626,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
       const finalName = mergeRes.name || hintName;
       const finalEmail = mergeRes.email || cleanEmail;
+      const finalRole = priorSession?.role || 'member';
 
-      const savedToken =
+      const existingToken =
         storage.getSavedTokenForUid(canonicalUid) ||
         (targetUid !== canonicalUid ? storage.getSavedTokenForUid(targetUid) : null) ||
         priorSession?.token ||
-        `local_session:${encodeBase64Json({
-          user: {
-            userId: canonicalUid,
-            ownerUid: canonicalUid,
-            email: finalEmail,
-            name: finalName,
-            role: 'member',
-            emailVerified: true,
-          },
-          exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
-        })}`;
+        null;
+
+      const savedToken =
+        !existingToken || existingToken.startsWith('local_session:')
+          ? `local_session:${encodeBase64Json({
+              user: {
+                userId: canonicalUid,
+                ownerUid: canonicalUid,
+                email: finalEmail,
+                name: finalName,
+                role: finalRole,
+                emailVerified: true,
+              },
+              exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+            })}`
+          : existingToken;
 
       const restoredSession: BackendAuthSession = {
         token: savedToken,
@@ -651,12 +655,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         ownerUid: canonicalUid,
         email: finalEmail,
         name: finalName,
-        role: priorSession?.role || 'member',
+        role: finalRole,
         emailVerified: true,
       };
 
       adminApi.setApiBearerToken(savedToken);
       storage.saveBackendAuthSession(restoredSession);
+      if (shadowUid && shadowUid !== canonicalUid) {
+        storage.syncBiometricAndSecurityCredentials(canonicalUid, shadowUid);
+      }
 
       void syncUserSessionPresence({
         uid: canonicalUid,
@@ -881,18 +888,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setCreateOtpCode('');
         const cleanPin = createQuickPin.replace(/\D/g, '');
         const resolvedUid = res.user.ownerUid || res.user.userId;
+        const normEmail = (res.user.email || cleanEmail).trim().toLowerCase();
+        const emailShadowUid = normEmail ? `usr_${(await sha256String(normEmail)).slice(0, 20)}` : null;
+        if (normEmail) {
+          storage.mapEmailToUid(normEmail, resolvedUid);
+        }
+        if (emailShadowUid && emailShadowUid !== resolvedUid) {
+          storage.syncBiometricAndSecurityCredentials(resolvedUid, emailShadowUid);
+        }
         void syncUserSessionPresence({
           uid: resolvedUid,
-          email: res.user.email || cleanEmail,
+          email: normEmail,
           name: res.user.name || cleanName,
           authMethod: 'otp',
         });
         onBackendAuthSuccess({
           session: {
             token: res.token,
-            userId: res.user.userId,
+            userId: resolvedUid,
             ownerUid: resolvedUid,
-            email: res.user.email || cleanEmail,
+            email: normEmail,
             name: res.user.name || cleanName,
             role: res.user.role || 'member',
             emailVerified: res.user.emailVerified,

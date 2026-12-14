@@ -217,10 +217,10 @@ export function clearSecurityPassword(uid: string): void {
 }
 
 export function hasSecurityPassword(uid: string): boolean {
-  if (Boolean(readItem(`sec_pwd_hash_${uid}`))) return true;
+  if (readItem(`sec_pwd_hash_${uid}`)) return true;
   const lastEmail = getLastRegisteredEmail();
   const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
-  if (altUid && altUid !== uid && Boolean(readItem(`sec_pwd_hash_${altUid}`))) {
+  if (altUid && altUid !== uid && readItem(`sec_pwd_hash_${altUid}`)) {
     return true;
   }
   return false;
@@ -306,10 +306,10 @@ export function clearQuickPin(uid: string): void {
 }
 
 export function hasQuickPin(uid: string): boolean {
-  if (Boolean(readItem(`sec_pin_hash_${uid}`))) return true;
+  if (readItem(`sec_pin_hash_${uid}`)) return true;
   const lastEmail = getLastRegisteredEmail();
   const altUid = lastEmail ? findUidByEmail(lastEmail) : null;
-  if (altUid && altUid !== uid && Boolean(readItem(`sec_pin_hash_${altUid}`))) {
+  if (altUid && altUid !== uid && readItem(`sec_pin_hash_${altUid}`)) {
     return true;
   }
   return false;

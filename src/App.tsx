@@ -209,10 +209,11 @@ export const App: React.FC = () => {
         if (cancelled) return;
         if (meRes.success && meRes.user) {
           const u = meRes.user;
-          const resolvedUid = u.ownerUid || u.userId;
+          const mappedUid = u.email ? storage.findUidByEmail(u.email) : null;
+          const resolvedUid = mappedUid || u.ownerUid || u.userId;
           const refreshed: BackendAuthSession = {
             token: savedToken,
-            userId: u.userId || resolvedUid,
+            userId: resolvedUid,
             ownerUid: resolvedUid,
             email: u.email,
             name: u.name || 'Boss Member',
@@ -705,10 +706,6 @@ export const App: React.FC = () => {
             if (isNewAccount) {
               showToast(`ID Created & Gmail Verified! Welcome ${session.name}`);
             }
-          }}
-          onQuickUnlock={() => {
-            setAdminBlockedNotice(null);
-            setIsSessionUnlocked(true);
           }}
           onSwitchAccount={() => {
             setAdminBlockedNotice(null);

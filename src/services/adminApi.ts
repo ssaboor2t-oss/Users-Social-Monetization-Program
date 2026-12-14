@@ -1082,10 +1082,9 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
 
     if (!snap.exists() || !(snap.data()?.balancePKR > 0)) {
       const storedUser = storage.getUser();
-      const cleanEmail = (
-        snap.exists()
-          ? snap.data()?.userEmail
-          : storedUser?.identifier || storage.getLastRegisteredEmail() || ''
+      const rawEmail = snap.exists() ? snap.data()?.userEmail : undefined;
+      const cleanEmail = String(
+        rawEmail || storedUser?.identifier || storage.getLastRegisteredEmail() || ''
       )
         .trim()
         .toLowerCase();
