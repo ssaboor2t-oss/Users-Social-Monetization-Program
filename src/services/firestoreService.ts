@@ -143,6 +143,7 @@ export interface FsUserAccount {
   authProvider: string;
   emailVerified: boolean;
   isSuspended: boolean;
+  balancePKR?: number;
   freeMonetizationEnabled?: boolean;
   freePackageLimit?: number;
   totalSpentPKR?: number;
@@ -2923,8 +2924,6 @@ export async function syncAndMergeCanonicalUserAccount(
       deviceId,
       isOnline: true,
       emailVerified: true,
-      balancePKR: effectiveCanonBal,
-      walletBalance: effectiveCanonBal,
       lastLoginAt: serverTimestamp(),
       lastActiveAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -3006,8 +3005,6 @@ export async function syncAndMergeCanonicalUserAccount(
       deviceId,
       isOnline: true,
       emailVerified: true,
-      balancePKR: effectiveCanonBal,
-      walletBalance: effectiveCanonBal,
       lastLoginAt,
       lastActiveAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
