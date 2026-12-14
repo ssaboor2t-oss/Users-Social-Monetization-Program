@@ -118,6 +118,46 @@ export const App: React.FC = () => {
     }
     return saved;
   });
+
+  const backendEmail = backendSession?.email;
+  const backendUserId = backendSession?.userId;
+  const backendOwnerUid = backendSession?.ownerUid;
+  const backendName = backendSession?.name;
+
+  useEffect(() => {
+    if (!backendEmail) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fsService.resolveHighestValueCanonicalAccount({
+          email: backendEmail,
+          authUid: backendUserId,
+        });
+        if (cancelled || !res.canonicalUid) return;
+        if (
+          res.canonicalUid !== backendUserId ||
+          res.canonicalUid !== backendOwnerUid
+        ) {
+          const current = storage.getBackendAuthSession();
+          if (!current) return;
+          const updated: BackendAuthSession = {
+            ...current,
+            userId: res.canonicalUid,
+            ownerUid: res.canonicalUid,
+            name: res.bestName || backendName || current.name,
+          };
+          storage.saveBackendAuthSession(updated);
+          storage.mapEmailToUid(backendEmail, res.canonicalUid);
+          setBackendSession(updated);
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [backendEmail, backendUserId, backendOwnerUid, backendName]);
   const [guestProfile, setGuestProfile] = useState<UserProfile | null>(() => {
     const saved = storage.getUser();
     if (saved && saved.authType === AuthType.GUEST) {
