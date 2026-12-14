@@ -2775,10 +2775,8 @@ export async function syncAndMergeCanonicalUserAccount(
     .slice(0, 1000);
 
   const canonWalletBal = Math.max(0, safeNum(canonWallet?.balancePKR, 0));
-  const canonUserBal = Math.max(
-    0,
-    safeNum(canonUser?.balancePKR ?? canonUser?.walletBalance ?? canonAcc?.balancePKR, 0)
-  );
+  const canonUserBal = Math.max(0, safeNum(canonUser?.balancePKR ?? canonUser?.walletBalance, 0));
+  const canonAccBal = Math.max(0, safeNum(canonAcc?.balancePKR ?? canonAcc?.walletBalance, 0));
   const canonVoucherBal = Math.max(0, safeNum(canonWallet?.returnVoucherBalancePKR, 0));
 
   if (blockResolution.isBlocked || resolution.isBlocked) {
@@ -2857,8 +2855,9 @@ export async function syncAndMergeCanonicalUserAccount(
 
   const nextCanonWalletBal = Math.round((canonWalletBal + transferBalancePKR) * 100) / 100;
   const nextCanonUserBal = Math.round((canonUserBal + transferBalancePKR) * 100) / 100;
+  const nextCanonAccBal = Math.round((canonAccBal + transferBalancePKR) * 100) / 100;
   const nextCanonVoucherBal = Math.round((canonVoucherBal + transferVoucherPKR) * 100) / 100;
-  const effectiveCanonBal = Math.max(nextCanonWalletBal, nextCanonUserBal, resolution.bestBalancePKR);
+  const effectiveCanonBal = Math.max(nextCanonWalletBal, nextCanonUserBal, nextCanonAccBal, resolution.bestBalancePKR, transferBalancePKR);
 
   const emailPrefix = safeEmail.includes('@') ? safeEmail.split('@')[0]?.toLowerCase() || '' : '';
   const shouldUpgradeName = (existingRaw?: unknown): boolean => {
@@ -2895,9 +2894,9 @@ export async function syncAndMergeCanonicalUserAccount(
       status: 'active',
       isBlocked: false,
       isSuspended: false,
-      balancePKR: transferSourceType ? nextCanonUserBal : 0,
-      walletBalance: transferSourceType ? nextCanonUserBal : 0,
-      returnVoucherBalancePKR: 0,
+      balancePKR: effectiveCanonBal,
+      walletBalance: effectiveCanonBal,
+      returnVoucherBalancePKR: nextCanonVoucherBal,
       goldenCardDiscountPct: 0,
       goldenCardShoppingLimitPKR: 0,
       platform,
@@ -2924,6 +2923,8 @@ export async function syncAndMergeCanonicalUserAccount(
       deviceId,
       isOnline: true,
       emailVerified: true,
+      balancePKR: effectiveCanonBal,
+      walletBalance: effectiveCanonBal,
       lastLoginAt: serverTimestamp(),
       lastActiveAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -2931,7 +2932,7 @@ export async function syncAndMergeCanonicalUserAccount(
     if (isGoogleAuthSession && !canonUser.googleLinked) {
       userPatch.googleLinked = true;
     }
-    if (shouldUpgradeName(canonUser.name)) {
+    if (shouldUpgradeName(canonUser.name) || (bestName && !isPlaceholderUserName(bestName))) {
       userPatch.name = bestName;
     }
     if (!safeStr(canonUser.email).trim() || (cleanEmail && safeStr(canonUser.email).trim().toLowerCase() !== cleanEmail)) {
@@ -2957,8 +2958,6 @@ export async function syncAndMergeCanonicalUserAccount(
     }
     if (transferShadowId && transferBalancePKR > 0) {
       userPatch.mergedFromShadowUid = transferShadowId;
-      userPatch.balancePKR = nextCanonUserBal;
-      userPatch.walletBalance = nextCanonUserBal;
     }
     batch.update(userRef, userPatch);
   }
@@ -2979,9 +2978,9 @@ export async function syncAndMergeCanonicalUserAccount(
       status: 'active',
       isBlocked: false,
       isSuspended: false,
-      balancePKR: transferSourceType ? nextCanonUserBal : 0,
-      walletBalance: transferSourceType ? nextCanonUserBal : 0,
-      returnVoucherBalancePKR: 0,
+      balancePKR: effectiveCanonBal,
+      walletBalance: effectiveCanonBal,
+      returnVoucherBalancePKR: nextCanonVoucherBal,
       goldenCardDiscountPct: 0,
       goldenCardShoppingLimitPKR: 0,
       platform,
@@ -3007,6 +3006,8 @@ export async function syncAndMergeCanonicalUserAccount(
       deviceId,
       isOnline: true,
       emailVerified: true,
+      balancePKR: effectiveCanonBal,
+      walletBalance: effectiveCanonBal,
       lastLoginAt,
       lastActiveAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -3014,7 +3015,7 @@ export async function syncAndMergeCanonicalUserAccount(
     if (isGoogleAuthSession && !canonAcc.googleLinked) {
       accPatch.googleLinked = true;
     }
-    if (shouldUpgradeName(canonAcc.name)) {
+    if (shouldUpgradeName(canonAcc.name) || (bestName && !isPlaceholderUserName(bestName))) {
       accPatch.name = bestName;
     }
     if (!safeStr(canonAcc.email).trim() || (cleanEmail && safeStr(canonAcc.email).trim().toLowerCase() !== cleanEmail)) {
@@ -3037,8 +3038,6 @@ export async function syncAndMergeCanonicalUserAccount(
     }
     if (transferShadowId && transferBalancePKR > 0) {
       accPatch.mergedFromShadowUid = transferShadowId;
-      accPatch.balancePKR = nextCanonUserBal;
-      accPatch.walletBalance = nextCanonUserBal;
     }
     batch.update(accRef, accPatch);
   }
