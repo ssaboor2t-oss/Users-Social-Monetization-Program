@@ -9,9 +9,23 @@ export type LoginAuthMethod =
   | 'quick_pin'
   | 'session_restore';
 
+export interface CanonicalUserAccount {
+  uid: string;
+  name: string;
+  email: string;
+  walletBalance: number;
+  balancePKR: number;
+  isVerified: boolean;
+  role?: string;
+  photoURL?: string;
+}
+
 export interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
   resolvedCanonicalUid: string | null;
+  canonicalUser: CanonicalUserAccount | null;
+  setCanonicalUser: (user: CanonicalUserAccount | null) => void;
+  ensureAnonymousAuth: () => Promise<FirebaseUser | null>;
   isAuthLoading: boolean;
   authRedirectError: string | null;
   clearAuthRedirectError: () => void;

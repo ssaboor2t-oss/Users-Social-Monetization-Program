@@ -4,6 +4,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   setPersistence,
+  signInAnonymously,
+  User as FirebaseUser,
 } from 'firebase/auth';
 import {
   addDoc,
@@ -54,6 +56,18 @@ function createFirestoreInstance(): Firestore {
 export const db: Firestore = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+
+export async function ensureFirebaseAuth(): Promise<FirebaseUser | null> {
+  if (auth.currentUser) return auth.currentUser;
+  try {
+    await authPersistenceReady;
+    const cred = await signInAnonymously(auth);
+    return cred.user;
+  } catch (err) {
+    console.warn('Anonymous Firebase Auth notice:', err);
+    return null;
+  }
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object') return false;

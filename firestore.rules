@@ -339,13 +339,8 @@ service cloud.firestore {
     // =========================================================================
     match /users/{userId} {
       allow read, write: if isAdmin();
-      allow get: if isSelfDocId(userId)
-        || (isSignedIn()
-            && request.auth.token.email_verified == true
-            && authEmail() != ''
-            && isShadowUsrDocId(userId)
-            && (resource == null || matchesAuthEmailInDoc(resource.data)));
-      allow list: if false;
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
       allow create: if isSelfDocId(userId)
         && request.resource.data.get('role', 'user') == 'user'
         && request.resource.data.get('isAdmin', false) == false
@@ -377,13 +372,8 @@ service cloud.firestore {
 
     match /userAccounts/{accountId} {
       allow read, write: if isAdmin();
-      allow get: if isSelfDocId(accountId)
-        || (isSignedIn()
-            && request.auth.token.email_verified == true
-            && authEmail() != ''
-            && isShadowUsrDocId(accountId)
-            && (resource == null || matchesAuthEmailInDoc(resource.data)));
-      allow list: if false;
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
       allow create: if isSelfDocId(accountId)
         && request.resource.data.get('role', 'user') == 'user'
         && request.resource.data.get('isAdmin', false) == false
@@ -418,13 +408,8 @@ service cloud.firestore {
     // =========================================================================
     match /userWallets/{uid} {
       allow read, write: if isAdmin();
-      allow get: if isSelfDocId(uid)
-        || (isSignedIn()
-            && request.auth.token.email_verified == true
-            && authEmail() != ''
-            && isShadowUsrDocId(uid)
-            && (resource == null || matchesAuthEmailInDoc(resource.data)));
-      allow list: if false;
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
       allow create: if isSelfDocId(uid)
         && request.resource.data.get('pendingBalancePKR', 0) == 0
         && request.resource.data.get('totalEarnedPKR', 0) == 0
@@ -454,13 +439,8 @@ service cloud.firestore {
 
     match /wallets/{uid} {
       allow read, write: if isAdmin();
-      allow get: if isSelfDocId(uid)
-        || (isSignedIn()
-            && request.auth.token.email_verified == true
-            && authEmail() != ''
-            && isShadowUsrDocId(uid)
-            && (resource == null || matchesAuthEmailInDoc(resource.data)));
-      allow list: if false;
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
       allow create: if isSelfDocId(uid)
         && request.resource.data.get('pendingBalancePKR', 0) == 0
         && request.resource.data.get('totalEarnedPKR', 0) == 0

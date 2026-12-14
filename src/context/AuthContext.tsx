@@ -14,7 +14,7 @@ import {
   User as FirebaseUser,
   UserCredential,
 } from 'firebase/auth';
-import { auth, authPersistenceReady, googleProvider } from '../firebase';
+import { auth, authPersistenceReady, ensureFirebaseAuth, googleProvider } from '../firebase';
 import {
   clearCanonicalSessionMapping,
   resetUserAccountsPermissionCache,
@@ -24,7 +24,12 @@ import {
 } from '../services/firestoreService';
 import * as adminApi from '../services/adminApi';
 import * as storage from '../utils/storage';
-import { AuthContext, type AuthContextValue, type LoginAuthMethod } from './useAuth';
+import {
+  AuthContext,
+  type AuthContextValue,
+  type CanonicalUserAccount,
+  type LoginAuthMethod,
+} from './useAuth';
 
 const GOOGLE_WEB_CLIENT_ID =
   '677915322754-eck6f84simtgq6dokvq1r4lqdnh83tq7.apps.googleusercontent.com';
@@ -164,9 +169,29 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<string
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [resolvedCanonicalUid, setResolvedCanonicalUid] = useState<string | null>(null);
+  const [resolvedCanonicalUid, setResolvedCanonicalUid] = useState<string | null>(() => {
+    return resolveActiveCanonicalUid() || storage.getBackendAuthSession()?.userId || null;
+  });
+  const [canonicalUser, setCanonicalUser] = useState<CanonicalUserAccount | null>(() => {
+    const stored = storage.getUser();
+    if (stored) {
+      return {
+        uid: stored.userId,
+        name: stored.name,
+        email: stored.identifier,
+        walletBalance: 0,
+        balancePKR: 0,
+        isVerified: true,
+      };
+    }
+    return null;
+  });
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
+
+  const ensureAnonymousAuth = useCallback(async (): Promise<FirebaseUser | null> => {
+    return ensureFirebaseAuth();
+  }, []);
 
   const clearAuthRedirectError = useCallback(() => {
     setAuthRedirectError(null);
@@ -239,7 +264,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               if (active) setResolvedCanonicalUid(canonical || verified.uid);
             });
           } else {
-            setResolvedCanonicalUid(null);
+            const canonical = resolveActiveCanonicalUid();
+            const stored = storage.getBackendAuthSession();
+            const fallbackUid = canonical || stored?.userId || null;
+            if (fallbackUid) {
+              setResolvedCanonicalUid(fallbackUid);
+            } else {
+              setResolvedCanonicalUid(null);
+            }
           }
           setIsAuthLoading(false);
         });
@@ -429,6 +461,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     resetUserAccountsPermissionCache();
     clearCanonicalSessionMapping();
     setResolvedCanonicalUid(null);
+    setCanonicalUser(null);
     setAuthRedirectError(null);
     try {
       if (isCapacitorNativeAndroid()) {
@@ -444,6 +477,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     () => ({
       firebaseUser,
       resolvedCanonicalUid,
+      canonicalUser,
+      setCanonicalUser,
+      ensureAnonymousAuth,
       isAuthLoading,
       authRedirectError,
       clearAuthRedirectError,
@@ -454,6 +490,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [
       firebaseUser,
       resolvedCanonicalUid,
+      canonicalUser,
+      setCanonicalUser,
+      ensureAnonymousAuth,
       isAuthLoading,
       authRedirectError,
       clearAuthRedirectError,

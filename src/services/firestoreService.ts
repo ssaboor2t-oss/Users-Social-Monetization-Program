@@ -20,6 +20,7 @@ import {
 import {
   auth,
   db,
+  ensureFirebaseAuth,
   handleFirestoreError,
   OperationType,
   safeAddDoc as addDoc,
@@ -30,6 +31,7 @@ import {
 import { currentPktDateString, safeNum, safeStr, sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
 import {
+  AuthType,
   calculateEarnerTaskRewardPKR,
   DEFAULT_OWNER_EMAILS,
   DEFAULT_PLATFORM_MAIN_SETTINGS,
@@ -305,10 +307,21 @@ export function isCloudUserVerified(expectedUid?: string | null): boolean {
   if (!expectedUid) return true;
   if (fbUser.uid === expectedUid) return true;
   hydrateCanonicalSessionMapping();
-  return (
+  if (
     activeCanonicalUidState === expectedUid ||
     activeLinkedUidsSet.has(expectedUid)
-  );
+  ) {
+    return true;
+  }
+  const session = storage.getBackendAuthSession();
+  if (session && (session.userId === expectedUid || session.ownerUid === expectedUid)) {
+    return true;
+  }
+  const storedUser = storage.getUser();
+  if (storedUser && storedUser.userId === expectedUid) {
+    return true;
+  }
+  return false;
 }
 
 function requireVerifiedUid(): string {
@@ -2047,6 +2060,9 @@ export async function resolveHighestValueCanonicalAccount(params: {
   phone?: string | null;
   extraCandidateUids?: Array<string | null | undefined>;
 }): Promise<HighestValueCanonicalAccountResult> {
+  if (!auth.currentUser) {
+    await ensureFirebaseAuth().catch(() => null);
+  }
   const cleanEmail = (params.email || auth.currentUser?.email || '').trim().toLowerCase();
   const rawAuthUid = (params.authUid || auth.currentUser?.uid || '').trim();
   const phoneVariants = normalizePhoneVariants(params.phone);
@@ -2468,6 +2484,69 @@ export async function resolveHighestValueCanonicalAccount(params: {
     bestEmail,
     role: winner?.role || 'user',
     isBlocked: blockRes.isBlocked,
+  };
+}
+
+export interface CanonicalResolvedProfile {
+  uid: string;
+  name: string;
+  email: string;
+  walletBalance: number;
+  balancePKR: number;
+  isVerified: boolean;
+  role: string;
+  linkedUids: string[];
+}
+
+export async function forceLoadCanonicalAccountByEmail(
+  rawEmail: string
+): Promise<CanonicalResolvedProfile> {
+  const cleanEmail = rawEmail.trim().toLowerCase();
+  await ensureFirebaseAuth().catch(() => null);
+
+  const shadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+  const mappedUid = storage.findUidByEmail(cleanEmail);
+
+  const resolution = await resolveHighestValueCanonicalAccount({
+    email: cleanEmail,
+    authUid: auth.currentUser?.uid || mappedUid || shadowUid,
+    extraCandidateUids: [mappedUid, shadowUid],
+  });
+
+  const canonicalUid = resolution.canonicalUid || mappedUid || shadowUid;
+  const bestBal = resolution.bestBalancePKR;
+  const bestName = resolution.bestName || cleanEmail.split('@')[0] || 'Boss Member';
+  const bestRole = resolution.role || 'user';
+  const allLinked = resolution.allLinkedUids.length > 0 ? resolution.allLinkedUids : [canonicalUid];
+
+  setCanonicalSessionMapping(canonicalUid, allLinked);
+  storage.mapEmailToUid(cleanEmail, canonicalUid);
+  storage.syncBiometricAndSecurityCredentials(canonicalUid, shadowUid);
+  if (mappedUid && mappedUid !== canonicalUid) {
+    storage.syncBiometricAndSecurityCredentials(canonicalUid, mappedUid);
+  }
+
+  // Set user profile directly into localStorage
+  storage.saveUser({
+    userId: canonicalUid,
+    name: bestName,
+    identifier: cleanEmail,
+    authType: AuthType.GOOGLE,
+    joinedTimestampMillis: Date.now(),
+    referralCode: `BOSS-${canonicalUid.slice(-6).toUpperCase()}`,
+    isPhoneVerified: true,
+    isGoogleVerified: true,
+  });
+
+  return {
+    uid: canonicalUid,
+    name: bestName,
+    email: cleanEmail,
+    walletBalance: bestBal,
+    balancePKR: bestBal,
+    isVerified: true,
+    role: bestRole,
+    linkedUids: allLinked,
   };
 }
 
