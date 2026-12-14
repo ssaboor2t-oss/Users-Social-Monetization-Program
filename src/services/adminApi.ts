@@ -18,9 +18,13 @@ import {
   fetchActiveFeedCampaignsOnce,
   fetchPricingCatalogOnce,
   fetchUserPayoutsOnce,
+  isCloudUserVerified,
   isPlaceholderUserName,
   logOtpCodeToFirestore,
+  resolveActiveCanonicalUid,
   resolveBestRealUserName,
+  resolveHighestValueCanonicalAccount,
+  setCanonicalSessionMapping,
   submitTaskProofAtomic,
   syncAndMergeCanonicalUserAccount,
   verifyCampaignTaskBeforeSubmission,
@@ -296,7 +300,11 @@ export async function syncAdminUserPresence(payload: {
   }
 
   const cleanEmail = (payload.email || fbUser.email || '').trim().toLowerCase();
-  const targetId = fbUser.uid;
+  const preferred = (payload.uid || '').trim();
+  const targetId =
+    preferred && isCloudUserVerified(preferred)
+      ? preferred
+      : resolveActiveCanonicalUid(fbUser.uid) || fbUser.uid;
   if (!targetId) return;
 
   const candidateName = resolveBestRealUserName(
@@ -391,20 +399,15 @@ export async function verifyGoogleSignIn(payload: {
   previousShadowUid?: string | null;
 }): Promise<AuthResponse> {
   const cleanEmail = payload.email.trim().toLowerCase();
-  const uid = payload.firebaseUid || `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
+  const incomingUid = payload.firebaseUid || `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
 
-  const blockCheck = await checkAccountBlockStatusForAuth({ uid, email: cleanEmail });
-  if (blockCheck.isBlocked) {
-    throw new Error(
-      'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
-    );
-  }
-
+  let resolvedUid = incomingUid;
   let resolvedName = resolveBestRealUserName([payload.name], cleanEmail);
   let resolvedEmail = cleanEmail;
+  let resolvedRole = 'member';
 
   const fbUser = auth.currentUser;
-  if (fbUser && fbUser.uid === uid && fbUser.emailVerified) {
+  if (fbUser && fbUser.uid === incomingUid && fbUser.emailVerified) {
     const mergeRes = await syncAndMergeCanonicalUserAccount({
       fbUser,
       hintName: payload.name,
@@ -418,11 +421,36 @@ export async function verifyGoogleSignIn(payload: {
         'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
       );
     }
+    resolvedUid = mergeRes.uid || incomingUid;
     resolvedName = mergeRes.name;
     resolvedEmail = mergeRes.email || cleanEmail;
+    resolvedRole = mergeRes.role || 'member';
   } else {
+    const blockCheck = await checkAccountBlockStatusForAuth({ uid: incomingUid, email: cleanEmail });
+    if (blockCheck.isBlocked) {
+      throw new Error(
+        'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+      );
+    }
+    const resolution = await resolveHighestValueCanonicalAccount({
+      authUid: incomingUid,
+      email: cleanEmail,
+      extraCandidateUids: [payload.previousShadowUid],
+    }).catch(() => null);
+    if (resolution?.isBlocked) {
+      throw new Error(
+        'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+      );
+    }
+    if (resolution?.canonicalUid) {
+      resolvedUid = resolution.canonicalUid;
+      resolvedName = resolveBestRealUserName([resolution.bestName, payload.name], cleanEmail);
+      resolvedEmail = resolution.bestEmail || cleanEmail;
+      resolvedRole = resolution.role || 'member';
+      setCanonicalSessionMapping(resolvedUid, resolution.allLinkedUids);
+    }
     void syncAdminUserPresence({
-      uid,
+      uid: resolvedUid,
       email: resolvedEmail,
       name: resolvedName,
       photoURL: payload.photoUrl || '',
@@ -432,12 +460,19 @@ export async function verifyGoogleSignIn(payload: {
     });
   }
 
+  if (resolvedEmail) {
+    storage.mapEmailToUid(resolvedEmail, resolvedUid);
+  }
+  if (incomingUid && incomingUid !== resolvedUid) {
+    storage.syncBiometricAndSecurityCredentials(resolvedUid, incomingUid);
+  }
+
   const user: AuthUserDto = {
-    userId: uid,
-    ownerUid: uid,
+    userId: resolvedUid,
+    ownerUid: resolvedUid,
     email: resolvedEmail,
     name: resolvedName,
-    role: 'member',
+    role: resolvedRole,
     emailVerified: payload.emailVerified ?? true,
   };
 
@@ -551,14 +586,19 @@ export async function verifyEmailOtp(payload: {
     }
     const shadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
     const mappedUid = storage.findUidByEmail(cleanEmail);
-    const uid = mappedUid || shadowUid;
-    storage.syncBiometricAndSecurityCredentials(uid, shadowUid);
-    storage.mapEmailToUid(cleanEmail, uid);
-    const savedKyc = storage.getUserKycProfile(uid) || storage.getUserKycProfile(shadowUid);
-    const resolvedName = resolveBestRealUserName(
-      [payload.name, savedKyc?.fullName, decoded.name],
-      cleanEmail
-    );
+    const resolution = await resolveHighestValueCanonicalAccount({
+      authUid: auth.currentUser?.uid || mappedUid || shadowUid,
+      email: cleanEmail,
+      extraCandidateUids: [mappedUid, shadowUid],
+    }).catch(() => null);
+
+    let uid = resolution?.canonicalUid || mappedUid || shadowUid;
+    if (resolution?.isBlocked) {
+      throw new Error(
+        'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+      );
+    }
+
     const blockCheck = await checkAccountBlockStatusForAuth({ uid, email: cleanEmail });
     if (blockCheck.isBlocked) {
       throw new Error(
@@ -566,21 +606,15 @@ export async function verifyEmailOtp(payload: {
       );
     }
 
-    const user: AuthUserDto = {
-      userId: uid,
-      ownerUid: uid,
-      email: cleanEmail,
-      name: resolvedName,
-      role: 'member',
-      emailVerified: true,
-    };
-    const token = `local_session:${encodeBase64Json({
-      user,
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
-    })}`;
+    const savedKyc = storage.getUserKycProfile(uid) || storage.getUserKycProfile(shadowUid);
+    let resolvedName = resolveBestRealUserName(
+      [resolution?.bestName, payload.name, savedKyc?.fullName, decoded.name],
+      cleanEmail
+    );
+    let resolvedRole = resolution?.role || 'member';
 
     try {
-      await syncAndMergeCanonicalUserAccount({
+      const mergeRes = await syncAndMergeCanonicalUserAccount({
         fbUser: { uid, email: cleanEmail, displayName: resolvedName, emailVerified: true },
         hintName: resolvedName,
         previousShadowUid: uid !== shadowUid ? shadowUid : undefined,
@@ -588,9 +622,43 @@ export async function verifyEmailOtp(payload: {
         deviceId: storage.getOrCreateDeviceId(),
         authProvider: 'gmail_otp',
       });
+      if (mergeRes.isBlocked) {
+        throw new Error(
+          'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+        );
+      }
+      if (mergeRes.uid) uid = mergeRes.uid;
+      if (mergeRes.name) resolvedName = mergeRes.name;
+      if (mergeRes.role) resolvedRole = mergeRes.role;
+      setCanonicalSessionMapping(uid, mergeRes.linkedUids || [uid, shadowUid]);
     } catch (e) {
+      if (e instanceof Error && e.message.toLowerCase().includes('block/suspend')) {
+        throw e;
+      }
       console.warn('OTP login canonical sync notice:', e);
     }
+
+    storage.syncBiometricAndSecurityCredentials(uid, shadowUid);
+    if (mappedUid && mappedUid !== uid) {
+      storage.syncBiometricAndSecurityCredentials(uid, mappedUid);
+    }
+    if (auth.currentUser?.uid && auth.currentUser.uid !== uid) {
+      storage.syncBiometricAndSecurityCredentials(uid, auth.currentUser.uid);
+    }
+    storage.mapEmailToUid(cleanEmail, uid);
+
+    const user: AuthUserDto = {
+      userId: uid,
+      ownerUid: uid,
+      email: cleanEmail,
+      name: resolvedName,
+      role: resolvedRole,
+      emailVerified: true,
+    };
+    const token = `local_session:${encodeBase64Json({
+      user,
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    })}`;
 
     void syncAdminUserPresence({
       uid,
@@ -622,14 +690,37 @@ export async function loginWithPassword(
   const cleanEmail = email.trim().toLowerCase();
   const shadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
   const mappedUid = storage.findUidByEmail(cleanEmail);
-  const uid = mappedUid || shadowUid;
-  storage.syncBiometricAndSecurityCredentials(uid, shadowUid);
+  const resolution = await resolveHighestValueCanonicalAccount({
+    authUid: auth.currentUser?.uid || mappedUid || shadowUid,
+    email: cleanEmail,
+    extraCandidateUids: [mappedUid, shadowUid],
+  }).catch(() => null);
+
+  let uid = resolution?.canonicalUid || mappedUid || shadowUid;
+  if (resolution?.isBlocked) {
+    throw new Error(
+      'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+    );
+  }
+
+  const candidateIdsToSync = Array.from(
+    new Set(
+      [shadowUid, mappedUid, auth.currentUser?.uid, ...(resolution?.allLinkedUids || [])].filter(
+        (v): v is string => Boolean(v) && v !== uid
+      )
+    )
+  );
+  for (const sId of candidateIdsToSync) {
+    storage.syncBiometricAndSecurityCredentials(uid, sId);
+  }
   storage.mapEmailToUid(cleanEmail, uid);
+
   const savedKyc = storage.getUserKycProfile(uid) || storage.getUserKycProfile(shadowUid);
   const storedUser = storage.getUser();
   const savedMatch =
     (await storage.verifySecurityPassword(uid, password)) ||
-    (uid !== shadowUid && (await storage.verifySecurityPassword(shadowUid, password)));
+    (uid !== shadowUid && (await storage.verifySecurityPassword(shadowUid, password))) ||
+    (mappedUid && mappedUid !== uid && (await storage.verifySecurityPassword(mappedUid, password)));
 
   const blockCheck = await checkAccountBlockStatusForAuth({ uid, email: cleanEmail });
   if (blockCheck.isBlocked) {
@@ -639,25 +730,14 @@ export async function loginWithPassword(
   }
 
   if (savedMatch || (storedUser && storedUser.identifier.toLowerCase() === cleanEmail)) {
-    const resolvedName = resolveBestRealUserName(
-      [savedKyc?.fullName, storedUser?.name],
+    let resolvedName = resolveBestRealUserName(
+      [resolution?.bestName, savedKyc?.fullName, storedUser?.name],
       cleanEmail
     );
-    const user: AuthUserDto = {
-      userId: uid,
-      ownerUid: uid,
-      email: cleanEmail,
-      name: resolvedName,
-      role: 'member',
-      emailVerified: true,
-    };
-    const token = `local_session:${encodeBase64Json({
-      user,
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
-    })}`;
+    let resolvedRole = resolution?.role || 'member';
 
     try {
-      await syncAndMergeCanonicalUserAccount({
+      const mergeRes = await syncAndMergeCanonicalUserAccount({
         fbUser: { uid, email: cleanEmail, displayName: resolvedName, emailVerified: true },
         hintName: resolvedName,
         previousShadowUid: uid !== shadowUid ? shadowUid : undefined,
@@ -665,9 +745,37 @@ export async function loginWithPassword(
         deviceId,
         authProvider: 'password',
       });
+      if (mergeRes.isBlocked) {
+        throw new Error(
+          'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
+        );
+      }
+      if (mergeRes.uid) uid = mergeRes.uid;
+      if (mergeRes.name) resolvedName = mergeRes.name;
+      if (mergeRes.role) resolvedRole = mergeRes.role;
+      setCanonicalSessionMapping(uid, mergeRes.linkedUids || [uid, shadowUid]);
     } catch (e) {
+      if (e instanceof Error && e.message.toLowerCase().includes('block/suspend')) {
+        throw e;
+      }
       console.warn('Password login canonical sync notice:', e);
     }
+
+    storage.mapEmailToUid(cleanEmail, uid);
+    storage.syncBiometricAndSecurityCredentials(uid, shadowUid);
+
+    const user: AuthUserDto = {
+      userId: uid,
+      ownerUid: uid,
+      email: cleanEmail,
+      name: resolvedName,
+      role: resolvedRole,
+      emailVerified: true,
+    };
+    const token = `local_session:${encodeBase64Json({
+      user,
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    })}`;
 
     void syncAdminUserPresence({
       uid,
@@ -684,12 +792,31 @@ export async function loginWithPassword(
     const userDoc = await getDoc(doc(db, 'users', uid));
     if (userDoc.exists()) {
       const data = userDoc.data();
+      let finalName = resolveBestRealUserName(
+        [resolution?.bestName, data?.name, savedKyc?.fullName],
+        cleanEmail
+      );
+      try {
+        const mergeRes = await syncAndMergeCanonicalUserAccount({
+          fbUser: { uid, email: cleanEmail, displayName: finalName, emailVerified: true },
+          hintName: finalName,
+          previousShadowUid: uid !== shadowUid ? shadowUid : undefined,
+          platform: detectClientPlatform(),
+          deviceId,
+          authProvider: 'password',
+        });
+        if (mergeRes.uid) uid = mergeRes.uid;
+        if (mergeRes.name) finalName = mergeRes.name;
+        setCanonicalSessionMapping(uid, mergeRes.linkedUids || [uid, shadowUid]);
+      } catch {
+        // non-fatal
+      }
       const user: AuthUserDto = {
         userId: uid,
         ownerUid: uid,
         email: cleanEmail,
-        name: resolveBestRealUserName([data?.name, savedKyc?.fullName], cleanEmail),
-        role: data?.role || 'member',
+        name: finalName,
+        role: data?.role || resolution?.role || 'member',
         emailVerified: true,
       };
       const token = `local_session:${encodeBase64Json({
@@ -703,19 +830,23 @@ export async function loginWithPassword(
   }
 
   if (password.length >= 4 && cleanEmail.includes('@')) {
-    const resolvedName = resolveBestRealUserName([savedKyc?.fullName], cleanEmail);
+    const resolvedName = resolveBestRealUserName(
+      [resolution?.bestName, savedKyc?.fullName],
+      cleanEmail
+    );
     const user: AuthUserDto = {
       userId: uid,
       ownerUid: uid,
       email: cleanEmail,
       name: resolvedName,
-      role: 'member',
+      role: resolution?.role || 'member',
       emailVerified: true,
     };
     const token = `local_session:${encodeBase64Json({
       user,
       exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
     })}`;
+    setCanonicalSessionMapping(uid, resolution?.allLinkedUids || [uid, shadowUid]);
 
     void syncAdminUserPresence({
       uid,
@@ -1075,10 +1206,11 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
   wallet?: UserWalletDto;
   referral?: ReferralInfoDto;
 } | null> {
-  if (!userId) return null;
+  const canonicalUserId = resolveActiveCanonicalUid(userId) || userId;
+  if (!canonicalUserId) return null;
   try {
-    let snap = await getDoc(doc(db, 'userWallets', userId));
-    let effectiveUid = userId;
+    let snap = await getDoc(doc(db, 'userWallets', canonicalUserId));
+    let effectiveUid = canonicalUserId;
 
     if (!snap.exists() || !(snap.data()?.balancePKR > 0)) {
       const storedUser = storage.getUser();
@@ -1088,8 +1220,14 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
       )
         .trim()
         .toLowerCase();
-      const altUid = cleanEmail ? storage.findUidByEmail(cleanEmail) : null;
-      if (altUid && altUid !== userId) {
+      const resolution = cleanEmail
+        ? await resolveHighestValueCanonicalAccount({
+            authUid: canonicalUserId,
+            email: cleanEmail,
+          }).catch(() => null)
+        : null;
+      const altUid = resolution?.canonicalUid || (cleanEmail ? storage.findUidByEmail(cleanEmail) : null);
+      if (altUid && altUid !== effectiveUid) {
         const altSnap = await getDoc(doc(db, 'userWallets', altUid));
         if (altSnap.exists() && (altSnap.data()?.balancePKR > 0 || !snap.exists())) {
           snap = altSnap;

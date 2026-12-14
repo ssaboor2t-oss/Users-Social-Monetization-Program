@@ -220,17 +220,100 @@ export interface FsPayout {
   updatedAt?: Timestamp | null;
 }
 
+const CANONICAL_SESSION_STORAGE_KEY = 'boss_social_canonical_session_map_v1';
+let activeCanonicalUidState: string | null = null;
+let activeLinkedUidsSet = new Set<string>();
+
+function hydrateCanonicalSessionMapping(): void {
+  if (activeCanonicalUidState) return;
+  try {
+    const raw = window.localStorage.getItem(CANONICAL_SESSION_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { canonicalUid?: unknown; linkedUids?: unknown };
+    if (typeof parsed.canonicalUid === 'string' && parsed.canonicalUid.trim()) {
+      activeCanonicalUidState = parsed.canonicalUid.trim();
+      const set = new Set<string>([activeCanonicalUidState]);
+      if (Array.isArray(parsed.linkedUids)) {
+        for (const item of parsed.linkedUids) {
+          if (typeof item === 'string' && item.trim()) set.add(item.trim());
+        }
+      }
+      activeLinkedUidsSet = set;
+    }
+  } catch {
+    // ignore storage read issues
+  }
+}
+
+export function setCanonicalSessionMapping(
+  canonicalUid: string,
+  linkedUids: readonly string[] = []
+): void {
+  const cleanCanon = canonicalUid.trim();
+  if (!cleanCanon) return;
+  activeCanonicalUidState = cleanCanon;
+  const nextSet = new Set<string>([cleanCanon]);
+  if (auth.currentUser?.uid) nextSet.add(auth.currentUser.uid);
+  for (const id of linkedUids) {
+    const trimmed = typeof id === 'string' ? id.trim() : '';
+    if (trimmed) nextSet.add(trimmed);
+  }
+  activeLinkedUidsSet = nextSet;
+  try {
+    window.localStorage.setItem(
+      CANONICAL_SESSION_STORAGE_KEY,
+      JSON.stringify({ canonicalUid: cleanCanon, linkedUids: Array.from(nextSet) })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearCanonicalSessionMapping(): void {
+  activeCanonicalUidState = null;
+  activeLinkedUidsSet = new Set<string>();
+  try {
+    window.localStorage.removeItem(CANONICAL_SESSION_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function resolveActiveCanonicalUid(fallbackUid?: string | null): string {
+  hydrateCanonicalSessionMapping();
+  const fbUid = auth.currentUser?.uid || '';
+  if (activeCanonicalUidState) {
+    if (!fbUid || activeLinkedUidsSet.has(fbUid)) {
+      return activeCanonicalUidState;
+    }
+  }
+  return (fallbackUid || fbUid || '').trim();
+}
+
+export function getActiveLinkedUids(): string[] {
+  hydrateCanonicalSessionMapping();
+  const ids = new Set<string>(activeLinkedUidsSet);
+  if (auth.currentUser?.uid) ids.add(auth.currentUser.uid);
+  if (activeCanonicalUidState) ids.add(activeCanonicalUidState);
+  return Array.from(ids);
+}
+
 export function isCloudUserVerified(expectedUid?: string | null): boolean {
   const fbUser = auth.currentUser;
   if (!fbUser) return false;
-  if (expectedUid && fbUser.uid !== expectedUid) return false;
-  return true;
+  if (!expectedUid) return true;
+  if (fbUser.uid === expectedUid) return true;
+  hydrateCanonicalSessionMapping();
+  return (
+    activeCanonicalUidState === expectedUid ||
+    activeLinkedUidsSet.has(expectedUid)
+  );
 }
 
 function requireVerifiedUid(): string {
   const user = auth.currentUser;
   if (!user) throw new Error('User must be signed in before accessing Firestore.');
-  return user.uid;
+  return resolveActiveCanonicalUid(user.uid) || user.uid;
 }
 
 function isPermissionDeniedError(error: unknown): boolean {
@@ -689,11 +772,19 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
 export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampaign[]> {
   if (!isCloudUserVerified(ownerUid)) return [];
   const path = 'campaigns';
+  const authUid = auth.currentUser?.uid || '';
+  const queryUids = Array.from(new Set([ownerUid, authUid].filter((v) => v.length > 0)));
   try {
-    const q = query(collection(db, path), where('ownerUid', '==', ownerUid), limit(25));
-    const snapshot = await getDocs(q);
-    return snapshot.docs
-      .map((d) => {
+    const snaps = await Promise.allSettled(
+      queryUids.map((uidKey) =>
+        getDocs(query(collection(db, path), where('ownerUid', '==', uidKey), limit(25)))
+      )
+    );
+    const byId = new Map<string, FsCampaign>();
+    for (const res of snaps) {
+      if (res.status !== 'fulfilled') continue;
+      for (const d of res.value.docs) {
+        if (byId.has(d.id)) continue;
         const raw = d.data();
         const parsedUrls = Array.isArray(raw.targetUrls)
           ? raw.targetUrls
@@ -702,7 +793,7 @@ export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampai
               .slice(0, 10)
           : undefined;
         const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
-        return {
+        byId.set(d.id, {
           id: d.id,
           ownerUid: safeStr(raw.ownerUid),
           title: sanitizeServiceLabel(safeStr(raw.title)),
@@ -733,11 +824,14 @@ export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampai
           autoHidden: Boolean(raw.autoHidden),
           createdAt: (raw.createdAt as Timestamp | null) ?? null,
           updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
-        };
-      })
-      .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+        });
+      }
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
+    );
   } catch (error) {
-    if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
+    if (isCloudUserVerified(ownerUid) && !isPermissionDeniedError(error)) {
       handleFirestoreError(error, OperationType.LIST, path, false);
     }
     return [];
@@ -926,11 +1020,20 @@ export async function createCampaignInFirestore(
           }
           walletUpdate.balancePKR = Math.max(0, Math.round((currentBal - deductAmount) * 100) / 100);
 
+          const authMirrorUid = auth.currentUser?.uid;
           const mirrorRefs = [
             doc(db, 'wallets', uid),
             doc(db, 'users', uid),
             doc(db, 'userAccounts', uid),
             doc(db, 'userAccounts', `usr_${uid}`),
+            ...(authMirrorUid && authMirrorUid !== uid
+              ? [
+                  doc(db, 'userWallets', authMirrorUid),
+                  doc(db, 'wallets', authMirrorUid),
+                  doc(db, 'users', authMirrorUid),
+                  doc(db, 'userAccounts', authMirrorUid),
+                ]
+              : []),
           ];
           const mirrorSnaps = await Promise.all(
             mirrorRefs.map((ref) => getDoc(ref).catch(() => null))
@@ -1531,12 +1634,24 @@ export async function fetchUserTaskSubmissionsOnce(
 ): Promise<Record<string, unknown>[]> {
   if (!isCloudUserVerified(ownerUid)) return [];
   const path = 'taskSubmissions';
+  const authUid = auth.currentUser?.uid || '';
+  const queryUids = Array.from(new Set([ownerUid, authUid].filter((v) => v.length > 0)));
   try {
-    const q = query(collection(db, path), where('userId', '==', ownerUid), limit(25));
-    const snapshot = await getDocs(q);
-    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const snaps = await Promise.allSettled(
+      queryUids.map((uidKey) =>
+        getDocs(query(collection(db, path), where('userId', '==', uidKey), limit(25)))
+      )
+    );
+    const byId = new Map<string, Record<string, unknown>>();
+    for (const res of snaps) {
+      if (res.status !== 'fulfilled') continue;
+      for (const d of res.value.docs) {
+        if (!byId.has(d.id)) byId.set(d.id, { id: d.id, ...d.data() });
+      }
+    }
+    return Array.from(byId.values());
   } catch (error) {
-    if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
+    if (isCloudUserVerified(ownerUid) && !isPermissionDeniedError(error)) {
       handleFirestoreError(error, OperationType.LIST, path, false);
     }
     return [];
@@ -1896,6 +2011,465 @@ export async function checkAccountBlockStatusForAuth(params: {
   return initialRes;
 }
 
+export function normalizePhoneVariants(rawPhone?: string | null): string[] {
+  if (!rawPhone) return [];
+  const cleaned = rawPhone.trim().replace(/[^\d+]/g, '');
+  if (!cleaned) return [];
+  const digits = cleaned.replace(/\D/g, '');
+  const variants = new Set<string>([rawPhone.trim(), cleaned]);
+  if (digits.length >= 10) {
+    const last10 = digits.slice(-10);
+    variants.add(`0${last10}`);
+    variants.add(`+92${last10}`);
+    variants.add(`92${last10}`);
+    variants.add(last10);
+  }
+  return Array.from(variants).filter((v) => v.length >= 7);
+}
+
+export interface HighestValueCanonicalAccountResult {
+  canonicalUid: string;
+  matchedUids: string[];
+  allLinkedUids: string[];
+  bestBalancePKR: number;
+  bestVoucherPKR: number;
+  bestName: string;
+  bestPhone: string;
+  bestEmail: string;
+  role: string;
+  isBlocked: boolean;
+}
+
+export async function resolveHighestValueCanonicalAccount(params: {
+  authUid?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  extraCandidateUids?: Array<string | null | undefined>;
+}): Promise<HighestValueCanonicalAccountResult> {
+  const cleanEmail = (params.email || auth.currentUser?.email || '').trim().toLowerCase();
+  const rawAuthUid = (params.authUid || auth.currentUser?.uid || '').trim();
+  const phoneVariants = normalizePhoneVariants(params.phone);
+  const emailShadowUid = cleanEmail ? `usr_${(await sha256String(cleanEmail)).slice(0, 20)}` : '';
+  const mappedLocalUid = cleanEmail ? storage.findUidByEmail(cleanEmail) : null;
+
+  const discoveredIds = new Set<string>();
+  const addId = (val?: unknown) => {
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed && /^[a-zA-Z0-9_:@.-]{3,160}$/.test(trimmed)) {
+        discoveredIds.add(trimmed);
+      }
+    }
+  };
+
+  addId(rawAuthUid);
+  addId(auth.currentUser?.uid);
+  addId(mappedLocalUid);
+  addId(emailShadowUid);
+  for (const extra of params.extraCandidateUids || []) {
+    addId(extra);
+  }
+
+  interface CandidateDocs {
+    userSnap: DocumentSnapshot<DocumentData> | null;
+    accSnap: DocumentSnapshot<DocumentData> | null;
+    walletSnap: DocumentSnapshot<DocumentData> | null;
+    legacyWalletSnap: DocumentSnapshot<DocumentData> | null;
+  }
+
+  const candidateDocsMap = new Map<string, CandidateDocs>();
+  const ensureBucket = (uidKey: string): CandidateDocs => {
+    let entry = candidateDocsMap.get(uidKey);
+    if (!entry) {
+      entry = { userSnap: null, accSnap: null, walletSnap: null, legacyWalletSnap: null };
+      candidateDocsMap.set(uidKey, entry);
+    }
+    return entry;
+  };
+
+  // 1. Run Firestore queries by normalized email, phone variants, and linkedUids when authenticated
+  if (auth.currentUser) {
+    const queryTasks: Array<Promise<void>> = [];
+    const runCollectionQuery = (colName: 'users' | 'userAccounts', q: ReturnType<typeof query>) => {
+      queryTasks.push(
+        getDocs(q)
+          .then((snap) => {
+            snap.docs.forEach((d) => {
+              addId(d.id);
+              const data = d.data() as Record<string, unknown>;
+              addId(data.canonicalUid);
+              addId(data.ownerUid);
+              addId(data.userId);
+              if (Array.isArray(data.linkedUids)) {
+                data.linkedUids.forEach((lid) => addId(lid));
+              }
+              const bucket = ensureBucket(d.id);
+              if (colName === 'users') bucket.userSnap = d as unknown as DocumentSnapshot<DocumentData>;
+              else bucket.accSnap = d as unknown as DocumentSnapshot<DocumentData>;
+            });
+          })
+          .catch(() => {
+            // Non-fatal if rule/index skips query
+          })
+      );
+    };
+
+    if (cleanEmail) {
+      runCollectionQuery(
+        'users',
+        query(collection(db, 'users'), where('email', '==', cleanEmail), limit(10))
+      );
+      runCollectionQuery(
+        'users',
+        query(collection(db, 'users'), where('userEmail', '==', cleanEmail), limit(10))
+      );
+      runCollectionQuery(
+        'userAccounts',
+        query(collection(db, 'userAccounts'), where('email', '==', cleanEmail), limit(10))
+      );
+      runCollectionQuery(
+        'userAccounts',
+        query(collection(db, 'userAccounts'), where('userEmail', '==', cleanEmail), limit(10))
+      );
+    }
+
+    for (const pVar of phoneVariants.slice(0, 3)) {
+      runCollectionQuery(
+        'users',
+        query(collection(db, 'users'), where('phone', '==', pVar), limit(5))
+      );
+      runCollectionQuery(
+        'users',
+        query(collection(db, 'users'), where('phoneNumber', '==', pVar), limit(5))
+      );
+      runCollectionQuery(
+        'userAccounts',
+        query(collection(db, 'userAccounts'), where('phone', '==', pVar), limit(5))
+      );
+    }
+
+    if (auth.currentUser.uid) {
+      runCollectionQuery(
+        'users',
+        query(
+          collection(db, 'users'),
+          where('linkedUids', 'array-contains', auth.currentUser.uid),
+          limit(10)
+        )
+      );
+      runCollectionQuery(
+        'userAccounts',
+        query(
+          collection(db, 'userAccounts'),
+          where('linkedUids', 'array-contains', auth.currentUser.uid),
+          limit(10)
+        )
+      );
+    }
+
+    await Promise.allSettled(queryTasks);
+  }
+
+  // 2. Direct getDoc across all discovered IDs (capped at 15) for users, userAccounts, userWallets, wallets
+  const idList = Array.from(discoveredIds).slice(0, 15);
+  await Promise.allSettled(
+    idList.map(async (uidKey) => {
+      const bucket = ensureBucket(uidKey);
+      const [uRes, aRes, wRes, lwRes] = await Promise.allSettled([
+        bucket.userSnap ? Promise.resolve(bucket.userSnap) : getDoc(doc(db, 'users', uidKey)),
+        bucket.accSnap ? Promise.resolve(bucket.accSnap) : getDoc(doc(db, 'userAccounts', uidKey)),
+        getDoc(doc(db, 'userWallets', uidKey)),
+        getDoc(doc(db, 'wallets', uidKey)),
+      ]);
+      if (uRes.status === 'fulfilled' && uRes.value && uRes.value.exists()) {
+        bucket.userSnap = uRes.value;
+      }
+      if (aRes.status === 'fulfilled' && aRes.value && aRes.value.exists()) {
+        bucket.accSnap = aRes.value;
+      }
+      if (wRes.status === 'fulfilled' && wRes.value && wRes.value.exists()) {
+        bucket.walletSnap = wRes.value;
+      }
+      if (lwRes.status === 'fulfilled' && lwRes.value && lwRes.value.exists()) {
+        bucket.legacyWalletSnap = lwRes.value;
+      }
+    })
+  );
+
+  // Follow any canonicalUid references not yet fetched
+  const extraCanonicalTargets: string[] = [];
+  for (const [, bucket] of candidateDocsMap.entries()) {
+    const uRefUid = safeStr(bucket.userSnap?.data()?.canonicalUid).trim();
+    const aRefUid = safeStr(bucket.accSnap?.data()?.canonicalUid).trim();
+    for (const refUid of [uRefUid, aRefUid]) {
+      if (refUid && !candidateDocsMap.has(refUid)) {
+        extraCanonicalTargets.push(refUid);
+      }
+    }
+  }
+  if (extraCanonicalTargets.length > 0) {
+    await Promise.allSettled(
+      Array.from(new Set(extraCanonicalTargets))
+        .slice(0, 5)
+        .map(async (uidKey) => {
+          const bucket = ensureBucket(uidKey);
+          const [uRes, aRes, wRes, lwRes] = await Promise.allSettled([
+            getDoc(doc(db, 'users', uidKey)),
+            getDoc(doc(db, 'userAccounts', uidKey)),
+            getDoc(doc(db, 'userWallets', uidKey)),
+            getDoc(doc(db, 'wallets', uidKey)),
+          ]);
+          if (uRes.status === 'fulfilled' && uRes.value.exists()) bucket.userSnap = uRes.value;
+          if (aRes.status === 'fulfilled' && aRes.value.exists()) bucket.accSnap = aRes.value;
+          if (wRes.status === 'fulfilled' && wRes.value.exists()) bucket.walletSnap = wRes.value;
+          if (lwRes.status === 'fulfilled' && lwRes.value.exists()) bucket.legacyWalletSnap = lwRes.value;
+        })
+    );
+  }
+
+  interface ScoredCandidate {
+    uid: string;
+    score: number;
+    bal: number;
+    voucher: number;
+    name: string;
+    phone: string;
+    email: string;
+    role: string;
+    isShadow: boolean;
+    exists: boolean;
+  }
+
+  const scored: ScoredCandidate[] = [];
+  const allLinkedSet = new Set<string>();
+  const matchedExistingUids: string[] = [];
+
+  for (const [uidKey, bucket] of candidateDocsMap.entries()) {
+    const uDoc = bucket.userSnap?.exists() ? (bucket.userSnap.data() as Record<string, unknown>) : null;
+    const aDoc = bucket.accSnap?.exists() ? (bucket.accSnap.data() as Record<string, unknown>) : null;
+    const wDoc = bucket.walletSnap?.exists() ? (bucket.walletSnap.data() as Record<string, unknown>) : null;
+    const lwDoc = bucket.legacyWalletSnap?.exists()
+      ? (bucket.legacyWalletSnap.data() as Record<string, unknown>)
+      : null;
+
+    const docEmail = safeStr(
+      uDoc?.email || aDoc?.email || wDoc?.userEmail || lwDoc?.userEmail
+    )
+      .trim()
+      .toLowerCase();
+    const docPhone = safeStr(
+      uDoc?.phone || uDoc?.phoneNumber || aDoc?.phone || aDoc?.phoneNumber || wDoc?.phoneNumber
+    ).trim();
+
+    // Verify ownership/match before ranking foreign records
+    const isShadow = uidKey.startsWith('usr_');
+    const idMatchesCaller =
+      uidKey === rawAuthUid ||
+      uidKey === emailShadowUid ||
+      uidKey === mappedLocalUid ||
+      (auth.currentUser?.uid && uidKey === auth.currentUser.uid);
+    const emailMatches = Boolean(cleanEmail && docEmail && docEmail === cleanEmail);
+    const phoneMatches =
+      phoneVariants.length > 0 &&
+      Boolean(docPhone) &&
+      normalizePhoneVariants(docPhone).some((v) => phoneVariants.includes(v));
+    const linkedMatches =
+      Boolean(auth.currentUser?.uid) &&
+      ((Array.isArray(uDoc?.linkedUids) && uDoc.linkedUids.includes(auth.currentUser!.uid)) ||
+        (Array.isArray(aDoc?.linkedUids) && aDoc.linkedUids.includes(auth.currentUser!.uid)));
+
+    const docExists = Boolean(uDoc || aDoc || wDoc || lwDoc);
+    if (!idMatchesCaller && !emailMatches && !phoneMatches && !linkedMatches) {
+      continue;
+    }
+
+    allLinkedSet.add(uidKey);
+    if (Array.isArray(uDoc?.linkedUids)) {
+      uDoc.linkedUids.forEach((lid) => {
+        if (typeof lid === 'string' && lid.trim()) allLinkedSet.add(lid.trim());
+      });
+    }
+    if (Array.isArray(aDoc?.linkedUids)) {
+      aDoc.linkedUids.forEach((lid) => {
+        if (typeof lid === 'string' && lid.trim()) allLinkedSet.add(lid.trim());
+      });
+    }
+    if (docExists) {
+      matchedExistingUids.push(uidKey);
+    }
+
+    const walletBal = Math.max(
+      0,
+      safeNum(wDoc?.balancePKR, 0),
+      safeNum(lwDoc?.balancePKR, 0)
+    );
+    const accountBal = Math.max(
+      0,
+      safeNum(uDoc?.balancePKR ?? uDoc?.walletBalance, 0),
+      safeNum(aDoc?.balancePKR ?? aDoc?.walletBalance, 0)
+    );
+    const bal = Math.max(walletBal, accountBal);
+    const voucher = Math.max(
+      0,
+      safeNum(wDoc?.returnVoucherBalancePKR, 0),
+      safeNum(lwDoc?.returnVoucherBalancePKR, 0),
+      safeNum(uDoc?.returnVoucherBalancePKR, 0)
+    );
+    const totalEarned = Math.max(
+      0,
+      safeNum(wDoc?.totalEarnedPKR, 0),
+      safeNum(uDoc?.totalEarnedPKR, 0)
+    );
+    const approvedTasks = Math.max(
+      0,
+      safeNum(wDoc?.approvedTasksCount, 0),
+      safeNum(uDoc?.approvedTasksCount, 0)
+    );
+    const referralsCount = Math.max(
+      0,
+      safeNum(wDoc?.totalReferralsCount, 0),
+      safeNum(wDoc?.referredUsersCount, 0)
+    );
+    const role = safeStr(uDoc?.role || aDoc?.role, 'user').trim().toLowerCase();
+    const isOwnerOrAdmin =
+      docEmail === 'ssaboor2t@gmail.com' ||
+      cleanEmail === 'ssaboor2t@gmail.com' ||
+      role === 'owner' ||
+      role === 'admin' ||
+      role === 'superadmin' ||
+      role === 'super_admin' ||
+      uDoc?.isAdmin === true ||
+      uDoc?.isOwner === true ||
+      aDoc?.isAdmin === true ||
+      aDoc?.isOwner === true;
+
+    const providerStr = safeStr(uDoc?.authProvider || aDoc?.authProvider).toLowerCase();
+    const isGoogleLinked =
+      !isShadow &&
+      (uDoc?.googleLinked === true ||
+        aDoc?.googleLinked === true ||
+        providerStr === 'google' ||
+        (auth.currentUser?.uid === uidKey &&
+          auth.currentUser.providerData?.some((p) => p.providerId === 'google.com')));
+
+    const candidateName = resolveBestRealUserName(
+      [uDoc?.name, aDoc?.name, wDoc?.userName],
+      docEmail || cleanEmail
+    );
+
+    let score = 0;
+    if (docExists) score += 100;
+    if (isOwnerOrAdmin) score += 1_000_000_000;
+    if (bal > 0) score += 100_000_000 + Math.round(bal * 100);
+    if (voucher > 0) score += 5_000_000 + Math.round(voucher * 10);
+    if (
+      totalEarned > 0 ||
+      approvedTasks > 0 ||
+      referralsCount > 0 ||
+      wDoc?.hasPurchasedMin200Package ||
+      uDoc?.isBuyer ||
+      aDoc?.isBuyer
+    ) {
+      score += 2_000_000 + Math.round(totalEarned * 10) + approvedTasks * 100 + referralsCount * 500;
+    }
+    if (isGoogleLinked) score += 500_000;
+    else if (!isShadow) score += 100_000;
+    if (uDoc || aDoc || wDoc) score += 10_000;
+    if (!isPlaceholderUserName(candidateName)) score += 1_000;
+    if (docPhone) score += 500;
+    // Prefer canonical primary account when doc isn't explicitly a redirected mirror
+    if (!safeStr(uDoc?.canonicalUid).trim() || safeStr(uDoc?.canonicalUid).trim() === uidKey) {
+      score += 250;
+    }
+
+    scored.push({
+      uid: uidKey,
+      score,
+      bal,
+      voucher,
+      name: candidateName,
+      phone: docPhone,
+      email: docEmail || cleanEmail,
+      role: role || 'user',
+      isShadow,
+      exists: docExists,
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const winner = scored[0];
+  const canonicalUid =
+    winner?.uid || rawAuthUid || mappedLocalUid || emailShadowUid || '';
+
+  const winnerBucket = canonicalUid ? candidateDocsMap.get(canonicalUid) : undefined;
+  const winnerUserSnap = winnerBucket?.userSnap || null;
+  const winnerAccSnap = winnerBucket?.accSnap || null;
+
+  let blockRes = resolveAccountSuspensionState({
+    userDoc: winnerUserSnap?.exists() ? (winnerUserSnap.data() as Record<string, unknown>) : null,
+    accountDoc: winnerAccSnap?.exists() ? (winnerAccSnap.data() as Record<string, unknown>) : null,
+    shadowDocs: matchedExistingUids
+      .filter((id) => id !== canonicalUid)
+      .flatMap((id) => {
+        const b = candidateDocsMap.get(id);
+        return [
+          b?.userSnap?.exists() ? (b.userSnap.data() as Record<string, unknown>) : null,
+          b?.accSnap?.exists() ? (b.accSnap.data() as Record<string, unknown>) : null,
+        ];
+      }),
+  });
+
+  if (
+    blockRes.isBlocked &&
+    canonicalUid &&
+    ((winnerUserSnap && winnerUserSnap.metadata.fromCache) ||
+      (winnerAccSnap && winnerAccSnap.metadata.fromCache))
+  ) {
+    const [sUserRes, sAccRes] = await Promise.allSettled([
+      getDocFromServer(doc(db, 'users', canonicalUid)),
+      getDocFromServer(doc(db, 'userAccounts', canonicalUid)),
+    ]);
+    blockRes = resolveAccountSuspensionState({
+      userDoc:
+        sUserRes.status === 'fulfilled' && sUserRes.value.exists()
+          ? (sUserRes.value.data() as Record<string, unknown>)
+          : null,
+      accountDoc:
+        sAccRes.status === 'fulfilled' && sAccRes.value.exists()
+          ? (sAccRes.value.data() as Record<string, unknown>)
+          : null,
+    });
+  }
+
+  if (canonicalUid) allLinkedSet.add(canonicalUid);
+  if (rawAuthUid) allLinkedSet.add(rawAuthUid);
+  if (emailShadowUid) allLinkedSet.add(emailShadowUid);
+
+  const bestBalancePKR = Math.max(0, ...scored.map((s) => s.bal));
+  const bestVoucherPKR = Math.max(0, ...scored.map((s) => s.voucher));
+  const bestPhone =
+    scored.find((s) => s.phone)?.phone || (params.phone || '').trim().slice(0, 30);
+  const bestEmail =
+    scored.find((s) => s.email)?.email || cleanEmail || 'user@gmail.com';
+  const bestName = resolveBestRealUserName(
+    scored.map((s) => s.name),
+    bestEmail
+  );
+
+  return {
+    canonicalUid,
+    matchedUids: matchedExistingUids,
+    allLinkedUids: Array.from(allLinkedSet),
+    bestBalancePKR,
+    bestVoucherPKR,
+    bestName,
+    bestPhone,
+    bestEmail,
+    role: winner?.role || 'user',
+    isBlocked: blockRes.isBlocked,
+  };
+}
+
 export interface CanonicalSyncAndMergeParams {
   fbUser: {
     uid: string;
@@ -1922,12 +2496,14 @@ export interface CanonicalSyncAndMergeResult {
   walletBalancePKR: number;
   isBlocked: boolean;
   mergedShadowCount: number;
+  linkedUids?: string[];
+  role?: string;
 }
 
 export async function syncAndMergeCanonicalUserAccount(
   params: CanonicalSyncAndMergeParams
 ): Promise<CanonicalSyncAndMergeResult> {
-  const uid = params.fbUser.uid;
+  const incomingUid = params.fbUser.uid;
   const cleanEmail = (
     params.fbUser.email ||
     auth.currentUser?.email ||
@@ -1946,9 +2522,13 @@ export async function syncAndMergeCanonicalUserAccount(
     params.authProvider === 'password' ||
     params.authProvider === 'biometric' ||
     params.authProvider === 'quick_pin';
-  if (!uid || (!isOtpOrPasswordAuth && (!auth.currentUser || auth.currentUser.uid !== uid)) || params.fbUser.emailVerified === false) {
+  if (
+    !incomingUid ||
+    (!isOtpOrPasswordAuth && (!auth.currentUser || auth.currentUser.uid !== incomingUid)) ||
+    params.fbUser.emailVerified === false
+  ) {
     return {
-      uid,
+      uid: incomingUid,
       email: safeEmail,
       name: fallbackName,
       phone: (params.hintPhone || '').trim(),
@@ -1957,6 +2537,29 @@ export async function syncAndMergeCanonicalUserAccount(
       mergedShadowCount: 0,
     };
   }
+
+  // Always resolve the highest-value primary account across users/userAccounts/wallets first!
+  const resolution = await resolveHighestValueCanonicalAccount({
+    authUid: incomingUid,
+    email: cleanEmail,
+    phone: params.hintPhone,
+    extraCandidateUids: [params.previousShadowUid],
+  });
+
+  const uid = resolution.canonicalUid || incomingUid;
+  const currentAuthUid = auth.currentUser?.uid || '';
+  const allLinkedUids = Array.from(
+    new Set(
+      [
+        uid,
+        incomingUid,
+        currentAuthUid,
+        ...resolution.allLinkedUids,
+      ].filter((id): id is string => Boolean(id) && id.trim().length > 0)
+    )
+  ).slice(0, 30);
+
+  setCanonicalSessionMapping(uid, allLinkedUids);
 
   const deviceId = (params.deviceId || storage.getOrCreateDeviceId()).slice(0, 128);
   const platform = params.platform || 'web';
@@ -1970,11 +2573,18 @@ export async function syncAndMergeCanonicalUserAccount(
 
   const candidateShadowIds = Array.from(
     new Set(
-      [emailShadowUid, legacyShadowUid, mappedLocalUid, prevShadow].filter(
-        (id): id is string => Boolean(id) && id !== uid
-      )
+      [
+        emailShadowUid,
+        legacyShadowUid,
+        mappedLocalUid,
+        prevShadow,
+        incomingUid,
+        currentAuthUid,
+        ...resolution.matchedUids,
+      ].filter((id): id is string => Boolean(id) && id !== uid)
     )
   );
+  // Only auto-delete/merge usr_ shadow docs (NEVER delete another real Firebase UID)
   const firestoreShadowIds = candidateShadowIds.filter((id) => /^usr_[a-zA-Z0-9_-]+$/.test(id));
 
   const userRef = doc(db, 'users', uid);
@@ -2107,6 +2717,7 @@ export async function syncAndMergeCanonicalUserAccount(
 
   const bestName = resolveBestRealUserName(
     [
+      resolution.bestName,
       params.hintName,
       ...shadowKycs.map((k) => k.fullName),
       canonKyc?.fullName,
@@ -2122,6 +2733,7 @@ export async function syncAndMergeCanonicalUserAccount(
 
   const bestPhone = firstNonEmpty(
     params.hintPhone,
+    resolution.bestPhone,
     ...shadowKycs.map((k) => k.phoneNumber),
     canonKyc?.phoneNumber,
     canonUser?.phone,
@@ -2169,21 +2781,28 @@ export async function syncAndMergeCanonicalUserAccount(
   );
   const canonVoucherBal = Math.max(0, safeNum(canonWallet?.returnVoucherBalancePKR, 0));
 
-  if (blockResolution.isBlocked) {
+  if (blockResolution.isBlocked || resolution.isBlocked) {
     return {
       uid,
       email: safeEmail,
       name: bestName,
       phone: bestPhone,
-      walletBalancePKR: Math.max(canonWalletBal, canonUserBal),
+      walletBalancePKR: Math.max(canonWalletBal, canonUserBal, resolution.bestBalancePKR),
       isBlocked: true,
       mergedShadowCount: 0,
+      linkedUids: allLinkedUids,
+      role: resolution.role,
     };
   }
 
-  // Migrate local KYC & email mapping to canonical uid
+  // Always point local email mapping + Fingerprint/PIN/Password credentials to canonicalUid
   if (cleanEmail) {
     storage.mapEmailToUid(cleanEmail, uid);
+  }
+  for (const sId of candidateShadowIds) {
+    if (sId && sId !== uid) {
+      storage.syncBiometricAndSecurityCredentials(uid, sId);
+    }
   }
   if (bestPhone || bestAddress || bestCnic || shadowKycs.length > 0) {
     storage.saveUserKycProfile(uid, {
@@ -2195,7 +2814,23 @@ export async function syncAndMergeCanonicalUserAccount(
     });
   }
 
-  // Pick a shadow source with balance > 0 for atomic transfer (when present)
+  // If Firebase Auth is NOT signed in (e.g., local OTP/Password session restore without Firebase token),
+  // return the resolved highest-value account without writing a Rs. 0 profile over it.
+  if (!auth.currentUser) {
+    return {
+      uid,
+      email: safeEmail,
+      name: bestName,
+      phone: bestPhone,
+      walletBalancePKR: Math.max(canonWalletBal, canonUserBal, resolution.bestBalancePKR),
+      isBlocked: false,
+      mergedShadowCount: 0,
+      linkedUids: allLinkedUids,
+      role: resolution.role,
+    };
+  }
+
+  // Pick a usr_ shadow source with balance > 0 for atomic transfer (when present)
   let transferShadowId: string | null = null;
   let transferSourceType: 'userWallets' | 'users' | null = null;
   let transferBalancePKR = 0;
@@ -2223,6 +2858,7 @@ export async function syncAndMergeCanonicalUserAccount(
   const nextCanonWalletBal = Math.round((canonWalletBal + transferBalancePKR) * 100) / 100;
   const nextCanonUserBal = Math.round((canonUserBal + transferBalancePKR) * 100) / 100;
   const nextCanonVoucherBal = Math.round((canonVoucherBal + transferVoucherPKR) * 100) / 100;
+  const effectiveCanonBal = Math.max(nextCanonWalletBal, nextCanonUserBal, resolution.bestBalancePKR);
 
   const emailPrefix = safeEmail.includes('@') ? safeEmail.split('@')[0]?.toLowerCase() || '' : '';
   const shouldUpgradeName = (existingRaw?: unknown): boolean => {
@@ -2235,6 +2871,10 @@ export async function syncAndMergeCanonicalUserAccount(
     return false;
   };
 
+  const isGoogleAuthSession =
+    authProvider === 'google' ||
+    Boolean(auth.currentUser?.providerData?.some((p) => p.providerId === 'google.com'));
+
   const batch = writeBatch(db);
   const transferMeta = transferShadowId ? { mergedFromShadowUid: transferShadowId } : {};
 
@@ -2244,6 +2884,8 @@ export async function syncAndMergeCanonicalUserAccount(
       uid,
       userId: uid,
       ownerUid: uid,
+      canonicalUid: uid,
+      linkedUids: allLinkedUids,
       email: safeEmail,
       name: bestName,
       ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
@@ -2263,6 +2905,7 @@ export async function syncAndMergeCanonicalUserAccount(
       isOnline: true,
       accountType: 'both',
       authProvider,
+      googleLinked: isGoogleAuthSession,
       emailVerified: true,
       ...transferMeta,
       lastLoginAt: serverTimestamp(),
@@ -2275,6 +2918,8 @@ export async function syncAndMergeCanonicalUserAccount(
       uid,
       userId: uid,
       ownerUid: uid,
+      canonicalUid: uid,
+      linkedUids: arrayUnion(...allLinkedUids),
       platform,
       deviceId,
       isOnline: true,
@@ -2283,6 +2928,9 @@ export async function syncAndMergeCanonicalUserAccount(
       lastActiveAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (isGoogleAuthSession && !canonUser.googleLinked) {
+      userPatch.googleLinked = true;
+    }
     if (shouldUpgradeName(canonUser.name)) {
       userPatch.name = bestName;
     }
@@ -2320,6 +2968,8 @@ export async function syncAndMergeCanonicalUserAccount(
     batch.set(accRef, {
       userId: uid,
       ownerUid: uid,
+      canonicalUid: uid,
+      linkedUids: allLinkedUids,
       email: safeEmail,
       name: bestName,
       ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
@@ -2339,6 +2989,7 @@ export async function syncAndMergeCanonicalUserAccount(
       isOnline: true,
       accountType: 'both',
       authProvider,
+      googleLinked: isGoogleAuthSession,
       emailVerified: true,
       ...transferMeta,
       lastLoginAt,
@@ -2350,6 +3001,8 @@ export async function syncAndMergeCanonicalUserAccount(
     const accPatch: Record<string, unknown> = {
       userId: uid,
       ownerUid: uid,
+      canonicalUid: uid,
+      linkedUids: arrayUnion(...allLinkedUids),
       platform,
       deviceId,
       isOnline: true,
@@ -2358,6 +3011,9 @@ export async function syncAndMergeCanonicalUserAccount(
       lastActiveAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (isGoogleAuthSession && !canonAcc.googleLinked) {
+      accPatch.googleLinked = true;
+    }
     if (shouldUpgradeName(canonAcc.name)) {
       accPatch.name = bestName;
     }
@@ -2480,6 +3136,8 @@ export async function syncAndMergeCanonicalUserAccount(
           uid,
           userId: uid,
           ownerUid: uid,
+          canonicalUid: uid,
+          linkedUids: arrayUnion(...allLinkedUids),
           email: safeEmail,
           name: bestName,
           ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
@@ -2499,6 +3157,8 @@ export async function syncAndMergeCanonicalUserAccount(
         {
           userId: uid,
           ownerUid: uid,
+          canonicalUid: uid,
+          linkedUids: arrayUnion(...allLinkedUids),
           email: safeEmail,
           name: bestName,
           ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
@@ -2524,6 +3184,7 @@ export async function syncAndMergeCanonicalUserAccount(
           isBlocked: false,
           status: 'active',
           mergedToUid: uid,
+          canonicalUid: uid,
           ...(item.collection === 'userWallets' || item.collection === 'wallets'
             ? { userName: bestName, userEmail: safeEmail }
             : { name: bestName, email: safeEmail }),
@@ -2533,14 +3194,49 @@ export async function syncAndMergeCanonicalUserAccount(
     }
   }
 
+  // 5. If current request.auth.uid differs from canonicalUid, sync canonical balance & profile
+  //    onto users/{auth.uid} and userAccounts/{auth.uid} so any legacy listener also shows real balance.
+  if (currentAuthUid && currentAuthUid !== uid) {
+    const mirrorPayload = {
+      uid: currentAuthUid,
+      userId: currentAuthUid,
+      ownerUid: uid,
+      canonicalUid: uid,
+      linkedUids: allLinkedUids,
+      email: safeEmail,
+      name: bestName,
+      ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
+      ...(bestPhoto ? { photoURL: bestPhoto } : {}),
+      balancePKR: effectiveCanonBal,
+      walletBalance: effectiveCanonBal,
+      status: 'active',
+      isBlocked: false,
+      isSuspended: false,
+      platform,
+      deviceId,
+      isOnline: true,
+      authProvider,
+      emailVerified: true,
+      lastLoginAt,
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await Promise.allSettled([
+      setDoc(doc(db, 'users', currentAuthUid), mirrorPayload, { merge: true }),
+      setDoc(doc(db, 'userAccounts', currentAuthUid), mirrorPayload, { merge: true }),
+    ]);
+  }
+
   return {
     uid,
     email: safeEmail,
     name: bestName,
     phone: bestPhone,
-    walletBalancePKR: Math.max(nextCanonWalletBal, nextCanonUserBal),
+    walletBalancePKR: effectiveCanonBal,
     isBlocked: false,
     mergedShadowCount,
+    linkedUids: allLinkedUids,
+    role: resolution.role,
   };
 }
 
@@ -2703,6 +3399,11 @@ export async function upsertUserAccount(params: {
       if (!existingEmail || (safeEmail && existingEmail !== safeEmail)) {
         updates.email = safeEmail;
       }
+      const linked = getActiveLinkedUids();
+      if (linked.length > 0) {
+        updates.linkedUids = arrayUnion(...linked);
+        updates.canonicalUid = uid;
+      }
       await updateDoc(docRef, updates);
     }
   } catch (error) {
@@ -2768,7 +3469,7 @@ export async function fetchUserReferralsOnce(referrerUid: string): Promise<FsRef
       })
       .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
   } catch (error) {
-    if (auth.currentUser?.uid === referrerUid && !isPermissionDeniedError(error)) {
+    if (isCloudUserVerified(referrerUid) && !isPermissionDeniedError(error)) {
       handleFirestoreError(error, OperationType.LIST, path, false);
     }
     return [];
@@ -3075,13 +3776,15 @@ export async function fetchUserPayoutsOnce(
   if (!isCloudUserVerified(ownerUid)) return [];
   const byId = new Map<string, FsPayout>();
   const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
+  const authUid = auth.currentUser?.uid || '';
+  const uidList = Array.from(new Set([ownerUid, authUid].filter((v) => v.length > 0)));
 
-  const queries = [
-    getDocs(query(collection(db, 'payouts'), where('ownerUid', '==', ownerUid), limit(25))),
-    getDocs(query(collection(db, 'payouts'), where('userId', '==', ownerUid), limit(25))),
-    getDocs(query(collection(db, 'withdrawals'), where('uid', '==', ownerUid), limit(25))),
-    getDocs(query(collection(db, 'withdrawals'), where('userId', '==', ownerUid), limit(25))),
-  ];
+  const queries = uidList.flatMap((u) => [
+    getDocs(query(collection(db, 'payouts'), where('ownerUid', '==', u), limit(25))),
+    getDocs(query(collection(db, 'payouts'), where('userId', '==', u), limit(25))),
+    getDocs(query(collection(db, 'withdrawals'), where('uid', '==', u), limit(25))),
+    getDocs(query(collection(db, 'withdrawals'), where('userId', '==', u), limit(25))),
+  ]);
   if (cleanEmail) {
     queries.push(
       getDocs(query(collection(db, 'withdrawals'), where('email', '==', cleanEmail), limit(25))),
@@ -3112,6 +3815,8 @@ export function observeUserWithdrawals(
 ): Unsubscribe {
   if (!isCloudUserVerified(ownerUid)) return () => {};
   const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
+  const authUid = auth.currentUser?.uid || '';
+  const uidList = Array.from(new Set([ownerUid, authUid].filter((v) => v.length > 0)));
   const bucketMaps = new Map<string, Map<string, FsPayout>>();
 
   const emitMerged = () => {
@@ -3141,35 +3846,35 @@ export function observeUserWithdrawals(
         emitMerged();
       },
       (error) => {
-        if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
+        if (isCloudUserVerified(ownerUid) && !isPermissionDeniedError(error)) {
           handleFirestoreError(error, OperationType.LIST, pathLabel, false);
         }
       }
     );
   };
 
-  const unsubs: Unsubscribe[] = [
+  const unsubs: Unsubscribe[] = uidList.flatMap((u, idx) => [
     attach(
-      'w_uid',
-      query(collection(db, 'withdrawals'), where('uid', '==', ownerUid), limit(25)),
+      `w_uid_${idx}`,
+      query(collection(db, 'withdrawals'), where('uid', '==', u), limit(25)),
       'withdrawals'
     ),
     attach(
-      'w_userId',
-      query(collection(db, 'withdrawals'), where('userId', '==', ownerUid), limit(25)),
+      `w_userId_${idx}`,
+      query(collection(db, 'withdrawals'), where('userId', '==', u), limit(25)),
       'withdrawals'
     ),
     attach(
-      'p_ownerUid',
-      query(collection(db, 'payouts'), where('ownerUid', '==', ownerUid), limit(25)),
+      `p_ownerUid_${idx}`,
+      query(collection(db, 'payouts'), where('ownerUid', '==', u), limit(25)),
       'payouts'
     ),
     attach(
-      'p_userId',
-      query(collection(db, 'payouts'), where('userId', '==', ownerUid), limit(25)),
+      `p_userId_${idx}`,
+      query(collection(db, 'payouts'), where('userId', '==', u), limit(25)),
       'payouts'
     ),
-  ];
+  ]);
 
   if (cleanEmail) {
     unsubs.push(
@@ -3227,22 +3932,30 @@ export async function createPayoutRequestInFirestore(params: {
   const userRef = doc(db, 'users', uid);
   const userAccountRef = doc(db, 'userAccounts', uid);
   const legacyUserAccountRef = doc(db, 'userAccounts', `usr_${uid}`);
+  const authUid = auth.currentUser?.uid;
+  const authMirrorRefs =
+    authUid && authUid !== uid
+      ? [
+          doc(db, 'userWallets', authUid),
+          doc(db, 'wallets', authUid),
+          doc(db, 'users', authUid),
+          doc(db, 'userAccounts', authUid),
+        ]
+      : [];
 
-  const [uwSnap, wSnap, uSnap, uaSnap, luaSnap] = await Promise.allSettled([
-    getDoc(userWalletRef),
-    getDoc(walletRef),
-    getDoc(userRef),
-    getDoc(userAccountRef),
-    getDoc(legacyUserAccountRef),
-  ]);
-
-  const balanceDocs = [
-    { ref: userWalletRef, snap: uwSnap },
-    { ref: walletRef, snap: wSnap },
-    { ref: userRef, snap: uSnap },
-    { ref: userAccountRef, snap: uaSnap },
-    { ref: legacyUserAccountRef, snap: luaSnap },
+  const allBalanceRefs = [
+    userWalletRef,
+    walletRef,
+    userRef,
+    userAccountRef,
+    legacyUserAccountRef,
+    ...authMirrorRefs,
   ];
+  const settledBalanceSnaps = await Promise.allSettled(allBalanceRefs.map((ref) => getDoc(ref)));
+  const balanceDocs = allBalanceRefs.map((ref, idx) => ({
+    ref,
+    snap: settledBalanceSnaps[idx],
+  }));
 
   let foundAnyBalanceDoc = false;
   let maxLiveBalance = 0;

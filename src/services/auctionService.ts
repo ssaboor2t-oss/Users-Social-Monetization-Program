@@ -32,6 +32,7 @@ import {
   WalletDepositStatus,
 } from '../types/models';
 import { safeNum, safeStr } from '../utils/crypto';
+import { resolveActiveCanonicalUid } from './firestoreService';
 
 function toMillis(val: unknown, fallback = Date.now()): number {
   if (val instanceof Timestamp) return val.toMillis();
@@ -93,7 +94,7 @@ export async function submitWalletDeposit(params: {
   if (!currentUser?.uid) {
     throw new Error('Please sign in with your verified Google account to deposit funds.');
   }
-  const uid = currentUser.uid;
+  const uid = resolveActiveCanonicalUid(currentUser.uid) || currentUser.uid;
   const amount = Math.round(Number(params.amountPKR) * 100) / 100;
   if (!Number.isFinite(amount) || amount < 50 || amount > 1000000) {
     throw new Error('Please enter a valid deposit amount between Rs. 50 and Rs. 1,000,000.');
@@ -464,7 +465,8 @@ export async function placeAuctionBid(params: {
   if (!currentUser?.uid) {
     throw new Error('Bid lagane ke liye verified Google account se sign in karein.');
   }
-  const uid = currentUser.uid;
+  const uid = resolveActiveCanonicalUid(currentUser.uid) || currentUser.uid;
+  const authUid = currentUser.uid;
   const { auction, bidAmount } = params;
 
   if (auction.status !== 'LIVE') {
@@ -535,6 +537,14 @@ export async function placeAuctionBid(params: {
     doc(db, 'users', uid),
     doc(db, 'userAccounts', uid),
     doc(db, 'userAccounts', `usr_${uid}`),
+    ...(authUid !== uid
+      ? [
+          doc(db, 'userWallets', authUid),
+          doc(db, 'wallets', authUid),
+          doc(db, 'users', authUid),
+          doc(db, 'userAccounts', authUid),
+        ]
+      : []),
   ];
   const mirrorSnaps = await Promise.all(mirrorRefs.map((ref) => getDoc(ref).catch(() => null)));
   const mirrorUpdates: Array<{ ref: typeof walletRef; nextBal: number }> = [];
@@ -691,7 +701,8 @@ export async function placeAuctionComboBids(params: {
   if (!currentUser?.uid) {
     throw new Error('Bid lagane ke liye verified account se sign in karein.');
   }
-  const uid = currentUser.uid;
+  const uid = resolveActiveCanonicalUid(currentUser.uid) || currentUser.uid;
+  const authUid = currentUser.uid;
   const { auction, bidAmounts } = params;
 
   if (auction.status !== 'LIVE') {
@@ -766,6 +777,14 @@ export async function placeAuctionComboBids(params: {
     doc(db, 'users', uid),
     doc(db, 'userAccounts', uid),
     doc(db, 'userAccounts', `usr_${uid}`),
+    ...(authUid !== uid
+      ? [
+          doc(db, 'userWallets', authUid),
+          doc(db, 'wallets', authUid),
+          doc(db, 'users', authUid),
+          doc(db, 'userAccounts', authUid),
+        ]
+      : []),
   ];
   const mirrorSnaps = await Promise.all(mirrorRefs.map((ref) => getDoc(ref).catch(() => null)));
   const mirrorUpdates: Array<{ ref: typeof walletRef; nextBal: number }> = [];
@@ -944,10 +963,11 @@ export async function submitAuctionWinnerClaim(params: {
   isPrimaryWinner?: boolean;
   isInWinnerUids?: boolean;
 }): Promise<void> {
-  const uid = auth.currentUser?.uid;
-  if (!uid) {
+  const authUid = auth.currentUser?.uid;
+  if (!authUid) {
     throw new Error('Prize claim submit karne ke liye signed in hona zaroori hai.');
   }
+  const uid = resolveActiveCanonicalUid(authUid) || authUid;
   const cleanName = params.name.trim().slice(0, 120);
   const cleanPhone = params.phone.trim().slice(0, 40);
   const cleanAddress = params.address.trim().slice(0, 320);

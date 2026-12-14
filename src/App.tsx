@@ -10,7 +10,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useAuth } from './context/AuthContext';
+import { useAuth } from './context/useAuth';
 import {
   AuthType,
   BackendAuthSession,
@@ -107,6 +107,7 @@ export const App: React.FC = () => {
   const {
     firebaseUser,
     isAuthLoading,
+    resolvedCanonicalUid,
     signOutFirebase,
     syncUserSessionPresence,
   } = useAuth();
@@ -248,8 +249,13 @@ export const App: React.FC = () => {
 
   const activeSession: ActiveSession | null = useMemo(() => {
     if (firebaseUser) {
-      const uid = firebaseUser.uid;
-      const savedKyc = storage.getUserKycProfile(uid);
+      const uid =
+        resolvedCanonicalUid ||
+        fsService.resolveActiveCanonicalUid(firebaseUser.uid) ||
+        firebaseUser.uid;
+      const savedKyc =
+        storage.getUserKycProfile(uid) ||
+        (uid !== firebaseUser.uid ? storage.getUserKycProfile(firebaseUser.uid) : null);
       const resolvedEmail = firebaseUser.email || backendSession?.email || '';
       return {
         uid,
@@ -259,7 +265,10 @@ export const App: React.FC = () => {
           [savedKyc?.fullName, firebaseUser.displayName, backendSession?.name],
           resolvedEmail
         ),
-        bearerToken: backendSession?.token || storage.getSavedTokenForUid(uid),
+        bearerToken:
+          backendSession?.token ||
+          storage.getSavedTokenForUid(uid) ||
+          (uid !== firebaseUser.uid ? storage.getSavedTokenForUid(firebaseUser.uid) : null),
         isFirebaseUser: true,
         isDemoGuest: false,
       };
@@ -268,7 +277,8 @@ export const App: React.FC = () => {
       const canonicalMappedUid = backendSession.email
         ? storage.findUidByEmail(backendSession.email)
         : null;
-      const uid = canonicalMappedUid || backendSession.ownerUid || backendSession.userId;
+      const rawCandidateUid = canonicalMappedUid || backendSession.ownerUid || backendSession.userId;
+      const uid = fsService.resolveActiveCanonicalUid(rawCandidateUid) || rawCandidateUid;
       const savedKyc = storage.getUserKycProfile(uid);
       return {
         uid,
@@ -307,7 +317,7 @@ export const App: React.FC = () => {
       };
     }
     return null;
-  }, [firebaseUser, backendSession, guestProfile, isAuthLoading, cachedGoogleUser]);
+  }, [firebaseUser, resolvedCanonicalUid, backendSession, guestProfile, isAuthLoading, cachedGoogleUser]);
 
   useEffect(() => {
     adminApi.setApiBearerToken(activeSession?.bearerToken || null);
@@ -584,6 +594,7 @@ export const App: React.FC = () => {
   }, [activeSession, isSessionUnlocked]);
 
   const handleSignOut = useCallback(async () => {
+    fsService.clearCanonicalSessionMapping();
     adminApi.setApiBearerToken(null);
     storage.clearBackendAuthSession();
     storage.clearUser();

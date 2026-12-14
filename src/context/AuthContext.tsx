@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { GoogleAuth } from '@codetrix-studio/capacitor-google-auth';
 import {
@@ -16,40 +16,18 @@ import {
 } from 'firebase/auth';
 import { auth, authPersistenceReady, googleProvider } from '../firebase';
 import {
+  clearCanonicalSessionMapping,
   resetUserAccountsPermissionCache,
+  resolveActiveCanonicalUid,
+  setCanonicalSessionMapping,
   syncAndMergeCanonicalUserAccount,
 } from '../services/firestoreService';
 import * as adminApi from '../services/adminApi';
 import * as storage from '../utils/storage';
+import { AuthContext, type AuthContextValue, type LoginAuthMethod } from './useAuth';
 
 const GOOGLE_WEB_CLIENT_ID =
   '677915322754-eck6f84simtgq6dokvq1r4lqdnh83tq7.apps.googleusercontent.com';
-
-export type LoginAuthMethod =
-  | 'google'
-  | 'password'
-  | 'otp'
-  | 'biometric'
-  | 'quick_pin'
-  | 'session_restore';
-
-interface AuthContextValue {
-  firebaseUser: FirebaseUser | null;
-  isAuthLoading: boolean;
-  authRedirectError: string | null;
-  clearAuthRedirectError: () => void;
-  signInWithGooglePopup: () => Promise<UserCredential>;
-  signOutFirebase: () => Promise<void>;
-  syncUserSessionPresence: (params: {
-    uid?: string;
-    email?: string;
-    name?: string;
-    photoURL?: string;
-    authMethod: LoginAuthMethod;
-  }) => Promise<void>;
-}
-
-const AuthContext = createContext<AuthContextValue | null>(null);
 
 function isCapacitorNativeAndroid(): boolean {
   try {
@@ -110,7 +88,7 @@ function isFileOrCustomSchemeWrapper(): boolean {
 }
 
 let googleAuthInitPromise: Promise<void> | null = null;
-const inFlightUserDocSync = new Map<string, Promise<void>>();
+const inFlightUserDocSync = new Map<string, Promise<string>>();
 
 function ensureNativeGoogleAuthInitialized(): Promise<void> {
   if (!isCapacitorNativeAndroid()) return Promise.resolve();
@@ -126,15 +104,15 @@ function ensureNativeGoogleAuthInitialized(): Promise<void> {
   return googleAuthInitPromise;
 }
 
-async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<void> {
-  if (!fbUser || !fbUser.emailVerified) return;
+async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<string> {
+  if (!fbUser || !fbUser.emailVerified) return fbUser?.uid || '';
   const uid = fbUser.uid;
   const existingPromise = inFlightUserDocSync.get(uid);
   if (existingPromise) {
     return existingPromise;
   }
 
-  const syncTask = (async () => {
+  const syncTask = (async (): Promise<string> => {
     const deviceId = storage.getOrCreateDeviceId();
     const platform = getRuntimePlatform();
     const priorSession = storage.getBackendAuthSession();
@@ -146,7 +124,7 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<void> 
           : null;
 
     try {
-      await syncAndMergeCanonicalUserAccount({
+      const mergeRes = await syncAndMergeCanonicalUserAccount({
         fbUser,
         hintName:
           priorSession &&
@@ -160,11 +138,21 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<void> 
         deviceId,
         authProvider: 'google',
       });
+      const canonicalUid = mergeRes.uid || uid;
+      setCanonicalSessionMapping(canonicalUid, mergeRes.linkedUids || [canonicalUid, uid]);
+      if (mergeRes.email) {
+        storage.mapEmailToUid(mergeRes.email, canonicalUid);
+      }
+      if (canonicalUid !== uid) {
+        storage.syncBiometricAndSecurityCredentials(canonicalUid, uid);
+      }
+      return canonicalUid;
     } catch (err) {
       console.warn(
         'Firestore canonical sync notice:',
         err instanceof Error ? err.message : String(err)
       );
+      return resolveActiveCanonicalUid(uid) || uid;
     }
   })().finally(() => {
     inFlightUserDocSync.delete(uid);
@@ -176,6 +164,7 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<void> 
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [resolvedCanonicalUid, setResolvedCanonicalUid] = useState<string | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
 
@@ -192,12 +181,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       authMethod: LoginAuthMethod;
     }): Promise<void> => {
       const currentFb = auth.currentUser;
+      let resolvedUid = params.uid || currentFb?.uid || '';
       if (currentFb && currentFb.emailVerified) {
-        await syncFirebaseUserToFirestore(currentFb);
+        resolvedUid = await syncFirebaseUserToFirestore(currentFb);
+        if (resolvedUid) setResolvedCanonicalUid(resolvedUid);
       }
       const deviceId = storage.getOrCreateDeviceId();
       await adminApi.syncAdminUserPresence({
-        uid: params.uid || currentFb?.uid || '',
+        uid: resolvedUid || params.uid || '',
         email: params.email || currentFb?.email || '',
         name: params.name || currentFb?.displayName || undefined,
         photoURL: params.photoURL || currentFb?.photoURL || undefined,
@@ -225,10 +216,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (!active) return;
           if (redirectRes?.user && redirectRes.user.emailVerified) {
             setFirebaseUser(redirectRes.user);
-            if (redirectRes.user.email) {
-              storage.mapEmailToUid(redirectRes.user.email, redirectRes.user.uid);
-            }
-            void syncFirebaseUserToFirestore(redirectRes.user);
+            const canonical = await syncFirebaseUserToFirestore(redirectRes.user);
+            if (active) setResolvedCanonicalUid(canonical || redirectRes.user.uid);
           }
         } catch (err) {
           if (!active) return;
@@ -245,11 +234,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           resetUserAccountsPermissionCache();
           const verified = fb && fb.emailVerified ? fb : null;
           setFirebaseUser(verified);
-          if (verified?.email) {
-            storage.mapEmailToUid(verified.email, verified.uid);
-          }
           if (verified) {
-            void syncFirebaseUserToFirestore(verified);
+            void syncFirebaseUserToFirestore(verified).then((canonical) => {
+              if (active) setResolvedCanonicalUid(canonical || verified.uid);
+            });
+          } else {
+            setResolvedCanonicalUid(null);
           }
           setIsAuthLoading(false);
         });
@@ -299,10 +289,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 const cred = await signInWithCredential(auth, credential);
                 if (cred.user?.emailVerified && !cancelled) {
                   setFirebaseUser(cred.user);
-                  if (cred.user.email) {
-                    storage.mapEmailToUid(cred.user.email, cred.user.uid);
-                  }
-                  await syncFirebaseUserToFirestore(cred.user);
+                  const canonical = await syncFirebaseUserToFirestore(cred.user);
+                  if (!cancelled) setResolvedCanonicalUid(canonical || cred.user.uid);
                 }
               } catch (err) {
                 if (!cancelled) {
@@ -366,10 +354,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const cred = await signInWithCredential(auth, credential);
       if (cred.user?.emailVerified) {
         setFirebaseUser(cred.user);
-        if (cred.user.email) {
-          storage.mapEmailToUid(cred.user.email, cred.user.uid);
-        }
-        await syncFirebaseUserToFirestore(cred.user);
+        const canonical = await syncFirebaseUserToFirestore(cred.user);
+        setResolvedCanonicalUid(canonical || cred.user.uid);
       }
       return cred;
     }
@@ -381,10 +367,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const cred = await signInWithPopup(auth, googleProvider);
         if (cred.user?.emailVerified) {
           setFirebaseUser(cred.user);
-          if (cred.user.email) {
-            storage.mapEmailToUid(cred.user.email, cred.user.uid);
-          }
-          await syncFirebaseUserToFirestore(cred.user);
+          const canonical = await syncFirebaseUserToFirestore(cred.user);
+          setResolvedCanonicalUid(canonical || cred.user.uid);
         }
         return cred;
       } catch (popupErr) {
@@ -419,10 +403,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (redirectRes?.user) {
           if (redirectRes.user.emailVerified) {
             setFirebaseUser(redirectRes.user);
-            if (redirectRes.user.email) {
-              storage.mapEmailToUid(redirectRes.user.email, redirectRes.user.uid);
-            }
-            await syncFirebaseUserToFirestore(redirectRes.user);
+            const canonical = await syncFirebaseUserToFirestore(redirectRes.user);
+            setResolvedCanonicalUid(canonical || redirectRes.user.uid);
           }
           return redirectRes;
         }
@@ -437,16 +419,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cred = await signInWithPopup(auth, googleProvider);
     if (cred.user?.emailVerified) {
       setFirebaseUser(cred.user);
-      if (cred.user.email) {
-        storage.mapEmailToUid(cred.user.email, cred.user.uid);
-      }
-      await syncFirebaseUserToFirestore(cred.user);
+      const canonical = await syncFirebaseUserToFirestore(cred.user);
+      setResolvedCanonicalUid(canonical || cred.user.uid);
     }
     return cred;
   }, []);
 
   const signOutFirebase = useCallback(async () => {
     resetUserAccountsPermissionCache();
+    clearCanonicalSessionMapping();
+    setResolvedCanonicalUid(null);
     setAuthRedirectError(null);
     try {
       if (isCapacitorNativeAndroid()) {
@@ -461,6 +443,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const value = useMemo<AuthContextValue>(
     () => ({
       firebaseUser,
+      resolvedCanonicalUid,
       isAuthLoading,
       authRedirectError,
       clearAuthRedirectError,
@@ -470,6 +453,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }),
     [
       firebaseUser,
+      resolvedCanonicalUid,
       isAuthLoading,
       authRedirectError,
       clearAuthRedirectError,
@@ -481,11 +465,3 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };
-
-export function useAuth(): AuthContextValue {
-  const ctx = useContext(AuthContext);
-  if (!ctx) {
-    throw new Error('useAuth must be used inside AuthProvider');
-  }
-  return ctx;
-}

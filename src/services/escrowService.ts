@@ -25,6 +25,11 @@ import {
 } from '../firebase';
 import { safeNum, safeStr } from '../utils/crypto';
 import {
+  getActiveLinkedUids,
+  isCloudUserVerified,
+  resolveActiveCanonicalUid,
+} from './firestoreService';
+import {
   AppNotification,
   calculateEscrowBreakdown,
   EscrowCategory,
@@ -98,6 +103,24 @@ function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceL
     safeStr(raw.deliveryTimeLabel)
   );
 
+  const rawProof = safeStr(raw.proofImageUrl);
+  const rawImgUrl = safeStr(raw.imageUrl);
+  const rawImages = Array.isArray(raw.images)
+    ? raw.images
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+        .slice(0, 5)
+    : [];
+  const mergedImages =
+    rawImages.length > 0
+      ? rawImages
+      : rawProof
+        ? [rawProof]
+        : rawImgUrl
+          ? [rawImgUrl]
+          : [];
+  const primaryImage = mergedImages[0] || rawProof || rawImgUrl;
+
   return {
     id,
     sellerUid: safeStr(raw.sellerUid),
@@ -115,7 +138,9 @@ function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceL
     deliveryTimeLabel,
     previewUrl: safeStr(raw.previewUrl) || undefined,
     description: safeStr(raw.description),
-    proofImageUrl: safeStr(raw.proofImageUrl),
+    proofImageUrl: primaryImage,
+    imageUrl: rawImgUrl || primaryImage || undefined,
+    images: mergedImages.length > 0 ? mergedImages : undefined,
     status,
     rejectionReason: safeStr(raw.rejectionReason) || undefined,
     createdAtMillis: tsToMillis(raw.createdAt),
@@ -211,11 +236,19 @@ function mapDocToDeal(id: string, raw: Record<string, unknown>): EscrowDeal {
 }
 
 function requireSignedInUid(): string {
-  const uid = auth.currentUser?.uid;
-  if (!uid) {
+  const authUid = auth.currentUser?.uid;
+  if (!authUid) {
     throw new Error('Please sign in with a verified cloud account to use Escrow Marketplace.');
   }
-  return uid;
+  return resolveActiveCanonicalUid(authUid) || authUid;
+}
+
+function isActorUid(targetUid: string | null | undefined, actorUid: string): boolean {
+  const cleanTarget = (targetUid || '').trim();
+  if (!cleanTarget) return false;
+  if (cleanTarget === actorUid) return true;
+  if (auth.currentUser?.uid && cleanTarget === auth.currentUser.uid) return true;
+  return getActiveLinkedUids().includes(cleanTarget);
 }
 
 export type ParsedCounterpartyIdentifier =
@@ -276,24 +309,30 @@ export function observeMarketplaceListings(
     )
   );
 
-  if (currentUid && auth.currentUser?.uid === currentUid) {
-    unsubs.push(
-      onSnapshot(
-        query(
-          collection(db, 'marketplaceListings'),
-          where('sellerUid', '==', currentUid),
-          limit(25)
-        ),
-        (snap) => {
-          mineMap.clear();
-          snap.docs.forEach((d) => mineMap.set(d.id, mapDocToListing(d.id, d.data())));
-          emit();
-        },
-        (err) => {
-          console.warn('marketplaceListings seller observer error:', err);
-        }
+  if (currentUid && isCloudUserVerified(currentUid)) {
+    const queryUids = Array.from(
+      new Set(
+        [currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim()))
       )
     );
+    queryUids.forEach((qUid) => {
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'marketplaceListings'),
+            where('sellerUid', '==', qUid),
+            limit(25)
+          ),
+          (snap) => {
+            snap.docs.forEach((d) => mineMap.set(d.id, mapDocToListing(d.id, d.data())));
+            emit();
+          },
+          (err) => {
+            console.warn('marketplaceListings seller observer error:', err);
+          }
+        )
+      );
+    });
   }
 
   return () => {
@@ -321,6 +360,7 @@ export async function createMarketplaceListing(params: {
   previewUrl?: string;
   description: string;
   proofImageUrl: string;
+  images?: string[];
   sellerName: string;
   sellerEmail: string;
   sellerFeePct?: number;
@@ -339,6 +379,27 @@ export async function createMarketplaceListing(params: {
     Math.max(1, Math.round(Number(params.deliveryTimeHours) || (params.isPhysical ? 48 : 24)))
   );
   const deliveryLabel = formatEscrowDeliveryTimeLabel(deliveryHours);
+
+  const normalizedImages = (Array.isArray(params.images) ? params.images : [])
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim().slice(0, 180000))
+    .slice(0, 5);
+  const fallbackPrimary = (params.proofImageUrl || '').trim().slice(0, 700000);
+  const finalImages =
+    normalizedImages.length > 0
+      ? normalizedImages
+      : fallbackPrimary
+        ? [fallbackPrimary]
+        : [];
+  const primaryImage = finalImages[0] || fallbackPrimary;
+
+  if (!primaryImage) {
+    throw new Error('Kam az kam 1 item photo upload karna zaroori hai.');
+  }
+  const totalImagesBytes = finalImages.reduce((acc, img) => acc + img.length, 0);
+  if (totalImagesBytes > 780000) {
+    throw new Error('Photos ka total size bohat zyada hai. Kam size wali photos upload karein.');
+  }
 
   const listingId = `lst_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const cleanEmail = (params.sellerEmail || auth.currentUser?.email || '')
@@ -362,7 +423,9 @@ export async function createMarketplaceListing(params: {
     deliveryTimeHours: deliveryHours,
     deliveryTimeLabel: deliveryLabel,
     description: params.description.trim().slice(0, 1500),
-    proofImageUrl: params.proofImageUrl.slice(0, 700000),
+    proofImageUrl: primaryImage.slice(0, 700000),
+    imageUrl: primaryImage.slice(0, 700000),
+    images: finalImages,
     status: 'PENDING_REVIEW',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -399,7 +462,7 @@ export async function updateMarketplaceListingStock(
     throw new Error('Yeh ad database mein maujood nahi hai.');
   }
   const raw = snap.data();
-  if (safeStr(raw.sellerUid) !== uid) {
+  if (!isActorUid(safeStr(raw.sellerUid), uid)) {
     throw new Error('Sirf apni listing ka stock update kar sakte hain.');
   }
   const curStatusRaw = safeStr(raw.status, 'PENDING_REVIEW').toUpperCase();
@@ -448,7 +511,7 @@ export async function deleteMarketplaceListing(
   const ref = doc(db, 'marketplaceListings', listingId);
   const snap = await getDoc(ref);
   if (!snap.exists()) return;
-  if (safeStr(snap.data().sellerUid) !== uid) {
+  if (!isActorUid(safeStr(snap.data().sellerUid), uid)) {
     throw new Error('Sirf apna ad delete kar sakte hain.');
   }
   try {
@@ -468,7 +531,7 @@ export function observeUserEscrowDeals(
   currentEmail: string | null | undefined,
   onDeals: (deals: EscrowDeal[]) => void
 ): Unsubscribe {
-  if (!currentUid || auth.currentUser?.uid !== currentUid) {
+  if (!currentUid || !isCloudUserVerified(currentUid)) {
     onDeals([]);
     return () => {};
   }
@@ -500,10 +563,13 @@ export function observeUserEscrowDeals(
     );
   };
 
-  const unsubs: Unsubscribe[] = [
-    attach('buyerUid', query(collection(db, 'escrowDeals'), where('buyerUid', '==', currentUid), limit(25))),
-    attach('sellerUid', query(collection(db, 'escrowDeals'), where('sellerUid', '==', currentUid), limit(25))),
-  ];
+  const queryUids = Array.from(
+    new Set([currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
+  );
+  const unsubs: Unsubscribe[] = queryUids.flatMap((qUid) => [
+    attach(`buyerUid_${qUid}`, query(collection(db, 'escrowDeals'), where('buyerUid', '==', qUid), limit(25))),
+    attach(`sellerUid_${qUid}`, query(collection(db, 'escrowDeals'), where('sellerUid', '==', qUid), limit(25))),
+  ]);
 
   if (cleanEmail) {
     unsubs.push(
@@ -690,20 +756,23 @@ export async function createEscrowDeal(params: {
   }
 
   if (isWalletPay) {
-    const userWalletRef = doc(db, 'userWallets', buyerUid);
-    const walletRef = doc(db, 'wallets', buyerUid);
-    const userRef = doc(db, 'users', buyerUid);
-    const userAccountRef = doc(db, 'userAccounts', buyerUid);
-    const legacyUserAccountRef = doc(db, 'userAccounts', `usr_${buyerUid}`);
-
-    const snaps = await Promise.allSettled([
-      getDoc(userWalletRef),
-      getDoc(walletRef),
-      getDoc(userRef),
-      getDoc(userAccountRef),
-      getDoc(legacyUserAccountRef),
-    ]);
-    const refs = [userWalletRef, walletRef, userRef, userAccountRef, legacyUserAccountRef];
+    const authUid = auth.currentUser?.uid;
+    const refs = [
+      doc(db, 'userWallets', buyerUid),
+      doc(db, 'wallets', buyerUid),
+      doc(db, 'users', buyerUid),
+      doc(db, 'userAccounts', buyerUid),
+      doc(db, 'userAccounts', `usr_${buyerUid}`),
+      ...(authUid && authUid !== buyerUid
+        ? [
+            doc(db, 'userWallets', authUid),
+            doc(db, 'wallets', authUid),
+            doc(db, 'users', authUid),
+            doc(db, 'userAccounts', authUid),
+          ]
+        : []),
+    ];
+    const snaps = await Promise.allSettled(refs.map((ref) => getDoc(ref)));
 
     let maxBal = 0;
     let found = false;
@@ -1095,20 +1164,23 @@ export async function payAwaitingEscrowDeal(params: {
   }
 
   if (isWalletPay) {
-    const userWalletRef = doc(db, 'userWallets', buyerUid);
-    const walletRef = doc(db, 'wallets', buyerUid);
-    const userRef = doc(db, 'users', buyerUid);
-    const userAccountRef = doc(db, 'userAccounts', buyerUid);
-    const legacyUserAccountRef = doc(db, 'userAccounts', `usr_${buyerUid}`);
-
-    const snaps = await Promise.allSettled([
-      getDoc(userWalletRef),
-      getDoc(walletRef),
-      getDoc(userRef),
-      getDoc(userAccountRef),
-      getDoc(legacyUserAccountRef),
-    ]);
-    const refs = [userWalletRef, walletRef, userRef, userAccountRef, legacyUserAccountRef];
+    const authUid = auth.currentUser?.uid;
+    const refs = [
+      doc(db, 'userWallets', buyerUid),
+      doc(db, 'wallets', buyerUid),
+      doc(db, 'users', buyerUid),
+      doc(db, 'userAccounts', buyerUid),
+      doc(db, 'userAccounts', `usr_${buyerUid}`),
+      ...(authUid && authUid !== buyerUid
+        ? [
+            doc(db, 'userWallets', authUid),
+            doc(db, 'wallets', authUid),
+            doc(db, 'users', authUid),
+            doc(db, 'userAccounts', authUid),
+          ]
+        : []),
+    ];
+    const snaps = await Promise.allSettled(refs.map((ref) => getDoc(ref)));
 
     let maxBal = 0;
     let found = false;
@@ -1250,7 +1322,7 @@ export async function submitEscrowDeliveryProof(params: {
   const uid = requireSignedInUid();
   const cleanEmail = (params.sellerEmail || auth.currentUser?.email || '').trim().toLowerCase();
   const isSeller =
-    params.deal.sellerUid === uid ||
+    isActorUid(params.deal.sellerUid, uid) ||
     (cleanEmail.length > 0 && params.deal.sellerEmail.toLowerCase() === cleanEmail);
   if (!isSeller) {
     throw new Error('Only the designated Seller can upload delivery proof for this deal.');
@@ -1341,7 +1413,7 @@ export async function approveAndReleaseEscrowDeal(params: {
   actorEmail: string;
 }): Promise<{ sellerCredited: boolean }> {
   const uid = requireSignedInUid();
-  if (params.deal.buyerUid !== uid) {
+  if (!isActorUid(params.deal.buyerUid, uid)) {
     throw new Error('Only the Buyer can approve delivery and release escrow payment.');
   }
   if (params.deal.status !== 'ESCROW_HELD' && params.deal.status !== 'DELIVERED') {
@@ -1685,7 +1757,7 @@ export function observeUserNotifications(
   userEmail: string | null | undefined,
   onNotifications: (notifications: AppNotification[]) => void
 ): Unsubscribe {
-  if (!userUid || auth.currentUser?.uid !== userUid) {
+  if (!userUid || !isCloudUserVerified(userUid)) {
     onNotifications([]);
     return () => {};
   }
@@ -1722,17 +1794,19 @@ export function observeUserNotifications(
     );
   };
 
-  const unsubs: Unsubscribe[] = [
+  const queryUids = Array.from(
+    new Set([userUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
+  );
+  const unsubs: Unsubscribe[] = queryUids.map((qUid) =>
     onSnapshot(
-      query(collection(db, 'notifications'), where('userId', '==', userUid), limit(25)),
+      query(collection(db, 'notifications'), where('userId', '==', qUid), limit(25)),
       (snap) => {
-        byUid.clear();
         snap.docs.forEach((d) => byUid.set(d.id, mapNotif(d.id, d.data() as Record<string, unknown>)));
         emit();
       },
       () => {}
-    ),
-  ];
+    )
+  );
 
   if (cleanEmail) {
     unsubs.push(
@@ -1773,20 +1847,25 @@ export async function markNotificationRead(notifId: string): Promise<void> {
 }
 
 export async function markAllNotificationsRead(userUid: string, userEmail?: string): Promise<void> {
-  if (!userUid || auth.currentUser?.uid !== userUid) return;
+  if (!userUid || !isCloudUserVerified(userUid)) return;
   try {
     const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
     const batch = writeBatch(db);
-    const qUid = query(
-      collection(db, 'notifications'),
-      where('userId', '==', userUid),
-      where('read', '==', false),
-      limit(50)
+    const queryUids = Array.from(
+      new Set([userUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
     );
-    const snapUid = await getDocs(qUid);
-    snapUid.docs.forEach((d) => {
-      batch.update(d.ref, { read: true });
-    });
+    for (const qUid of queryUids) {
+      const qUidRef = query(
+        collection(db, 'notifications'),
+        where('userId', '==', qUid),
+        where('read', '==', false),
+        limit(50)
+      );
+      const snapUid = await getDocs(qUidRef);
+      snapUid.docs.forEach((d) => {
+        batch.update(d.ref, { read: true });
+      });
+    }
     if (cleanEmail) {
       const qEmail = query(
         collection(db, 'notifications'),
@@ -1808,20 +1887,26 @@ export async function markAllNotificationsRead(userUid: string, userEmail?: stri
 export async function markDealNotificationsRead(dealId: string): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid || !dealId) return;
+  const canonUid = resolveActiveCanonicalUid(uid) || uid;
+  const queryUids = Array.from(new Set([canonUid, uid]));
   try {
-    const q = query(
-      collection(db, 'notifications'),
-      where('dealId', '==', dealId),
-      where('userId', '==', uid),
-      where('read', '==', false),
-      limit(25)
-    );
-    const snap = await getDocs(q);
-    if (snap.empty) return;
     const batch = writeBatch(db);
-    snap.docs.forEach((d) => {
-      batch.update(d.ref, { read: true });
-    });
+    let any = false;
+    for (const qUid of queryUids) {
+      const q = query(
+        collection(db, 'notifications'),
+        where('dealId', '==', dealId),
+        where('userId', '==', qUid),
+        where('read', '==', false),
+        limit(25)
+      );
+      const snap = await getDocs(q);
+      snap.docs.forEach((d) => {
+        any = true;
+        batch.update(d.ref, { read: true });
+      });
+    }
+    if (!any) return;
     await batch.commit();
   } catch {
     // non-fatal
@@ -1932,7 +2017,7 @@ export function observeUserListingInquiries(
   currentEmail: string | null | undefined,
   onInquiries: (inquiries: ListingInquiry[]) => void
 ): Unsubscribe {
-  if (!currentUid || auth.currentUser?.uid !== currentUid) {
+  if (!currentUid || !isCloudUserVerified(currentUid)) {
     onInquiries([]);
     return () => {};
   }
@@ -1966,16 +2051,19 @@ export function observeUserListingInquiries(
     );
   };
 
-  const unsubs: Unsubscribe[] = [
+  const queryUids = Array.from(
+    new Set([currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
+  );
+  const unsubs: Unsubscribe[] = queryUids.flatMap((qUid) => [
     attach(
-      'buyerUid',
-      query(collection(db, 'listingInquiries'), where('buyerUid', '==', currentUid), limit(30))
+      `buyerUid_${qUid}`,
+      query(collection(db, 'listingInquiries'), where('buyerUid', '==', qUid), limit(30))
     ),
     attach(
-      'sellerUid',
-      query(collection(db, 'listingInquiries'), where('sellerUid', '==', currentUid), limit(30))
+      `sellerUid_${qUid}`,
+      query(collection(db, 'listingInquiries'), where('sellerUid', '==', qUid), limit(30))
     ),
-  ];
+  ]);
 
   if (cleanEmail) {
     unsubs.push(

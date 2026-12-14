@@ -1,0 +1,37 @@
+import { createContext, useContext } from 'react';
+import { User as FirebaseUser, UserCredential } from 'firebase/auth';
+
+export type LoginAuthMethod =
+  | 'google'
+  | 'password'
+  | 'otp'
+  | 'biometric'
+  | 'quick_pin'
+  | 'session_restore';
+
+export interface AuthContextValue {
+  firebaseUser: FirebaseUser | null;
+  resolvedCanonicalUid: string | null;
+  isAuthLoading: boolean;
+  authRedirectError: string | null;
+  clearAuthRedirectError: () => void;
+  signInWithGooglePopup: () => Promise<UserCredential>;
+  signOutFirebase: () => Promise<void>;
+  syncUserSessionPresence: (params: {
+    uid?: string;
+    email?: string;
+    name?: string;
+    photoURL?: string;
+    authMethod: LoginAuthMethod;
+  }) => Promise<void>;
+}
+
+export const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used inside AuthProvider');
+  }
+  return ctx;
+}

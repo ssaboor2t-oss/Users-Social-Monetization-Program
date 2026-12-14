@@ -1814,6 +1814,8 @@ export interface MarketplaceListing {
   previewUrl?: string;
   description: string;
   proofImageUrl: string;
+  imageUrl?: string;
+  images?: string[];
   status: MarketplaceListingStatus;
   rejectionReason?: string;
   createdAtMillis: number;
