@@ -445,6 +445,7 @@ export function useEarnDashboard(params: {
   userEmail: string | null;
   deviceId: string;
   isFirebaseUser: boolean;
+  canonicalBalancePkr?: number;
   activeSection?: EarnDashboardSection;
 }) {
   const {
@@ -453,16 +454,45 @@ export function useEarnDashboard(params: {
     userEmail,
     deviceId,
     isFirebaseUser,
+    canonicalBalancePkr,
     activeSection = 'EARN',
   } = params;
+
+  const accountDocBalRef = useRef<number>(0);
+  const walletDocBalRef = useRef<number>(0);
+  const canonicalBalanceRef = useRef<number>(
+    typeof canonicalBalancePkr === 'number' ? canonicalBalancePkr : 0
+  );
 
   const [tasks, setTasks] = useState<EarningTask[]>([]);
   const [activeBannerAds, setActiveBannerAds] = useState<SponsoredBannerAd[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<TaskCategory>(TaskCategory.ALL);
   const [autoPlayNext, setAutoPlayNext] = useState<boolean>(true);
-  const [walletState, setWalletState] = useState<UserWalletState>(() =>
-    buildDefaultWalletState(Boolean(userId), userId)
-  );
+  const [walletState, setWalletState] = useState<UserWalletState>(() => {
+    const base = buildDefaultWalletState(Boolean(userId), userId);
+    if (typeof canonicalBalancePkr === 'number' && canonicalBalancePkr > 0) {
+      base.balancePkr = canonicalBalancePkr;
+    }
+    return base;
+  });
+
+  useEffect(() => {
+    accountDocBalRef.current = 0;
+    walletDocBalRef.current = 0;
+    if (!userId) {
+      setWalletState(buildDefaultWalletState(false, null));
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    canonicalBalanceRef.current = typeof canonicalBalancePkr === 'number' ? canonicalBalancePkr : 0;
+    if (typeof canonicalBalancePkr === 'number' && canonicalBalancePkr > 0) {
+      setWalletState((prev) => ({
+        ...prev,
+        balancePkr: Math.max(prev.balancePkr, canonicalBalancePkr),
+      }));
+    }
+  }, [canonicalBalancePkr]);
   const [platformSettings, setPlatformSettings] = useState<PlatformMainSettings>(
     DEFAULT_PLATFORM_MAIN_SETTINGS
   );
@@ -1303,23 +1333,34 @@ export function useEarnDashboard(params: {
   }, [syncLimitsFromPricingPlans]);
 
   // Smart Firebase Sync:
-  // - Lightweight visibility+idle-aware onSnapshot ONLY for userAccounts/{uid} & userWallets/{uid}
+  // - Lightweight visibility+idle-aware onSnapshot for users/{uid}, userAccounts/{uid} & userWallets/{uid}
   useEffect(() => {
-    if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+    if (!userId || !fsService.isCloudUserVerified(userId)) {
       return;
     }
     const unsubs: (() => void)[] = [];
 
-    void fsService.ensureUserWalletInitialized({
-      deviceId,
-      userName: userNameRef.current || 'Boss Earner',
-      userEmail: userEmailRef.current || '',
-      referredByCode: storage.getPendingReferralCode(),
-    });
+    if (isFirebaseUser && fsService.canWriteToTargetUid(userId)) {
+      void fsService.ensureUserWalletInitialized({
+        deviceId,
+        userName: userNameRef.current || 'Boss Earner',
+        userEmail: userEmailRef.current || '',
+        referredByCode: storage.getPendingReferralCode(),
+      });
+    }
 
     unsubs.push(
       fsService.observeUserAccount(userId, (account) => {
-        setWalletState((prev) => ({ ...prev, isSuspended: account?.isSuspended === true }));
+        accountDocBalRef.current = Math.max(0, account?.balancePKR ?? 0);
+        setWalletState((prev) => ({
+          ...prev,
+          isSuspended: account?.isSuspended === true,
+          balancePkr: Math.max(
+            prev.balancePkr,
+            accountDocBalRef.current,
+            walletDocBalRef.current
+          ),
+        }));
         setFreeMonetizationEnabled(account?.freeMonetizationEnabled === true);
         setFreePackageLimit(account?.freePackageLimit);
         setUserAccountMeta({
@@ -1333,6 +1374,7 @@ export function useEarnDashboard(params: {
     unsubs.push(
       fsService.observeUserWallet(userId, (fsWallet) => {
         if (!fsWallet) return;
+        walletDocBalRef.current = Math.max(0, fsWallet.balancePKR);
         const todayDate = currentPktDateString();
         const isNewDay =
           Boolean(fsWallet.todayLastActiveDate) && fsWallet.todayLastActiveDate !== todayDate;
@@ -1346,7 +1388,7 @@ export function useEarnDashboard(params: {
               mappedCounts[g] = (mappedCounts[g] || 0) + count;
             }
           });
-        } else {
+        } else if (isFirebaseUser && fsService.canWriteToTargetUid(userId)) {
           void fsService.updateUserWalletDailyActivity({
             todayCompletedTasks: 0,
             todayLastActiveDate: todayDate,
@@ -1359,7 +1401,11 @@ export function useEarnDashboard(params: {
             current.hasPurchasedMin200Package || fsWallet.hasPurchasedMin200Package === true;
           return {
             ...current,
-            balancePkr: fsWallet.balancePKR,
+            balancePkr: Math.max(
+              fsWallet.balancePKR,
+              accountDocBalRef.current,
+              typeof canonicalBalancePkr === 'number' ? canonicalBalancePkr : 0
+            ),
             pendingEarningsPkr: fsWallet.pendingEarningsPKR,
             totalLifetimeEarnedPkr: fsWallet.totalEarnedPKR,
             completedTasksCount: fsWallet.approvedTasksCount,
@@ -1395,29 +1441,39 @@ export function useEarnDashboard(params: {
       })
     );
 
-    unsubs.push(
-      fsService.observeUserCompletedTaskIds(userId, userEmail, (ids) => {
-        mergeCompletedIds(ids);
-      })
-    );
+    if (isFirebaseUser) {
+      unsubs.push(
+        fsService.observeUserCompletedTaskIds(userId, userEmail, (ids) => {
+          mergeCompletedIds(ids);
+        })
+      );
 
-    unsubs.push(
-      fsService.observeUserWithdrawals(userId, userEmail, (fsPayouts) => {
-        const mapped = fsPayouts.map(mapFsPayout);
-        const activeBanner =
-          mapped.find((p) => p.status === WithdrawalStatus.PROCESSING) || null;
-        setWalletState((current) => ({
-          ...current,
-          withdrawalHistory: mapped,
-          pendingWithdrawal: activeBanner,
-        }));
-      })
-    );
+      unsubs.push(
+        fsService.observeUserWithdrawals(userId, userEmail, (fsPayouts) => {
+          const mapped = fsPayouts.map(mapFsPayout);
+          const activeBanner =
+            mapped.find((p) => p.status === WithdrawalStatus.PROCESSING) || null;
+          setWalletState((current) => ({
+            ...current,
+            withdrawalHistory: mapped,
+            pendingWithdrawal: activeBanner,
+          }));
+        })
+      );
+    }
 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [userId, userEmail, deviceId, isFirebaseUser, syncLimitsFromPricingPlans, mergeCompletedIds]);
+  }, [
+    userId,
+    userEmail,
+    deviceId,
+    isFirebaseUser,
+    canonicalBalancePkr,
+    syncLimitsFromPricingPlans,
+    mergeCompletedIds,
+  ]);
 
   // On-demand section hydration: fetch heavy lists only when user opens that tab/section
   useEffect(() => {
@@ -1649,10 +1705,18 @@ export function useEarnDashboard(params: {
 
           setWalletState((current) => {
             const unlocked = current.hasPurchasedMin200Package || Boolean(wDto?.hasPurchasedMin200Package);
+            const nextBal =
+              wDto?.balancePKR !== undefined
+                ? Math.max(
+                    safeNum(wDto.balancePKR, current.balancePkr),
+                    accountDocBalRef.current,
+                    walletDocBalRef.current,
+                    canonicalBalanceRef.current
+                  )
+                : current.balancePkr;
             return {
               ...current,
-              balancePkr:
-                wDto?.balancePKR !== undefined ? safeNum(wDto.balancePKR, current.balancePkr) : current.balancePkr,
+              balancePkr: nextBal,
               pendingEarningsPkr:
                 wDto?.pendingEarningsPKR !== undefined
                   ? safeNum(wDto.pendingEarningsPKR, current.pendingEarningsPkr)

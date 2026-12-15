@@ -324,6 +324,13 @@ export function isCloudUserVerified(expectedUid?: string | null): boolean {
   return false;
 }
 
+export function canWriteToTargetUid(targetUid?: string | null): boolean {
+  const fbUser = auth.currentUser;
+  if (!fbUser || fbUser.isAnonymous) return false;
+  if (!targetUid) return true;
+  return fbUser.uid === targetUid || targetUid === `usr_${fbUser.uid}`;
+}
+
 function requireVerifiedUid(): string {
   const user = auth.currentUser;
   if (!user) throw new Error('User must be signed in before accessing Firestore.');
@@ -2063,8 +2070,11 @@ export async function resolveHighestValueCanonicalAccount(params: {
   if (!auth.currentUser) {
     await ensureFirebaseAuth().catch(() => null);
   }
-  const cleanEmail = (params.email || auth.currentUser?.email || '').trim().toLowerCase();
-  const rawAuthUid = (params.authUid || auth.currentUser?.uid || '').trim();
+  const rawInputEmail = (params.email || auth.currentUser?.email || '').trim();
+  const cleanEmail = rawInputEmail.toLowerCase();
+  const isCurrentAuthAnon = Boolean(auth.currentUser?.isAnonymous);
+  const authSelfUid = !isCurrentAuthAnon ? auth.currentUser?.uid || '' : '';
+  const rawAuthUid = (params.authUid || authSelfUid || '').trim();
   const phoneVariants = normalizePhoneVariants(params.phone);
   const emailShadowUid = cleanEmail ? `usr_${(await sha256String(cleanEmail)).slice(0, 20)}` : '';
   const mappedLocalUid = cleanEmail ? storage.findUidByEmail(cleanEmail) : null;
@@ -2079,8 +2089,12 @@ export async function resolveHighestValueCanonicalAccount(params: {
     }
   };
 
-  addId(rawAuthUid);
-  addId(auth.currentUser?.uid);
+  if (rawAuthUid && (!auth.currentUser?.isAnonymous || rawAuthUid !== auth.currentUser.uid)) {
+    addId(rawAuthUid);
+  }
+  if (authSelfUid) {
+    addId(authSelfUid);
+  }
   addId(mappedLocalUid);
   addId(emailShadowUid);
   for (const extra of params.extraCandidateUids || []) {
@@ -2107,7 +2121,10 @@ export async function resolveHighestValueCanonicalAccount(params: {
   // 1. Run Firestore queries by normalized email, phone variants, and linkedUids when authenticated
   if (auth.currentUser) {
     const queryTasks: Array<Promise<void>> = [];
-    const runCollectionQuery = (colName: 'users' | 'userAccounts', q: ReturnType<typeof query>) => {
+    const runCollectionQuery = (
+      colName: 'users' | 'userAccounts' | 'userWallets',
+      q: ReturnType<typeof query>
+    ) => {
       queryTasks.push(
         getDocs(q)
           .then((snap) => {
@@ -2122,7 +2139,8 @@ export async function resolveHighestValueCanonicalAccount(params: {
               }
               const bucket = ensureBucket(d.id);
               if (colName === 'users') bucket.userSnap = d as unknown as DocumentSnapshot<DocumentData>;
-              else bucket.accSnap = d as unknown as DocumentSnapshot<DocumentData>;
+              else if (colName === 'userAccounts') bucket.accSnap = d as unknown as DocumentSnapshot<DocumentData>;
+              else bucket.walletSnap = d as unknown as DocumentSnapshot<DocumentData>;
             });
           })
           .catch(() => {
@@ -2132,22 +2150,30 @@ export async function resolveHighestValueCanonicalAccount(params: {
     };
 
     if (cleanEmail) {
-      runCollectionQuery(
-        'users',
-        query(collection(db, 'users'), where('email', '==', cleanEmail), limit(10))
-      );
-      runCollectionQuery(
-        'users',
-        query(collection(db, 'users'), where('userEmail', '==', cleanEmail), limit(10))
-      );
-      runCollectionQuery(
-        'userAccounts',
-        query(collection(db, 'userAccounts'), where('email', '==', cleanEmail), limit(10))
-      );
-      runCollectionQuery(
-        'userAccounts',
-        query(collection(db, 'userAccounts'), where('userEmail', '==', cleanEmail), limit(10))
-      );
+      const emailCandidates =
+        rawInputEmail && rawInputEmail !== cleanEmail ? [cleanEmail, rawInputEmail] : [cleanEmail];
+      for (const em of emailCandidates) {
+        runCollectionQuery(
+          'users',
+          query(collection(db, 'users'), where('email', '==', em), limit(10))
+        );
+        runCollectionQuery(
+          'users',
+          query(collection(db, 'users'), where('userEmail', '==', em), limit(10))
+        );
+        runCollectionQuery(
+          'userAccounts',
+          query(collection(db, 'userAccounts'), where('email', '==', em), limit(10))
+        );
+        runCollectionQuery(
+          'userAccounts',
+          query(collection(db, 'userAccounts'), where('userEmail', '==', em), limit(10))
+        );
+        runCollectionQuery(
+          'userWallets',
+          query(collection(db, 'userWallets'), where('userEmail', '==', em), limit(10))
+        );
+      }
     }
 
     for (const pVar of phoneVariants.slice(0, 3)) {
@@ -2165,12 +2191,12 @@ export async function resolveHighestValueCanonicalAccount(params: {
       );
     }
 
-    if (auth.currentUser.uid) {
+    if (authSelfUid) {
       runCollectionQuery(
         'users',
         query(
           collection(db, 'users'),
-          where('linkedUids', 'array-contains', auth.currentUser.uid),
+          where('linkedUids', 'array-contains', authSelfUid),
           limit(10)
         )
       );
@@ -2178,7 +2204,7 @@ export async function resolveHighestValueCanonicalAccount(params: {
         'userAccounts',
         query(
           collection(db, 'userAccounts'),
-          where('linkedUids', 'array-contains', auth.currentUser.uid),
+          where('linkedUids', 'array-contains', authSelfUid),
           limit(10)
         )
       );
@@ -2284,16 +2310,16 @@ export async function resolveHighestValueCanonicalAccount(params: {
       uidKey === rawAuthUid ||
       uidKey === emailShadowUid ||
       uidKey === mappedLocalUid ||
-      (auth.currentUser?.uid && uidKey === auth.currentUser.uid);
+      Boolean(authSelfUid && uidKey === authSelfUid);
     const emailMatches = Boolean(cleanEmail && docEmail && docEmail === cleanEmail);
     const phoneMatches =
       phoneVariants.length > 0 &&
       Boolean(docPhone) &&
       normalizePhoneVariants(docPhone).some((v) => phoneVariants.includes(v));
     const linkedMatches =
-      Boolean(auth.currentUser?.uid) &&
-      ((Array.isArray(uDoc?.linkedUids) && uDoc.linkedUids.includes(auth.currentUser!.uid)) ||
-        (Array.isArray(aDoc?.linkedUids) && aDoc.linkedUids.includes(auth.currentUser!.uid)));
+      Boolean(authSelfUid) &&
+      ((Array.isArray(uDoc?.linkedUids) && uDoc.linkedUids.includes(authSelfUid)) ||
+        (Array.isArray(aDoc?.linkedUids) && aDoc.linkedUids.includes(authSelfUid)));
 
     const docExists = Boolean(uDoc || aDoc || wDoc || lwDoc);
     if (!idMatchesCaller && !emailMatches && !phoneMatches && !linkedMatches) {
@@ -2318,12 +2344,16 @@ export async function resolveHighestValueCanonicalAccount(params: {
     const walletBal = Math.max(
       0,
       safeNum(wDoc?.balancePKR, 0),
-      safeNum(lwDoc?.balancePKR, 0)
+      safeNum(wDoc?.walletBalance, 0),
+      safeNum(lwDoc?.balancePKR, 0),
+      safeNum(lwDoc?.walletBalance, 0)
     );
     const accountBal = Math.max(
       0,
-      safeNum(uDoc?.balancePKR ?? uDoc?.walletBalance, 0),
-      safeNum(aDoc?.balancePKR ?? aDoc?.walletBalance, 0)
+      safeNum(uDoc?.balancePKR, 0),
+      safeNum(uDoc?.walletBalance, 0),
+      safeNum(aDoc?.balancePKR, 0),
+      safeNum(aDoc?.walletBalance, 0)
     );
     const bal = Math.max(walletBal, accountBal);
     const voucher = Math.max(
@@ -2501,15 +2531,17 @@ export interface CanonicalResolvedProfile {
 export async function forceLoadCanonicalAccountByEmail(
   rawEmail: string
 ): Promise<CanonicalResolvedProfile> {
-  const cleanEmail = rawEmail.trim().toLowerCase();
+  const trimmedEmail = rawEmail.trim();
+  const cleanEmail = trimmedEmail.toLowerCase();
   await ensureFirebaseAuth().catch(() => null);
 
   const shadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
   const mappedUid = storage.findUidByEmail(cleanEmail);
+  const realAuthUid = auth.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser.uid : null;
 
   const resolution = await resolveHighestValueCanonicalAccount({
-    email: cleanEmail,
-    authUid: auth.currentUser?.uid || mappedUid || shadowUid,
+    email: trimmedEmail || cleanEmail,
+    authUid: realAuthUid || mappedUid || shadowUid,
     extraCandidateUids: [mappedUid, shadowUid],
   });
 
@@ -2627,7 +2659,8 @@ export async function syncAndMergeCanonicalUserAccount(
   });
 
   const uid = resolution.canonicalUid || incomingUid;
-  const currentAuthUid = auth.currentUser?.uid || '';
+  const currentAuthUser = auth.currentUser;
+  const currentAuthUid = currentAuthUser && !currentAuthUser.isAnonymous ? currentAuthUser.uid : '';
   const allLinkedUids = Array.from(
     new Set(
       [
@@ -2854,9 +2887,21 @@ export async function syncAndMergeCanonicalUserAccount(
     .trim()
     .slice(0, 1000);
 
-  const canonWalletBal = Math.max(0, safeNum(canonWallet?.balancePKR, 0));
-  const canonUserBal = Math.max(0, safeNum(canonUser?.balancePKR ?? canonUser?.walletBalance, 0));
-  const canonAccBal = Math.max(0, safeNum(canonAcc?.balancePKR ?? canonAcc?.walletBalance, 0));
+  const canonWalletBal = Math.max(
+    0,
+    safeNum(canonWallet?.balancePKR, 0),
+    safeNum(canonWallet?.walletBalance, 0)
+  );
+  const canonUserBal = Math.max(
+    0,
+    safeNum(canonUser?.balancePKR, 0),
+    safeNum(canonUser?.walletBalance, 0)
+  );
+  const canonAccBal = Math.max(
+    0,
+    safeNum(canonAcc?.balancePKR, 0),
+    safeNum(canonAcc?.walletBalance, 0)
+  );
   const canonVoucherBal = Math.max(0, safeNum(canonWallet?.returnVoucherBalancePKR, 0));
 
   if (blockResolution.isBlocked || resolution.isBlocked) {
@@ -2892,15 +2937,16 @@ export async function syncAndMergeCanonicalUserAccount(
     });
   }
 
-  // If Firebase Auth is NOT signed in (e.g., local OTP/Password session restore without Firebase token),
-  // return the resolved highest-value account without writing a Rs. 0 profile over it.
-  if (!auth.currentUser) {
+  // If Firebase Auth is NOT signed in as the canonical user (e.g., anonymous Standard Session
+  // or local OTP/Password session restore), return the resolved highest-value account without
+  // attempting forbidden Firestore writes (eliminates 400 Bad Request / permission-denied).
+  if (!canWriteToTargetUid(uid)) {
     return {
       uid,
       email: safeEmail,
       name: bestName,
       phone: bestPhone,
-      walletBalancePKR: Math.max(canonWalletBal, canonUserBal, resolution.bestBalancePKR),
+      walletBalancePKR: Math.max(canonWalletBal, canonUserBal, canonAccBal, resolution.bestBalancePKR),
       isBlocked: false,
       mergedShadowCount: 0,
       linkedUids: allLinkedUids,
@@ -2924,7 +2970,11 @@ export async function syncAndMergeCanonicalUserAccount(
       transferVoucherPKR = wVoucher;
       break;
     }
-    const uBal = Math.max(0, safeNum(b.userDoc?.balancePKR ?? b.userDoc?.walletBalance, 0));
+    const uBal = Math.max(
+      0,
+      safeNum(b.userDoc?.balancePKR, 0),
+      safeNum(b.userDoc?.walletBalance, 0)
+    );
     if (b.userDoc && uBal > 0) {
       transferShadowId = b.shadowId;
       transferSourceType = 'users';
@@ -3269,9 +3319,9 @@ export async function syncAndMergeCanonicalUserAccount(
     }
   }
 
-  // 5. If current request.auth.uid differs from canonicalUid, sync canonical balance & profile
-  //    onto users/{auth.uid} and userAccounts/{auth.uid} so any legacy listener also shows real balance.
-  if (currentAuthUid && currentAuthUid !== uid) {
+  // 5. If current verified request.auth.uid differs from canonicalUid, sync non-protected profile links
+  //    onto users/{auth.uid} and userAccounts/{auth.uid} (never overwriting balancePKR > 0 on create).
+  if (currentAuthUid && currentAuthUid !== uid && !currentAuthUser?.isAnonymous) {
     const mirrorPayload = {
       uid: currentAuthUid,
       userId: currentAuthUid,
@@ -3282,8 +3332,6 @@ export async function syncAndMergeCanonicalUserAccount(
       name: bestName,
       ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
       ...(bestPhoto ? { photoURL: bestPhoto } : {}),
-      balancePKR: effectiveCanonBal,
-      walletBalance: effectiveCanonBal,
       status: 'active',
       isBlocked: false,
       isSuspended: false,
@@ -3362,6 +3410,13 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
         authProvider: safeStr(primary.authProvider || secondary.authProvider, 'google'),
         emailVerified: Boolean(primary.emailVerified || secondary.emailVerified),
         isSuspended: blockResolution.isBlocked,
+        balancePKR: Math.max(
+          0,
+          safeNum(userRaw?.balancePKR, 0),
+          safeNum(userRaw?.walletBalance, 0),
+          safeNum(accRaw?.balancePKR, 0),
+          safeNum(accRaw?.walletBalance, 0)
+        ),
         freeMonetizationEnabled: freeEnabled,
         freePackageLimit: rawLimit,
         totalSpentPKR: Math.max(
@@ -3424,6 +3479,7 @@ export async function upsertUserAccount(params: {
 }): Promise<void> {
   if (userAccountsPermissionDenied || !isCloudUserVerified()) return;
   const uid = requireVerifiedUid();
+  if (!canWriteToTargetUid(uid)) return;
   const docRef = doc(db, 'userAccounts', uid);
   const safeEmail = (params.email.trim() || auth.currentUser?.email || 'user@gmail.com')
     .trim()
@@ -3558,6 +3614,7 @@ export async function ensureUserWalletInitialized(params: {
   referredByCode?: string | null;
 }): Promise<void> {
   const uid = requireVerifiedUid();
+  if (!canWriteToTargetUid(uid)) return;
   const docRef = doc(db, 'userWallets', uid);
   const todayDate = currentPktDateString();
   const myDefaultCode = `BOSS-${uid.slice(-6).toUpperCase()}`;
@@ -3694,6 +3751,7 @@ export async function updateUserWalletDailyActivity(params: {
   deviceId?: string;
 }): Promise<void> {
   const uid = requireVerifiedUid();
+  if (!canWriteToTargetUid(uid)) return;
   const docRef = doc(db, 'userWallets', uid);
   try {
     const snap = await getDoc(docRef);

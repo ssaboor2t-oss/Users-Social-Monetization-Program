@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from './context/useAuth';
+import { auth } from './firebase';
 import {
   AuthType,
   BackendAuthSession,
@@ -108,6 +109,9 @@ export const App: React.FC = () => {
     firebaseUser,
     isAuthLoading,
     resolvedCanonicalUid,
+    canonicalUser,
+    setCanonicalUser,
+    ensureAnonymousAuth,
     signOutFirebase,
     syncUserSessionPresence,
   } = useAuth();
@@ -125,29 +129,32 @@ export const App: React.FC = () => {
   const backendName = backendSession?.name;
 
   useEffect(() => {
-    if (!backendEmail) return;
+    if (!backendEmail || firebaseUser || isAuthLoading) return;
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fsService.resolveHighestValueCanonicalAccount({
-          email: backendEmail,
-          authUid: backendUserId,
-        });
-        if (cancelled || !res.canonicalUid) return;
+        if (!auth.currentUser) {
+          await ensureAnonymousAuth();
+        }
+        const profile = await fsService.forceLoadCanonicalAccountByEmail(backendEmail);
+        if (cancelled || !profile.uid) return;
+        setCanonicalUser(profile);
         if (
-          res.canonicalUid !== backendUserId ||
-          res.canonicalUid !== backendOwnerUid
+          profile.uid !== backendUserId ||
+          profile.uid !== backendOwnerUid ||
+          (profile.name && profile.name !== backendName)
         ) {
           const current = storage.getBackendAuthSession();
           if (!current) return;
           const updated: BackendAuthSession = {
             ...current,
-            userId: res.canonicalUid,
-            ownerUid: res.canonicalUid,
-            name: res.bestName || backendName || current.name,
+            userId: profile.uid,
+            ownerUid: profile.uid,
+            name: profile.name || backendName || current.name,
+            role: profile.role || current.role,
           };
           storage.saveBackendAuthSession(updated);
-          storage.mapEmailToUid(backendEmail, res.canonicalUid);
+          storage.mapEmailToUid(backendEmail, profile.uid);
           setBackendSession(updated);
         }
       } catch {
@@ -157,7 +164,16 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [backendEmail, backendUserId, backendOwnerUid, backendName]);
+  }, [
+    backendEmail,
+    backendUserId,
+    backendOwnerUid,
+    backendName,
+    firebaseUser,
+    isAuthLoading,
+    ensureAnonymousAuth,
+    setCanonicalUser,
+  ]);
   const [guestProfile, setGuestProfile] = useState<UserProfile | null>(() => {
     const saved = storage.getUser();
     if (saved && saved.authType === AuthType.GUEST) {
@@ -297,12 +313,13 @@ export const App: React.FC = () => {
         storage.getUserKycProfile(uid) ||
         (uid !== firebaseUser.uid ? storage.getUserKycProfile(firebaseUser.uid) : null);
       const resolvedEmail = firebaseUser.email || backendSession?.email || '';
+      const canonMatch = canonicalUser && canonicalUser.uid === uid ? canonicalUser : null;
       return {
         uid,
         userId: uid,
         email: resolvedEmail,
         displayName: fsService.resolveBestRealUserName(
-          [savedKyc?.fullName, firebaseUser.displayName, backendSession?.name],
+          [canonMatch?.name, savedKyc?.fullName, firebaseUser.displayName, backendSession?.name],
           resolvedEmail
         ),
         bearerToken:
@@ -314,19 +331,27 @@ export const App: React.FC = () => {
       };
     }
     if (backendSession) {
+      const canonMatch =
+        canonicalUser &&
+        canonicalUser.email &&
+        backendSession.email &&
+        canonicalUser.email.toLowerCase() === backendSession.email.toLowerCase()
+          ? canonicalUser
+          : null;
       const canonicalMappedUid = backendSession.email
         ? storage.findUidByEmail(backendSession.email)
         : null;
-      const rawCandidateUid = canonicalMappedUid || backendSession.ownerUid || backendSession.userId;
+      const rawCandidateUid =
+        canonMatch?.uid || canonicalMappedUid || backendSession.ownerUid || backendSession.userId;
       const uid = fsService.resolveActiveCanonicalUid(rawCandidateUid) || rawCandidateUid;
       const savedKyc = storage.getUserKycProfile(uid);
       return {
         uid,
         userId: uid,
-        email: backendSession.email,
+        email: canonMatch?.email || backendSession.email,
         displayName: fsService.resolveBestRealUserName(
-          [savedKyc?.fullName, backendSession.name],
-          backendSession.email
+          [canonMatch?.name, savedKyc?.fullName, backendSession.name],
+          canonMatch?.email || backendSession.email
         ),
         bearerToken: backendSession.token,
         isFirebaseUser: false,
@@ -357,7 +382,7 @@ export const App: React.FC = () => {
       };
     }
     return null;
-  }, [firebaseUser, resolvedCanonicalUid, backendSession, guestProfile, isAuthLoading, cachedGoogleUser]);
+  }, [firebaseUser, resolvedCanonicalUid, canonicalUser, backendSession, guestProfile, isAuthLoading, cachedGoogleUser]);
 
   useEffect(() => {
     adminApi.setApiBearerToken(activeSession?.bearerToken || null);
@@ -449,6 +474,10 @@ export const App: React.FC = () => {
     userEmail: activeSession?.email ?? null,
     deviceId,
     isFirebaseUser: Boolean(activeSession?.isFirebaseUser),
+    canonicalBalancePkr:
+      canonicalUser && activeSession && canonicalUser.uid === activeSession.uid
+        ? canonicalUser.balancePKR
+        : undefined,
     activeSection:
       currentTab === 'EARN' || currentTab === 'PROMOTE' || currentTab === 'TEAM'
         ? currentTab
@@ -638,6 +667,7 @@ export const App: React.FC = () => {
     adminApi.setApiBearerToken(null);
     storage.clearBackendAuthSession();
     storage.clearUser();
+    setCanonicalUser(null);
     setBackendSession(null);
     setGuestProfile(null);
     setCachedGoogleUser(null);
@@ -647,7 +677,7 @@ export const App: React.FC = () => {
     } catch {
       // ignore if not signed into firebase
     }
-  }, [signOutFirebase]);
+  }, [signOutFirebase, setCanonicalUser]);
 
   // Real-time Admin Block / Suspend auto-logout (<1s)
   const isAccountBlocked = Boolean(

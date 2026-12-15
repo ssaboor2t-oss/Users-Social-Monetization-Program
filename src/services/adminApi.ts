@@ -2,6 +2,7 @@ import { doc, getDoc, serverTimestamp } from 'firebase/firestore';
 import {
   auth,
   db,
+  ensureFirebaseAuth,
   safeSetDoc as setDoc,
   safeUpdateDoc as updateDoc,
 } from '../firebase';
@@ -9,9 +10,10 @@ import {
   DEFAULT_SUPPORT_INFO,
   SupportInfo,
 } from '../types/models';
-import { safeStr, sha256String } from '../utils/crypto';
+import { safeNum, safeStr, sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
 import {
+  canWriteToTargetUid,
   checkAccountBlockStatusForAuth,
   createCampaignInFirestore,
   createPayoutRequestInFirestore,
@@ -294,8 +296,8 @@ export async function syncAdminUserPresence(payload: {
   authMethod: 'google' | 'password' | 'otp' | 'biometric' | 'quick_pin' | 'session_restore';
 }): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser) {
-    // Firestore rules require Firebase Auth for users/userAccounts writes; skip unauthenticated writes
+  if (!fbUser || fbUser.isAnonymous) {
+    // Firestore rules require non-anonymous Firebase Auth for users/userAccounts writes
     return;
   }
 
@@ -305,7 +307,7 @@ export async function syncAdminUserPresence(payload: {
     preferred && isCloudUserVerified(preferred)
       ? preferred
       : resolveActiveCanonicalUid(fbUser.uid) || fbUser.uid;
-  if (!targetId) return;
+  if (!targetId || !canWriteToTargetUid(targetId)) return;
 
   const candidateName = resolveBestRealUserName(
     [payload.name, fbUser.displayName],
@@ -1209,12 +1211,41 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
   const canonicalUserId = resolveActiveCanonicalUid(userId) || userId;
   if (!canonicalUserId) return null;
   try {
-    let snap = await getDoc(doc(db, 'userWallets', canonicalUserId));
-    let effectiveUid = canonicalUserId;
+    if (!auth.currentUser) {
+      await ensureFirebaseAuth().catch(() => null);
+    }
 
-    if (!snap.exists() || !(snap.data()?.balancePKR > 0)) {
+    const fetchBundleForUid = async (targetUid: string) => {
+      const [wRes, lwRes, uRes, aRes] = await Promise.allSettled([
+        getDoc(doc(db, 'userWallets', targetUid)),
+        getDoc(doc(db, 'wallets', targetUid)),
+        getDoc(doc(db, 'users', targetUid)),
+        getDoc(doc(db, 'userAccounts', targetUid)),
+      ]);
+      const wData = wRes.status === 'fulfilled' && wRes.value.exists() ? wRes.value.data() : null;
+      const lwData = lwRes.status === 'fulfilled' && lwRes.value.exists() ? lwRes.value.data() : null;
+      const uData = uRes.status === 'fulfilled' && uRes.value.exists() ? uRes.value.data() : null;
+      const aData = aRes.status === 'fulfilled' && aRes.value.exists() ? aRes.value.data() : null;
+      const maxBal = Math.max(
+        0,
+        safeNum(wData?.balancePKR, 0),
+        safeNum(wData?.walletBalance, 0),
+        safeNum(lwData?.balancePKR, 0),
+        safeNum(lwData?.walletBalance, 0),
+        safeNum(uData?.balancePKR, 0),
+        safeNum(uData?.walletBalance, 0),
+        safeNum(aData?.balancePKR, 0),
+        safeNum(aData?.walletBalance, 0)
+      );
+      return { uid: targetUid, wData, lwData, uData, aData, maxBal };
+    };
+
+    let bundle = await fetchBundleForUid(canonicalUserId);
+
+    if (bundle.maxBal <= 0 || (!bundle.wData && !bundle.uData && !bundle.aData)) {
       const storedUser = storage.getUser();
-      const rawEmail = snap.exists() ? snap.data()?.userEmail : undefined;
+      const rawEmail =
+        bundle.wData?.userEmail || bundle.uData?.email || bundle.aData?.email;
       const cleanEmail = String(
         rawEmail || storedUser?.identifier || storage.getLastRegisteredEmail() || ''
       )
@@ -1227,35 +1258,52 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
           }).catch(() => null)
         : null;
       const altUid = resolution?.canonicalUid || (cleanEmail ? storage.findUidByEmail(cleanEmail) : null);
-      if (altUid && altUid !== effectiveUid) {
-        const altSnap = await getDoc(doc(db, 'userWallets', altUid));
-        if (altSnap.exists() && (altSnap.data()?.balancePKR > 0 || !snap.exists())) {
-          snap = altSnap;
-          effectiveUid = altUid;
+      if (altUid && altUid !== bundle.uid) {
+        const altBundle = await fetchBundleForUid(altUid);
+        if (
+          altBundle.maxBal > bundle.maxBal ||
+          (!bundle.wData && !bundle.uData && !bundle.aData && (altBundle.wData || altBundle.uData || altBundle.aData))
+        ) {
+          bundle = altBundle;
         }
       }
     }
 
-    if (snap.exists()) {
-      const data = snap.data();
+    const { wData, lwData, uData, aData, maxBal, uid: effectiveUid } = bundle;
+    if (wData || lwData || uData || aData) {
+      const data = wData || lwData || {};
+      const resolvedEmail = safeStr(
+        wData?.userEmail || uData?.email || aData?.email || lwData?.userEmail
+      )
+        .trim()
+        .toLowerCase();
+      const resolvedName = resolveBestRealUserName(
+        [wData?.userName, uData?.name, aData?.name, lwData?.userName],
+        resolvedEmail
+      );
       const wallet: UserWalletDto = {
         userId: effectiveUid,
-        userName: data.userName,
-        userEmail: data.userEmail,
-        balancePKR: data.balancePKR || 0,
-        pendingEarningsPKR: data.pendingEarningsPKR || 0,
-        totalEarnedPKR: data.totalEarnedPKR || 0,
-        approvedTasksCount: data.approvedTasksCount || 0,
-        pendingTasksCount: data.pendingTasksCount || 0,
-        rejectedTasksCount: data.rejectedTasksCount || 0,
+        userName: resolvedName,
+        userEmail: resolvedEmail,
+        balancePKR: maxBal,
+        pendingEarningsPKR: safeNum(data.pendingEarningsPKR, 0),
+        totalEarnedPKR: Math.max(
+          safeNum(data.totalEarnedPKR, 0),
+          safeNum(uData?.totalEarnedPKR, 0)
+        ),
+        approvedTasksCount: safeNum(data.approvedTasksCount, 0),
+        pendingTasksCount: safeNum(data.pendingTasksCount, 0),
+        rejectedTasksCount: safeNum(data.rejectedTasksCount, 0),
         todayCompletedTasks: data.todayCompletedTasks || 0,
-        todayLastActiveDate: data.todayLastActiveDate || '',
-        referralCode: data.referralCode || '',
-        totalReferralsCount: data.totalReferralsCount || 0,
-        activeReferees: data.activeReferees || 0,
-        referralBonusEarnedPKR: data.referralBonusEarnedPKR || 0,
-        referralCommissionPKR: data.referralCommissionPKR || 0,
-        hasPurchasedMin200Package: Boolean(data.hasPurchasedMin200Package),
+        todayLastActiveDate: safeStr(data.todayLastActiveDate),
+        referralCode: safeStr(data.referralCode) || `BOSS-${effectiveUid.slice(-6).toUpperCase()}`,
+        totalReferralsCount: safeNum(data.totalReferralsCount, 0),
+        activeReferees: safeNum(data.activeReferees, 0),
+        referralBonusEarnedPKR: safeNum(data.referralBonusEarnedPKR, 0),
+        referralCommissionPKR: safeNum(data.referralCommissionPKR, 0),
+        hasPurchasedMin200Package: Boolean(
+          data.hasPurchasedMin200Package || uData?.isBuyer || aData?.isBuyer
+        ),
       };
       return { wallet };
     }

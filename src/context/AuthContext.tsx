@@ -14,15 +14,18 @@ import {
   User as FirebaseUser,
   UserCredential,
 } from 'firebase/auth';
-import { auth, authPersistenceReady, ensureFirebaseAuth, googleProvider } from '../firebase';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { auth, authPersistenceReady, db, ensureFirebaseAuth, googleProvider } from '../firebase';
 import {
   clearCanonicalSessionMapping,
   resetUserAccountsPermissionCache,
   resolveActiveCanonicalUid,
+  resolveBestRealUserName,
   setCanonicalSessionMapping,
   syncAndMergeCanonicalUserAccount,
 } from '../services/firestoreService';
 import * as adminApi from '../services/adminApi';
+import { safeNum, safeStr } from '../utils/crypto';
 import * as storage from '../utils/storage';
 import {
   AuthContext,
@@ -284,6 +287,115 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
   }, []);
+
+  // Live canonical account listener across users/{uid}, userAccounts/{uid}, and userWallets/{uid}
+  // Computes active walletBalance = Math.max(...) in memory without client-side balance writes
+  useEffect(() => {
+    const targetUid = resolvedCanonicalUid || firebaseUser?.uid || null;
+    if (!targetUid || isAuthLoading) return;
+
+    let cancelled = false;
+    const unsubs: Array<() => void> = [];
+    let uRaw: Record<string, unknown> | null = null;
+    let aRaw: Record<string, unknown> | null = null;
+    let wRaw: Record<string, unknown> | null = null;
+    let hasAnySnapshot = false;
+
+    const emitCanonical = () => {
+      if (cancelled || !hasAnySnapshot) return;
+      if (!uRaw && !aRaw && !wRaw) return;
+      const uBal = Math.max(0, safeNum(uRaw?.balancePKR, 0), safeNum(uRaw?.walletBalance, 0));
+      const aBal = Math.max(0, safeNum(aRaw?.balancePKR, 0), safeNum(aRaw?.walletBalance, 0));
+      const wBal = Math.max(0, safeNum(wRaw?.balancePKR, 0), safeNum(wRaw?.walletBalance, 0));
+      const maxBal = Math.max(uBal, aBal, wBal);
+
+      const stored = storage.getUser();
+      const backendSess = storage.getBackendAuthSession();
+      const bestEmail = safeStr(
+        uRaw?.email ||
+          aRaw?.email ||
+          wRaw?.userEmail ||
+          firebaseUser?.email ||
+          backendSess?.email ||
+          stored?.identifier
+      )
+        .trim()
+        .toLowerCase();
+      const bestName = resolveBestRealUserName(
+        [
+          uRaw?.name,
+          aRaw?.name,
+          wRaw?.userName,
+          firebaseUser?.displayName,
+          backendSess?.name,
+        ],
+        bestEmail
+      );
+      const bestRole = safeStr(uRaw?.role || aRaw?.role || backendSess?.role, 'user');
+      const bestPhoto = safeStr(uRaw?.photoURL || firebaseUser?.photoURL) || undefined;
+
+      setCanonicalUser((prev) => {
+        const nextBal =
+          prev && prev.uid === targetUid ? Math.max(maxBal, prev.balancePKR) : maxBal;
+        return {
+          uid: targetUid,
+          name: bestName,
+          email: bestEmail,
+          walletBalance: nextBal,
+          balancePKR: nextBal,
+          isVerified: true,
+          role: bestRole,
+          photoURL: bestPhoto,
+        };
+      });
+    };
+
+    void (async () => {
+      if (!auth.currentUser) {
+        await ensureFirebaseAuth().catch(() => null);
+      }
+      if (cancelled || !auth.currentUser) return;
+
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'users', targetUid),
+          (snap) => {
+            hasAnySnapshot = true;
+            uRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+            emitCanonical();
+          },
+          () => {}
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'userAccounts', targetUid),
+          (snap) => {
+            hasAnySnapshot = true;
+            aRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+            emitCanonical();
+          },
+          () => {}
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'userWallets', targetUid),
+          (snap) => {
+            hasAnySnapshot = true;
+            wRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+            emitCanonical();
+          },
+          () => {}
+        )
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+      unsubs.forEach((u) => u());
+    };
+  }, [resolvedCanonicalUid, firebaseUser?.uid, firebaseUser?.email, firebaseUser?.displayName, firebaseUser?.photoURL, isAuthLoading]);
 
   // Secondary 1-click Google One-Tap (gsi/client) on Web & Electron over HTTPS when signed out
   useEffect(() => {

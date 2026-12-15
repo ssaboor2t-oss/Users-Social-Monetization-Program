@@ -28,6 +28,8 @@ import { encodeBase64Json } from '../services/adminApi';
 import {
   CanonicalSyncAndMergeResult,
   checkAccountBlockStatusForAuth,
+  clearCanonicalSessionMapping,
+  forceLoadCanonicalAccountByEmail,
   resolveBestRealUserName,
   resolveHighestValueCanonicalAccount,
   setCanonicalSessionMapping,
@@ -78,6 +80,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     signInWithGooglePopup,
     signOutFirebase,
     syncUserSessionPresence,
+    ensureAnonymousAuth,
+    setCanonicalUser,
     authRedirectError,
     clearAuthRedirectError,
   } = useAuth();
@@ -311,6 +315,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         authMethod: 'google',
       });
 
+      setCanonicalUser({
+        uid: canonicalUid,
+        name: finalName,
+        email: finalEmail,
+        walletBalance: mergeRes.walletBalancePKR || 0,
+        balancePKR: mergeRes.walletBalancePKR || 0,
+        isVerified: true,
+        role: mergeRes.role || 'user',
+        photoURL: fbUser.photoURL || undefined,
+      });
+
       setIsSigningIn(false);
       onGoogleFirebaseSuccess({
         uid: canonicalUid,
@@ -375,18 +390,38 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setIsSigningIn(true);
     setBusyLabel('Verifying Password...');
     try {
+      // Clear stale localStorage user/wallet cache & ensure Firebase Auth before Firestore queries
+      storage.clearUser();
+      clearCanonicalSessionMapping();
+      if (!auth.currentUser) {
+        await ensureAnonymousAuth();
+      }
+
       const authResp = await adminApi.loginWithPassword(cleanEmail, pwd, deviceId);
-      setIsSigningIn(false);
       if (authResp.user && authResp.token) {
-        const resolvedUid = authResp.user.ownerUid || authResp.user.userId;
-        setCanonicalSessionMapping(resolvedUid, [resolvedUid, authResp.user.userId, emailShadowUid]);
+        const canonicalProfile = await forceLoadCanonicalAccountByEmail(cleanEmail).catch(() => null);
+        const resolvedUid =
+          canonicalProfile?.uid || authResp.user.ownerUid || authResp.user.userId;
+        const linkedList = Array.from(
+          new Set([
+            resolvedUid,
+            authResp.user.userId,
+            emailShadowUid,
+            ...(canonicalProfile?.linkedUids || []),
+          ])
+        );
+        setCanonicalSessionMapping(resolvedUid, linkedList);
         const savedKyc =
           storage.getUserKycProfile(resolvedUid) || storage.getUserKycProfile(emailShadowUid);
         const bestName = resolveBestRealUserName(
-          [savedKyc?.fullName, authResp.user.name],
-          authResp.user.email || cleanEmail
+          [canonicalProfile?.name, savedKyc?.fullName, authResp.user.name],
+          canonicalProfile?.email || authResp.user.email || cleanEmail
         );
-        storage.mapEmailToUid(cleanEmail, resolvedUid);
+        const finalEmail = canonicalProfile?.email || authResp.user.email || cleanEmail;
+        const finalRole = canonicalProfile?.role || authResp.user.role || 'member';
+        const finalBal = canonicalProfile?.balancePKR ?? 0;
+
+        storage.mapEmailToUid(finalEmail, resolvedUid);
         storage.syncBiometricAndSecurityCredentials(resolvedUid, emailShadowUid);
         if (candidateUid && candidateUid !== resolvedUid) {
           storage.syncBiometricAndSecurityCredentials(resolvedUid, candidateUid);
@@ -396,25 +431,41 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         }
         await storage.saveSecurityPassword(resolvedUid, pwd);
 
+        const resolvedCanonObj = {
+          uid: resolvedUid,
+          name: bestName,
+          email: finalEmail,
+          walletBalance: finalBal,
+          balancePKR: finalBal,
+          isVerified: true,
+          role: finalRole,
+        };
+        setCanonicalUser(resolvedCanonObj);
+
+        const syncedSession: BackendAuthSession = {
+          token: authResp.token,
+          userId: resolvedUid,
+          ownerUid: resolvedUid,
+          email: finalEmail,
+          name: bestName,
+          role: finalRole,
+          emailVerified: true,
+        };
+
         void syncUserSessionPresence({
           uid: resolvedUid,
-          email: authResp.user.email || cleanEmail,
+          email: finalEmail,
           name: bestName,
           authMethod: 'password',
         });
+        setIsSigningIn(false);
         onBackendAuthSuccess({
-          session: {
-            token: authResp.token,
-            userId: resolvedUid,
-            ownerUid: resolvedUid,
-            email: authResp.user.email || cleanEmail,
-            name: bestName,
-            role: authResp.user.role || 'member',
-            emailVerified: authResp.user.emailVerified,
-          },
+          session: syncedSession,
           password: pwd,
           isNewAccount: false,
         });
+      } else {
+        setIsSigningIn(false);
       }
     } catch (err) {
       setIsSigningIn(false);
@@ -453,6 +504,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setIsSigningIn(true);
     setBusyLabel('Verifying OTP...');
     try {
+      storage.clearUser();
+      clearCanonicalSessionMapping();
+      if (!auth.currentUser) {
+        await ensureAnonymousAuth();
+      }
+
+      const cleanEmail = loginEmail.trim().toLowerCase();
       const res = await adminApi.verifyEmailOtp({
         email: loginEmail.trim(),
         otp: loginOtpCode.trim(),
@@ -460,44 +518,68 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         mode: 'login',
         referredByCode: pendingReferralCode,
       });
-      setIsSigningIn(false);
       if (res.user && res.token) {
         setLoginChallengeToken(null);
         setLoginOtpCode('');
-        const resolvedUid = res.user.ownerUid || res.user.userId;
-        const cleanEmail = loginEmail.trim().toLowerCase();
+        const canonicalProfile = await forceLoadCanonicalAccountByEmail(cleanEmail).catch(() => null);
+        const resolvedUid = canonicalProfile?.uid || res.user.ownerUid || res.user.userId;
         const emailShadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
-        setCanonicalSessionMapping(resolvedUid, [resolvedUid, res.user.userId, emailShadowUid]);
+        const linkedList = Array.from(
+          new Set([
+            resolvedUid,
+            res.user.userId,
+            emailShadowUid,
+            ...(canonicalProfile?.linkedUids || []),
+          ])
+        );
+        setCanonicalSessionMapping(resolvedUid, linkedList);
         const savedKyc =
           storage.getUserKycProfile(resolvedUid) || storage.getUserKycProfile(emailShadowUid);
         const bestName = resolveBestRealUserName(
-          [savedKyc?.fullName, res.user.name],
-          res.user.email || cleanEmail
+          [canonicalProfile?.name, savedKyc?.fullName, res.user.name],
+          canonicalProfile?.email || res.user.email || cleanEmail
         );
-        storage.mapEmailToUid(cleanEmail, resolvedUid);
+        const finalEmail = canonicalProfile?.email || res.user.email || cleanEmail;
+        const finalRole = canonicalProfile?.role || res.user.role || 'member';
+        const finalBal = canonicalProfile?.balancePKR ?? 0;
+
+        storage.mapEmailToUid(finalEmail, resolvedUid);
         storage.syncBiometricAndSecurityCredentials(resolvedUid, emailShadowUid);
         if (res.user.userId && res.user.userId !== resolvedUid) {
           storage.syncBiometricAndSecurityCredentials(resolvedUid, res.user.userId);
         }
 
+        setCanonicalUser({
+          uid: resolvedUid,
+          name: bestName,
+          email: finalEmail,
+          walletBalance: finalBal,
+          balancePKR: finalBal,
+          isVerified: true,
+          role: finalRole,
+        });
+
         void syncUserSessionPresence({
           uid: resolvedUid,
-          email: res.user.email || cleanEmail,
+          email: finalEmail,
           name: bestName,
           authMethod: 'otp',
         });
+        setIsSigningIn(false);
         onBackendAuthSuccess({
           session: {
             token: res.token,
             userId: resolvedUid,
             ownerUid: resolvedUid,
-            email: res.user.email || cleanEmail,
+            email: finalEmail,
             name: bestName,
-            role: res.user.role || 'member',
-            emailVerified: res.user.emailVerified,
+            role: finalRole,
+            emailVerified: true,
           },
           isNewAccount: Boolean(res.isNewAccount),
         });
+      } else {
+        setIsSigningIn(false);
       }
     } catch (err) {
       setIsSigningIn(false);
@@ -519,6 +601,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     );
 
     try {
+      storage.clearUser();
+      if (!auth.currentUser) {
+        await ensureAnonymousAuth();
+      }
       const priorSession = storage.getBackendAuthSession();
       const cleanEmail = (
         lockedEmail ||
@@ -538,6 +624,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       let canonicalUid = targetUid;
       if (
         auth.currentUser &&
+        !auth.currentUser.isAnonymous &&
         auth.currentUser.email &&
         cleanEmail &&
         auth.currentUser.email.toLowerCase() === cleanEmail
@@ -652,17 +739,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         return false;
       }
 
-      canonicalUid = mergeRes.uid || canonicalUid;
+      const canonicalProfile = cleanEmail
+        ? await forceLoadCanonicalAccountByEmail(cleanEmail).catch(() => null)
+        : null;
+
+      canonicalUid = canonicalProfile?.uid || mergeRes.uid || canonicalUid;
       const linkedList = Array.from(
         new Set(
           [
+            ...(canonicalProfile?.linkedUids || []),
             ...(mergeRes.linkedUids || []),
             canonicalUid,
             targetUid,
             mappedUid,
             priorUid,
             shadowUid,
-            auth.currentUser?.uid,
+            ...(auth.currentUser && !auth.currentUser.isAnonymous ? [auth.currentUser.uid] : []),
           ].filter((id): id is string => Boolean(id))
         )
       );
@@ -678,9 +770,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         storage.mapEmailToUid(cleanEmail, canonicalUid);
       }
 
-      const finalName = mergeRes.name || hintName;
-      const finalEmail = mergeRes.email || cleanEmail;
-      const finalRole = mergeRes.role || resolution?.role || priorSession?.role || 'member';
+      const finalName = resolveBestRealUserName(
+        [canonicalProfile?.name, mergeRes.name, hintName],
+        cleanEmail
+      );
+      const finalEmail = canonicalProfile?.email || mergeRes.email || cleanEmail;
+      const finalRole = canonicalProfile?.role || mergeRes.role || resolution?.role || priorSession?.role || 'member';
+      const finalBal = Math.max(
+        canonicalProfile?.balancePKR ?? 0,
+        mergeRes.walletBalancePKR || 0,
+        resolution?.bestBalancePKR || 0
+      );
+
+      setCanonicalUser({
+        uid: canonicalUid,
+        name: finalName,
+        email: finalEmail,
+        walletBalance: finalBal,
+        balancePKR: finalBal,
+        isVerified: true,
+        role: finalRole,
+      });
 
       const existingToken =
         storage.getSavedTokenForUid(canonicalUid) ||
@@ -924,6 +1034,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setIsSigningIn(true);
     setBusyLabel('Verifying OTP & Creating ID...');
     try {
+      storage.clearUser();
+      clearCanonicalSessionMapping();
+      if (!auth.currentUser) {
+        await ensureAnonymousAuth();
+      }
       const res = await adminApi.verifyEmailOtp({
         email: cleanEmail,
         otp: createOtpCode.trim(),
@@ -933,17 +1048,30 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         password: cleanPwd,
         referredByCode: pendingReferralCode,
       });
-      setIsSigningIn(false);
       if (res.user && res.token) {
         setCreateChallengeToken(null);
         setCreateOtpCode('');
         const cleanPin = createQuickPin.replace(/\D/g, '');
-        const resolvedUid = res.user.ownerUid || res.user.userId;
         const normEmail = (res.user.email || cleanEmail).trim().toLowerCase();
+        const canonicalProfile = normEmail
+          ? await forceLoadCanonicalAccountByEmail(normEmail).catch(() => null)
+          : null;
+        const resolvedUid = canonicalProfile?.uid || res.user.ownerUid || res.user.userId;
+        const resolvedName = resolveBestRealUserName(
+          [canonicalProfile?.name, res.user.name, cleanName],
+          normEmail
+        );
+        const resolvedRole = canonicalProfile?.role || res.user.role || 'member';
+        const resolvedBal = canonicalProfile?.balancePKR ?? 0;
         const emailShadowUid = normEmail ? `usr_${(await sha256String(normEmail)).slice(0, 20)}` : null;
         setCanonicalSessionMapping(
           resolvedUid,
-          [resolvedUid, res.user.userId, emailShadowUid].filter((x): x is string => Boolean(x))
+          [
+            resolvedUid,
+            res.user.userId,
+            emailShadowUid,
+            ...(canonicalProfile?.linkedUids || []),
+          ].filter((x): x is string => Boolean(x))
         );
         if (normEmail) {
           storage.mapEmailToUid(normEmail, resolvedUid);
@@ -954,21 +1082,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         if (res.user.userId && res.user.userId !== resolvedUid) {
           storage.syncBiometricAndSecurityCredentials(resolvedUid, res.user.userId);
         }
+        setCanonicalUser({
+          uid: resolvedUid,
+          name: resolvedName,
+          email: normEmail,
+          walletBalance: resolvedBal,
+          balancePKR: resolvedBal,
+          isVerified: true,
+          role: resolvedRole,
+        });
         void syncUserSessionPresence({
           uid: resolvedUid,
           email: normEmail,
-          name: res.user.name || cleanName,
+          name: resolvedName,
           authMethod: 'otp',
         });
+        setIsSigningIn(false);
         onBackendAuthSuccess({
           session: {
             token: res.token,
             userId: resolvedUid,
             ownerUid: resolvedUid,
             email: normEmail,
-            name: res.user.name || cleanName,
-            role: res.user.role || 'member',
-            emailVerified: res.user.emailVerified,
+            name: resolvedName,
+            role: resolvedRole,
+            emailVerified: true,
           },
           password: cleanPwd,
           quickPin: cleanPin.length === 4 ? cleanPin : undefined,
@@ -984,6 +1122,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           },
           isNewAccount: true,
         });
+      } else {
+        setIsSigningIn(false);
       }
     } catch (err) {
       setIsSigningIn(false);
