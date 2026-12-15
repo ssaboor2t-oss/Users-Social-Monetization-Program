@@ -223,6 +223,9 @@ export const App: React.FC = () => {
   const [userWalletDeposits, setUserWalletDeposits] = useState<WalletDeposit[]>([]);
   const [showSecurityModal, setShowSecurityModal] = useState(false);
   const [showInfoModal, setShowInfoModal] = useState(false);
+  const [showNewUserReferralModal, setShowNewUserReferralModal] = useState(false);
+  const [modalReferralCodeInput, setModalReferralCodeInput] = useState('');
+
   const [uiToast, setUiToast] = useState<string | null>(null);
   const [adminBlockedNotice, setAdminBlockedNotice] = useState<string | null>(null);
   const [releaseLinks, setReleaseLinks] = useState<ReleaseLinksConfig>(DEFAULT_RELEASE_LINKS);
@@ -483,6 +486,18 @@ export const App: React.FC = () => {
         ? currentTab
         : 'WALLET_SUPPORT',
   });
+
+  useEffect(() => {
+    if (!isSessionUnlocked || !activeSession?.uid) return;
+    const dismissed = storage.hasDismissedReferralModal(activeSession.uid);
+    const hasRef = storage.getPendingReferralCode();
+    if (!dismissed && !hasRef) {
+      const timer = window.setTimeout(() => {
+        setShowNewUserReferralModal(true);
+      }, 1500);
+      return () => window.clearTimeout(timer);
+    }
+  }, [isSessionUnlocked, activeSession?.uid]);
 
   const escrowLive = useEscrowLiveAlerts({
     uid: activeSession?.isFirebaseUser ? effectiveUserId : null,
@@ -1360,6 +1375,66 @@ export const App: React.FC = () => {
             onSaved={(msg) => showToast(msg)}
           />
         </Suspense>
+      )}
+
+      {/* Optional New User Referral Modal */}
+      {showNewUserReferralModal && activeSession && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-[#0F172A] border border-emerald-400/50 p-5 shadow-2xl space-y-4 text-slate-100">
+            <div className="text-center space-y-1.5">
+              <div className="w-12 h-12 rounded-xl bg-emerald-400/10 border border-emerald-400/30 flex items-center justify-center mx-auto text-emerald-400">
+                <Users className="w-6 h-6" />
+              </div>
+              <h3 className="text-base font-extrabold text-white">Have a Referral Code?</h3>
+              <p className="text-xs text-slate-400">
+                Agar aapko kisi dost ya inviter ne invite kiya hai, toh unka referral code yahan enter karein (optional).
+              </p>
+            </div>
+
+            <input
+              type="text"
+              value={modalReferralCodeInput}
+              onChange={(e) => setModalReferralCodeInput(e.target.value)}
+              placeholder="e.g. BOSS-1234"
+              className="w-full h-11 px-3.5 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-xs font-mono font-extrabold text-emerald-300 uppercase text-center placeholder:text-slate-500"
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  storage.setDismissedReferralModal(activeSession.uid);
+                  setShowNewUserReferralModal(false);
+                }}
+                className="h-10 rounded-xl bg-[#1E293B] hover:bg-[#334155] text-slate-300 font-bold text-xs transition cursor-pointer"
+              >
+                Skip
+              </button>
+              <button
+                type="button"
+                disabled={!modalReferralCodeInput.trim()}
+                onClick={async () => {
+                  const code = storage.savePendingReferralCode(modalReferralCodeInput);
+                  if (code && activeSession?.uid) {
+                    try {
+                      storage.setDismissedReferralModal(activeSession.uid);
+                      setShowNewUserReferralModal(false);
+                      showToast(`Referral code ${code} applied successfully!`);
+                      window.location.reload();
+                    } catch {
+                      showToast('Failed to apply referral code.');
+                    }
+                  } else {
+                    showToast('Invalid referral code format.');
+                  }
+                }}
+                className="h-10 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-[#020617] font-extrabold text-xs transition cursor-pointer"
+              >
+                Apply Code
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* App Information Modal */}

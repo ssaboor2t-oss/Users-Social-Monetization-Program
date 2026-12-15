@@ -5,6 +5,7 @@ import {
   Fingerprint,
   KeyRound,
   ShieldCheck,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
 import { auth } from '../firebase';
@@ -66,7 +67,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
-  // Automatically capture and persist referral code from URL in background without showing manual input box
+  // Automatically capture and persist referral code from URL in background
   const [pendingReferralCode] = useState<string | null>(() => {
     const captured = storage.captureReferralCodeFromUrl() || storage.getPendingReferralCode();
     if (captured) {
@@ -259,6 +260,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setErrorMessage(null);
     setInfoMessage(null);
 
+    // Safe Lock: If firebaseAuth.currentUser is missing/null, do NOT open a 0-balance fallback—prompt Continue with Gmail
     if (!auth.currentUser || auth.currentUser.isAnonymous) {
       setErrorMessage('Please Sign in with Gmail first. Biometric/PIN unlock requires an active Google session.');
       return;
@@ -395,6 +397,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </p>
               <p className="text-[11px] text-slate-400 truncate">{lockedEmail}</p>
             </div>
+          </div>
+        )}
+
+        {/* Invited by Referral Link Badge */}
+        {pendingReferralCode && (
+          <div className="rounded-xl bg-emerald-400/15 border border-emerald-400/50 px-3 py-2.5 flex items-center justify-between text-xs shadow-md">
+            <span className="text-emerald-200 font-bold flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-emerald-400" />
+              Invited by Referral Link:
+            </span>
+            <span className="font-mono font-extrabold text-emerald-300 uppercase bg-[#020617]/50 px-2 py-0.5 rounded border border-emerald-400/30">
+              {pendingReferralCode}
+            </span>
           </div>
         )}
 

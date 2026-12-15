@@ -862,3 +862,12 @@ export function captureReferralCodeFromUrl(): string | null {
   }
   return getPendingReferralCode();
 }
+
+export function hasDismissedReferralModal(uid: string): boolean {
+  return readItem(`dismissed_ref_modal_${uid}`) === '1';
+}
+
+export function setDismissedReferralModal(uid: string): void {
+  writeItem(`dismissed_ref_modal_${uid}`, '1');
+}
+
