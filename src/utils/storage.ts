@@ -848,7 +848,12 @@ export function captureReferralCodeFromUrl(): string | null {
   if (typeof window === 'undefined') return null;
   try {
     const params = new URLSearchParams(window.location.search);
-    const rawRef = params.get('ref') || params.get('referral') || params.get('referralCode');
+    let rawRef = params.get('ref') || params.get('referral') || params.get('referralCode') || params.get('invite');
+    if (!rawRef && window.location.hash) {
+      const hashPart = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : window.location.hash;
+      const hashParams = new URLSearchParams(hashPart);
+      rawRef = hashParams.get('ref') || hashParams.get('referral') || hashParams.get('referralCode') || hashParams.get('invite');
+    }
     if (rawRef) {
       return savePendingReferralCode(rawRef);
     }

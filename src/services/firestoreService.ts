@@ -3587,14 +3587,14 @@ export async function fetchUserReferralsOnce(referrerUid: string): Promise<FsRef
               : 'active';
         return {
           id: d.id,
-          refereeUid: safeStr(raw.refereeUid, d.id),
-          refereeName: safeStr(raw.refereeName, 'Boss Member'),
-          referrerUid: safeStr(raw.referrerUid, referrerUid),
-          referralCode: safeStr(raw.referralCode),
+          refereeUid: safeStr(raw.refereeUid || raw.referredUid, d.id),
+          refereeName: safeStr(raw.refereeName || raw.referredName, 'Boss Member'),
+          referrerUid: safeStr(raw.referrerUid || raw.referredByUid, referrerUid),
+          referralCode: safeStr(raw.referralCode || raw.referredByCode),
           status,
           isActive: raw.isActive !== false,
-          referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR, 0),
-          approvedTasksCount: safeNum(raw.approvedTasksCount, 0),
+          referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR ?? raw.commissionEarnedPKR, 0),
+          approvedTasksCount: safeNum(raw.approvedTasksCount ?? raw.completedTasksCount, 0),
           createdAt: (raw.createdAt as Timestamp | null) ?? null,
         };
       })
@@ -3607,6 +3607,97 @@ export async function fetchUserReferralsOnce(referrerUid: string): Promise<FsRef
   }
 }
 
+export function observeUserReferrals(
+  referrerUid: string,
+  myReferralCode: string | null | undefined,
+  onData: (referrals: FsReferral[]) => void
+): Unsubscribe {
+  return createVisibilityAwareObserver(() => {
+    if (!isCloudUserVerified(referrerUid)) {
+      return () => {};
+    }
+    const bucketMaps = new Map<string, Map<string, FsReferral>>();
+
+    const emitMerged = () => {
+      const combined = new Map<string, FsReferral>();
+      bucketMaps.forEach((bucket) => {
+        bucket.forEach((rec, id) => {
+          combined.set(id, rec);
+        });
+      });
+      const sorted = Array.from(combined.values()).sort(
+        (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
+      );
+      onData(sorted);
+    };
+
+    const mapFsReferralDoc = (id: string, raw: Record<string, unknown>): FsReferral => {
+      const rawStatus = safeStr(raw.status, 'active').toLowerCase();
+      const status: FsReferral['status'] =
+        rawStatus === 'qualified'
+          ? 'qualified'
+          : rawStatus === 'pending'
+            ? 'pending'
+            : 'active';
+      return {
+        id,
+        refereeUid: safeStr(raw.refereeUid || raw.referredUid || id, id),
+        refereeName: resolveBestRealUserName([raw.refereeName, raw.referredName, raw.name, raw.userName], safeStr(raw.userEmail || raw.email)),
+        referrerUid: safeStr(raw.referrerUid || raw.referredByUid, referrerUid),
+        referralCode: safeStr(raw.referralCode || raw.referredByCode),
+        status,
+        isActive: raw.isActive !== false,
+        referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR ?? raw.commissionEarnedPKR, 0),
+        approvedTasksCount: safeNum(raw.approvedTasksCount ?? raw.completedTasksCount, 0),
+        createdAt: (raw.createdAt as Timestamp | null) ?? null,
+      };
+    };
+
+    const attach = (
+      key: string,
+      q: ReturnType<typeof query>
+    ): Unsubscribe => {
+      return onSnapshot(
+        q,
+        (snap) => {
+          const next = new Map<string, FsReferral>();
+          snap.docs.forEach((d) => {
+            next.set(d.id, mapFsReferralDoc(d.id, d.data() as Record<string, unknown>));
+          });
+          bucketMaps.set(key, next);
+          emitMerged();
+        },
+        () => {}
+      );
+    };
+
+    const unsubs: Unsubscribe[] = [
+      attach('ref_referrerUid', query(collection(db, 'referrals'), where('referrerUid', '==', referrerUid), limit(50))),
+      attach('users_referrerUid', query(collection(db, 'users'), where('referrerUid', '==', referrerUid), limit(50))),
+      attach('userAccounts_referrerUid', query(collection(db, 'userAccounts'), where('referrerUid', '==', referrerUid), limit(50))),
+    ];
+
+    const cleanCode = storage.normalizeReferralCode(myReferralCode);
+    if (cleanCode) {
+      unsubs.push(
+        attach('users_referredBy', query(collection(db, 'users'), where('referredBy', '==', cleanCode), limit(50))),
+        attach('users_referredByCode', query(collection(db, 'users'), where('referredByCode', '==', cleanCode), limit(50))),
+        attach('userAccounts_referredBy', query(collection(db, 'userAccounts'), where('referredBy', '==', cleanCode), limit(50)))
+      );
+    }
+
+    return () => {
+      unsubs.forEach((u) => {
+        try {
+          u();
+        } catch {
+          // ignore
+        }
+      });
+    };
+  });
+}
+
 export async function ensureUserWalletInitialized(params: {
   deviceId: string;
   userName: string;
@@ -3616,39 +3707,55 @@ export async function ensureUserWalletInitialized(params: {
   const uid = requireVerifiedUid();
   if (!canWriteToTargetUid(uid)) return;
   const docRef = doc(db, 'userWallets', uid);
+  const userRef = doc(db, 'users', uid);
+  const userAccountRef = doc(db, 'userAccounts', uid);
   const todayDate = currentPktDateString();
   const myDefaultCode = `BOSS-${uid.slice(-6).toUpperCase()}`;
   const safeName = (params.userName || 'Boss Earner').slice(0, 120);
+  const safeEmail = (params.userEmail || auth.currentUser?.email || 'user@gmail.com').trim().toLowerCase().slice(0, 160);
 
   try {
     const snap = await getDoc(docRef);
-    if (!snap.exists()) {
-      const candidateRefCode = storage.normalizeReferralCode(
-        params.referredByCode || storage.getPendingReferralCode()
-      );
-      const validExternalRefCode =
-        candidateRefCode && candidateRefCode !== myDefaultCode ? candidateRefCode : null;
+    const candidateRefCode = storage.normalizeReferralCode(
+      params.referredByCode || storage.getPendingReferralCode()
+    );
+    const validExternalRefCode =
+      candidateRefCode && candidateRefCode !== myDefaultCode ? candidateRefCode : null;
 
-      let resolvedInviterUid: string | null = null;
-      if (validExternalRefCode) {
-        try {
-          const codeSnap = await getDoc(doc(db, 'referralCodes', validExternalRefCode));
-          if (codeSnap.exists()) {
-            const ownerUid = safeStr(codeSnap.get('ownerUid'));
-            if (ownerUid && ownerUid !== uid) {
-              resolvedInviterUid = ownerUid;
-            }
+    let resolvedInviterUid: string | null = null;
+    if (validExternalRefCode) {
+      try {
+        const codeSnap = await getDoc(doc(db, 'referralCodes', validExternalRefCode));
+        if (codeSnap.exists()) {
+          const ownerUid = safeStr(codeSnap.get('ownerUid'));
+          if (ownerUid && ownerUid !== uid) {
+            resolvedInviterUid = ownerUid;
           }
-        } catch {
-          // ignore lookup failure and still persist referredByCode if available
         }
+        if (!resolvedInviterUid) {
+          const usersQ = query(collection(db, 'users'), where('referralCode', '==', validExternalRefCode), limit(1));
+          const usersSnap = await getDocs(usersQ);
+          if (!usersSnap.empty && usersSnap.docs[0].id !== uid) {
+            resolvedInviterUid = usersSnap.docs[0].id;
+          }
+        }
+        if (!resolvedInviterUid && validExternalRefCode.length >= 6) {
+          const directUserSnap = await getDoc(doc(db, 'users', validExternalRefCode));
+          if (directUserSnap.exists() && directUserSnap.id !== uid) {
+            resolvedInviterUid = directUserSnap.id;
+          }
+        }
+      } catch {
+        // ignore lookup failure
       }
+    }
 
+    if (!snap.exists()) {
       const payload: Record<string, unknown> = {
         userId: uid,
         ownerUid: uid,
         userName: safeName,
-        userEmail: (params.userEmail || 'user@gmail.com').slice(0, 160),
+        userEmail: safeEmail,
         deviceId: params.deviceId.slice(0, 128),
         referralCode: myDefaultCode,
         balancePKR: 0,
@@ -3673,18 +3780,39 @@ export async function ensureUserWalletInitialized(params: {
       };
       if (validExternalRefCode) {
         payload.referredByCode = validExternalRefCode;
+        payload.referredBy = validExternalRefCode;
       }
       if (resolvedInviterUid) {
         payload.referredByUid = resolvedInviterUid;
+        payload.referrerUid = resolvedInviterUid;
       }
 
       if (validExternalRefCode && resolvedInviterUid) {
         try {
           const batch = writeBatch(db);
           batch.set(docRef, payload);
+          batch.set(doc(db, 'users', uid), {
+            referredBy: validExternalRefCode,
+            referredByCode: validExternalRefCode,
+            referrerUid: resolvedInviterUid,
+            referredByUid: resolvedInviterUid,
+            referralJoinedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+          batch.set(doc(db, 'userAccounts', uid), {
+            referredBy: validExternalRefCode,
+            referredByCode: validExternalRefCode,
+            referrerUid: resolvedInviterUid,
+            referredByUid: resolvedInviterUid,
+            referralJoinedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
           batch.set(doc(db, 'referrals', uid), {
             refereeUid: uid,
+            referredUid: uid,
             refereeName: safeName,
+            referredName: safeName,
+            referredEmail: safeEmail,
             referrerUid: resolvedInviterUid,
             referralCode: validExternalRefCode,
             status: 'active',
@@ -3696,10 +3824,22 @@ export async function ensureUserWalletInitialized(params: {
           });
           batch.update(doc(db, 'userWallets', resolvedInviterUid), {
             totalReferralsCount: increment(1),
+            referredUsersCount: increment(1),
             updatedAt: serverTimestamp(),
           });
+          batch.set(doc(db, 'users', resolvedInviterUid), {
+            referralCount: increment(1),
+            referredUsersCount: increment(1),
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+          batch.set(doc(db, 'userAccounts', resolvedInviterUid), {
+            referralCount: increment(1),
+            referredUsersCount: increment(1),
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
           await batch.commit();
-        } catch {
+        } catch (batchErr) {
+          console.warn('Referral batch bind notice:', batchErr);
           await setDoc(docRef, payload);
         }
       } else {
@@ -3712,6 +3852,70 @@ export async function ensureUserWalletInitialized(params: {
       await ensureReferralCodeRegistered(myDefaultCode, uid, safeName);
     } else {
       const existingCode = safeStr(snap.get('referralCode')) || myDefaultCode;
+      const existingInviter = safeStr(snap.get('referrerUid') || snap.get('referredByUid'));
+      if (validExternalRefCode && resolvedInviterUid && !existingInviter) {
+        try {
+          const batch = writeBatch(db);
+          batch.update(docRef, {
+            referredByCode: validExternalRefCode,
+            referredBy: validExternalRefCode,
+            referrerUid: resolvedInviterUid,
+            referredByUid: resolvedInviterUid,
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(userRef, {
+            referredBy: validExternalRefCode,
+            referredByCode: validExternalRefCode,
+            referrerUid: resolvedInviterUid,
+            referredByUid: resolvedInviterUid,
+            referralJoinedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+          batch.set(userAccountRef, {
+            referredBy: validExternalRefCode,
+            referredByCode: validExternalRefCode,
+            referrerUid: resolvedInviterUid,
+            referredByUid: resolvedInviterUid,
+            referralJoinedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+          batch.set(doc(db, 'referrals', uid), {
+            refereeUid: uid,
+            referredUid: uid,
+            refereeName: safeName,
+            referredName: safeName,
+            referredEmail: safeEmail,
+            referrerUid: resolvedInviterUid,
+            referralCode: validExternalRefCode,
+            status: 'active',
+            isActive: true,
+            referralBonusEarnedPKR: 0,
+            approvedTasksCount: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'userWallets', resolvedInviterUid), {
+            totalReferralsCount: increment(1),
+            referredUsersCount: increment(1),
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'users', resolvedInviterUid), {
+            referralCount: increment(1),
+            referredUsersCount: increment(1),
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+          batch.set(doc(db, 'userAccounts', resolvedInviterUid), {
+            referralCount: increment(1),
+            referredUsersCount: increment(1),
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+          await batch.commit();
+          storage.clearPendingReferralCode();
+        } catch (healErr) {
+          console.warn('Referral heal bind notice:', healErr);
+        }
+      }
+
       const existingUserName = safeStr(snap.get('userName')).trim();
       const existingUserEmail = safeStr(snap.get('userEmail')).trim().toLowerCase();
       const cleanParamEmail = (params.userEmail || auth.currentUser?.email || '').trim().toLowerCase();
@@ -3729,11 +3933,14 @@ export async function ensureUserWalletInitialized(params: {
       if (!existingUserEmail && cleanParamEmail) {
         walletUpdates.userEmail = cleanParamEmail.slice(0, 160);
       }
+      if (!snap.get('referralCode')) {
+        walletUpdates.referralCode = myDefaultCode;
+      }
       if (Object.keys(walletUpdates).length > 0) {
         walletUpdates.updatedAt = serverTimestamp();
         await updateDoc(docRef, walletUpdates);
       }
-      await ensureReferralCodeRegistered(existingCode, uid, existingUserName && !isPlaceholderUserName(existingUserName) ? existingUserName : healedName);
+      await ensureReferralCodeRegistered(existingCode || myDefaultCode, uid, existingUserName && !isPlaceholderUserName(existingUserName) ? existingUserName : healedName);
     }
   } catch (error) {
     if (!isPermissionDeniedError(error)) {

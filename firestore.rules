@@ -611,7 +611,9 @@ service cloud.firestore {
       allow get: if isSignedIn();
       allow list: if false;
       allow create: if isSignedIn()
-        && (request.resource.data.uid == request.auth.uid || request.resource.data.userId == request.auth.uid)
+        && (request.resource.data.uid == request.auth.uid
+            || request.resource.data.userId == request.auth.uid
+            || request.resource.data.ownerUid == request.auth.uid)
         && !exists(/databases/$(database)/documents/referralCodes/$(code));
       allow update, delete: if false;
     }
@@ -620,9 +622,11 @@ service cloud.firestore {
       allow read, write: if isAdmin();
       allow get, list: if isSignedIn()
         && (resource.data.referrerUid == request.auth.uid
-            || resource.data.referredUid == request.auth.uid);
+            || resource.data.referredUid == request.auth.uid
+            || resource.data.refereeUid == request.auth.uid);
       allow create: if isSignedIn()
-        && request.resource.data.referredUid == request.auth.uid
+        && (request.resource.data.referredUid == request.auth.uid
+            || request.resource.data.refereeUid == request.auth.uid)
         && request.resource.data.referrerUid != request.auth.uid;
       allow update, delete: if false;
     }

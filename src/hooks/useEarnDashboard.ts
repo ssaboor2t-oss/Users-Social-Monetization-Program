@@ -1449,6 +1449,32 @@ export function useEarnDashboard(params: {
       );
 
       unsubs.push(
+        fsService.observeUserReferrals(userId, walletState.referralStatus.referralCode, (fsReferrals) => {
+          const mappedFriends: ReferralMember[] = fsReferrals.map((r) => ({
+            id: r.id,
+            name: r.refereeName || 'Boss Member',
+            status: r.status,
+            isActive: r.isActive,
+            referralBonusEarnedPKR: r.referralBonusEarnedPKR,
+            approvedTasksCount: r.approvedTasksCount,
+            joinedAtMillis: r.createdAt ? r.createdAt.toDate().getTime() : Date.now(),
+          }));
+          const qualifiedCount = mappedFriends.filter(
+            (m) => m.status === 'qualified' || m.approvedTasksCount >= 10
+          ).length;
+          setWalletState((current) => ({
+            ...current,
+            referralStatus: {
+              ...current.referralStatus,
+              totalInvited: Math.max(current.referralStatus.totalInvited, mappedFriends.length),
+              qualifiedReferees: Math.max(current.referralStatus.qualifiedReferees, qualifiedCount),
+              invitedFriends: mappedFriends,
+            },
+          }));
+        })
+      );
+
+      unsubs.push(
         fsService.observeUserWithdrawals(userId, userEmail, (fsPayouts) => {
           const mapped = fsPayouts.map(mapFsPayout);
           const activeBanner =

@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   User,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
 import { auth } from '../firebase';
@@ -122,7 +123,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [busyLabel, setBusyLabel] = useState('Please wait...');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
-  const [pendingReferralCode] = useState<string | null>(
+  const [pendingReferralCode, setPendingReferralCode] = useState<string | null>(
     () => storage.captureReferralCodeFromUrl() || storage.getPendingReferralCode()
   );
 
@@ -1164,16 +1165,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         )}
 
         {/* Detected Referral Code Banner */}
-        {pendingReferralCode && (
-          <div className="rounded-xl bg-emerald-400/15 border border-emerald-400/50 px-3 py-1.5 flex items-center justify-between gap-2 text-xs">
-            <span className="text-emerald-200 font-semibold">
-              Invited via Referral Code:
+        <div className="rounded-xl bg-emerald-400/15 border border-emerald-400/50 px-3 py-2 space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="text-emerald-200 font-semibold flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-emerald-400" />
+              Referral / Invite Code:
             </span>
-            <span className="font-mono font-extrabold text-emerald-300 bg-[#020617] px-2 py-0.5 rounded border border-emerald-400/40">
-              {pendingReferralCode}
-            </span>
+            <input
+              type="text"
+              value={pendingReferralCode || ''}
+              onChange={(e) => {
+                const updated = storage.savePendingReferralCode(e.target.value);
+                setPendingReferralCode(updated);
+              }}
+              placeholder="Optional (e.g. BOSS-1234)"
+              className="w-32 h-7 px-2 rounded bg-[#020617] border border-emerald-400/40 focus:border-emerald-400 outline-none text-xs font-mono font-extrabold text-emerald-300 placeholder:text-slate-500 uppercase"
+            />
           </div>
-        )}
+        </div>
 
         {/* Main Auth Card */}
         <div className="rounded-2xl bg-[#0F172A] border border-[#334155] p-3 sm:p-4 shadow-2xl">
