@@ -2,16 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   BadgeCheck,
-  Fingerprint,
-  KeyRound,
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
-import { auth } from '../firebase';
-import { BackendAuthSession, KycRegistrationData, ReleaseLinksConfig } from '../types/models';
+import { KycRegistrationData, ReleaseLinksConfig } from '../types/models';
 import * as storage from '../utils/storage';
 import * as adminApi from '../services/adminApi';
-import { sha256String } from '../utils/crypto';
 import {
   resolveBestRealUserName,
   setCanonicalSessionMapping,
@@ -20,7 +16,6 @@ import {
 import { NativeAppDownloads } from './NativeAppDownloads';
 
 interface AuthScreenProps {
-  lockedUid?: string | null;
   lockedName?: string | null;
   lockedEmail?: string | null;
   deviceId?: string;
@@ -30,21 +25,11 @@ interface AuthScreenProps {
     email: string;
     kycData?: KycRegistrationData | null;
   }) => void;
-  onBackendAuthSuccess?: (params: {
-    session: BackendAuthSession;
-    password?: string;
-    quickPin?: string;
-    enableFingerprint?: boolean;
-    kycProfile?: KycRegistrationData;
-    isNewAccount?: boolean;
-  }) => void;
-  onSwitchAccount?: () => void;
   blockedNotice?: string | null;
   releaseLinks?: ReleaseLinksConfig;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
-  lockedUid,
   lockedName,
   lockedEmail,
   deviceId,
@@ -57,7 +42,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     signOutFirebase,
     syncUserSessionPresence,
     setCanonicalUser,
-    ensureAnonymousAuth,
     authRedirectError,
     clearAuthRedirectError,
   } = useAuth();
@@ -76,36 +60,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     return captured;
   });
 
-  const [showQuickPinBox, setShowQuickPinBox] = useState(false);
-  const [quickPinInput, setQuickPinInput] = useState('');
-  const [bioSupport, setBioSupport] = useState<storage.BiometricSupportStatus | null>(null);
-
   const savedGoogleAcc = storage.getLastSavedGoogleAccount();
-  const targetUid =
-    lockedUid ||
-    savedGoogleAcc?.uid ||
-    (lockedEmail ? storage.findUidByEmail(lockedEmail.toLowerCase()) : null) ||
-    (storage.getLastRegisteredEmail() ? storage.findUidByEmail(storage.getLastRegisteredEmail()!) : null);
-
   const displayLockedName = lockedName || savedGoogleAcc?.name || null;
   const displayLockedEmail = lockedEmail || savedGoogleAcc?.email || null;
-
-  const hasSavedCredential = Boolean(
-    targetUid &&
-      (storage.hasQuickPin(targetUid) ||
-        storage.isFingerprintEnabled(targetUid) ||
-        storage.getWebAuthnCredentialId(targetUid))
-  );
-
-  useEffect(() => {
-    let active = true;
-    void storage.checkPlatformBiometricSupport().then((status) => {
-      if (active) setBioSupport(status);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     if (!authRedirectError) return;
@@ -174,11 +131,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
       if (finalEmail) {
         storage.mapEmailToUid(finalEmail, canonicalUid);
-        const emailShadowUid = `usr_${(await sha256String(finalEmail)).slice(0, 20)}`;
-        storage.syncBiometricAndSecurityCredentials(canonicalUid, emailShadowUid);
-      }
-      if (fbUser.uid !== canonicalUid) {
-        storage.syncBiometricAndSecurityCredentials(canonicalUid, fbUser.uid);
       }
 
       storage.saveLastSavedGoogleAccount({
@@ -266,109 +218,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setErrorMessage(rawMsg || 'Google Sign-In failed.');
       }
     }
-  };
-
-  const handleFingerprintOrPinUnlock = async () => {
-    setErrorMessage(null);
-    setInfoMessage(null);
-
-    const savedAcc = storage.getLastSavedGoogleAccount();
-    const effectiveUid = lockedUid || savedAcc?.uid || auth.currentUser?.uid || targetUid;
-    const effectiveEmail = (lockedEmail || savedAcc?.email || auth.currentUser?.email || '').trim().toLowerCase();
-    const effectiveName = lockedName || savedAcc?.name || auth.currentUser?.displayName || 'Verified User';
-
-    if (!effectiveUid) {
-      setErrorMessage('Please Sign in with Gmail first. Fingerprint/PIN unlock requires a previous login.');
-      return;
-    }
-
-    const fpEnabled = storage.isFingerprintEnabled(effectiveUid);
-    const hasPin = storage.hasQuickPin(effectiveUid);
-
-    if (!fpEnabled && !hasPin) {
-      setErrorMessage('No PIN or Fingerprint set for this session. Please sign in with Gmail or set PIN in settings.');
-      return;
-    }
-
-    const support = bioSupport ?? (await storage.checkPlatformBiometricSupport());
-    setBioSupport(support);
-
-    const completeUnlock = async () => {
-      if (!auth.currentUser) {
-        try {
-          await ensureAnonymousAuth();
-        } catch {
-          // non-fatal
-        }
-      }
-      onGoogleFirebaseSuccess({
-        uid: effectiveUid,
-        name: effectiveName,
-        email: effectiveEmail,
-      });
-    };
-
-    if (support.isNativeBiometric && support.available) {
-      setIsSigningIn(true);
-      setBusyLabel('Touch Fingerprint Sensor...');
-      const bioRes = await storage.verifyPlatformBiometric(effectiveUid);
-      setIsSigningIn(false);
-
-      if (bioRes.verified) {
-        await completeUnlock();
-        return;
-      }
-
-      if (hasPin) {
-        setShowQuickPinBox(true);
-        setInfoMessage('Fingerprint verification failed. Please enter your 4-Digit Quick PIN below.');
-        return;
-      }
-
-      setErrorMessage('Biometric verification failed. Please sign in with Gmail.');
-      return;
-    }
-
-    if (hasPin) {
-      setShowQuickPinBox(true);
-      setInfoMessage('Enter your 4-Digit Quick PIN to unlock.');
-      return;
-    }
-
-    await completeUnlock();
-  };
-
-  const handleVerifyQuickPinUnlock = async () => {
-    setErrorMessage(null);
-    const cleanPin = quickPinInput.replace(/\D/g, '');
-    const savedAcc = storage.getLastSavedGoogleAccount();
-    const effectiveUid = lockedUid || savedAcc?.uid || auth.currentUser?.uid || targetUid;
-    const effectiveEmail = (lockedEmail || savedAcc?.email || auth.currentUser?.email || '').trim().toLowerCase();
-    const effectiveName = lockedName || savedAcc?.name || auth.currentUser?.displayName || 'Verified User';
-
-    if (!effectiveUid || cleanPin.length !== 4) {
-      setErrorMessage('Enter valid 4-Digit Quick PIN.');
-      return;
-    }
-    const ok = await storage.verifyQuickPin(effectiveUid, cleanPin, deviceId);
-    if (!ok) {
-      setErrorMessage('Incorrect 4-Digit Quick PIN.');
-      return;
-    }
-    setShowQuickPinBox(false);
-    setQuickPinInput('');
-    if (!auth.currentUser) {
-      try {
-        await ensureAnonymousAuth();
-      } catch {
-        // non-fatal
-      }
-    }
-    onGoogleFirebaseSuccess({
-      uid: effectiveUid,
-      name: effectiveName,
-      email: effectiveEmail,
-    });
   };
 
   return (
@@ -464,63 +313,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <BadgeCheck className="w-5 h-5" />
             {isSigningIn ? busyLabel : 'Continue with Gmail'}
           </button>
-
-          {/* Biometric / Fingerprint / Quick PIN Lock Button - Shown ONLY if saved credential exists on this device */}
-          {hasSavedCredential && (
-            <button
-              type="button"
-              disabled={isSigningIn}
-              onClick={() => void handleFingerprintOrPinUnlock()}
-              className="w-full h-10 rounded-xl border border-amber-400/70 text-amber-400 hover:bg-amber-400/10 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
-            >
-              <Fingerprint className="w-4 h-4" />
-              Unlock with Fingerprint / PIN
-            </button>
-          )}
-
-          {/* Quick PIN Input Box if triggered */}
-          {showQuickPinBox && (
-            <div className="rounded-xl bg-[#1E293B] border border-amber-400/60 p-3 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-extrabold text-amber-300 flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5" />
-                  4-Digit Quick PIN Unlock
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowQuickPinBox(false);
-                    setQuickPinInput('');
-                  }}
-                  className="text-xs text-slate-400 hover:text-white cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={4}
-                  value={quickPinInput}
-                  onChange={(e) => {
-                    setQuickPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
-                    setErrorMessage(null);
-                  }}
-                  placeholder="Enter 4-Digit PIN"
-                  className="flex-1 h-10 px-3 rounded-lg bg-[#020617] border border-[#334155] focus:border-amber-400 outline-none text-xs font-mono tracking-widest text-white text-center"
-                />
-                <button
-                  type="button"
-                  disabled={isSigningIn || quickPinInput.length !== 4}
-                  onClick={() => void handleVerifyQuickPinUnlock()}
-                  className="h-10 px-4 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-[#020617] font-extrabold text-xs transition cursor-pointer shrink-0"
-                >
-                  Unlock
-                </button>
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Native App Downloads & PWA Install */}

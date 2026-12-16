@@ -151,9 +151,6 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<string
       if (mergeRes.email) {
         storage.mapEmailToUid(mergeRes.email, canonicalUid);
       }
-      if (canonicalUid !== uid) {
-        storage.syncBiometricAndSecurityCredentials(canonicalUid, uid);
-      }
       return canonicalUid;
     } catch (err) {
       console.warn(

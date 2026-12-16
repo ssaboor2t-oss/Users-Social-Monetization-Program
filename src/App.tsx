@@ -53,9 +53,6 @@ const EscrowMarketplaceScreen = lazy(() =>
 const SupportHubScreen = lazy(() =>
   import('./components/SupportHubScreen').then((m) => ({ default: m.SupportHubScreen }))
 );
-const SecurityLockModal = lazy(() =>
-  import('./components/SecurityLockModal').then((m) => ({ default: m.SecurityLockModal }))
-);
 const WinGiftsAuctionScreen = lazy(() =>
   import('./components/WinGiftsAuctionScreen').then((m) => ({
     default: m.WinGiftsAuctionScreen,
@@ -195,10 +192,7 @@ export const App: React.FC = () => {
     cachedGoogleUser?.userId ||
     null;
 
-  const [isSessionUnlocked, setIsSessionUnlocked] = useState<boolean>(() => {
-    if (!initialUid) return false;
-    return !storage.isQuickLockConfigured(initialUid);
-  });
+  const [isSessionUnlocked, setIsSessionUnlocked] = useState<boolean>(() => Boolean(initialUid));
 
   const [pendingKycData, setPendingKycData] = useState<KycRegistrationData | null>(null);
   const [currentTab, setCurrentTab] = useState<AppTab>(() => {
@@ -221,7 +215,6 @@ export const App: React.FC = () => {
     () => loadSessionString('boss_show_deposit_modal_v1') === '1'
   );
   const [userWalletDeposits, setUserWalletDeposits] = useState<WalletDeposit[]>([]);
-  const [showSecurityModal, setShowSecurityModal] = useState(false);
   const [showInfoModal, setShowInfoModal] = useState(false);
   const [showNewUserReferralModal, setShowNewUserReferralModal] = useState(false);
   const [modalReferralCodeInput, setModalReferralCodeInput] = useState('');
@@ -675,20 +668,6 @@ export const App: React.FC = () => {
     }
   }, [refreshAllLiveData]);
 
-  // Offer quick-lock setup once after first real login
-  useEffect(() => {
-    if (
-      activeSession &&
-      !activeSession.isDemoGuest &&
-      isSessionUnlocked &&
-      !storage.isQuickLockConfigured(activeSession.uid) &&
-      !storage.hasShownSecurityPrompt(activeSession.uid)
-    ) {
-      storage.markSecurityPromptShown(activeSession.uid);
-      setShowSecurityModal(true);
-    }
-  }, [activeSession, isSessionUnlocked]);
-
   const handleSignOut = useCallback(async () => {
     fsService.clearCanonicalSessionMapping();
     adminApi.setApiBearerToken(null);
@@ -735,7 +714,6 @@ export const App: React.FC = () => {
     return (
       <Suspense fallback={<LazyScreenFallback fullScreen />}>
         <AuthScreen
-          lockedUid={activeSession?.uid ?? null}
           lockedName={activeSession?.displayName ?? null}
           lockedEmail={activeSession?.email ?? null}
           deviceId={deviceId}
@@ -784,63 +762,12 @@ export const App: React.FC = () => {
               showToast(`ID Created & Gmail Verified! Welcome ${name}`);
             }
           }}
-          onBackendAuthSuccess={async ({
-            session,
-            password,
-            quickPin,
-            enableFingerprint,
-            kycProfile,
-            isNewAccount,
-          }) => {
-            setAdminBlockedNotice(null);
-            const uid = session.ownerUid || session.userId;
-            adminApi.setApiBearerToken(session.token);
-            storage.saveBackendAuthSession(session);
-            if (password) {
-              await storage.saveSecurityPassword(uid, password);
-              storage.markSecurityPromptShown(uid);
-            }
-            if (quickPin) {
-              await storage.saveQuickPin(uid, quickPin, deviceId);
-              storage.markSecurityPromptShown(uid);
-            }
-            if (enableFingerprint) {
-              storage.setFingerprintEnabled(uid, true);
-              storage.markSecurityPromptShown(uid);
-            }
-            if (kycProfile) {
-              storage.saveUserKycProfile(uid, kycProfile);
-            }
-            const nextUser: UserProfile = {
-              userId: session.userId || uid,
-              name: session.name,
-              identifier: session.email,
-              authType: AuthType.GOOGLE,
-              joinedTimestampMillis: Date.now(),
-              referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
-              isPhoneVerified: Boolean(kycProfile?.phoneNumber),
-              isGoogleVerified: session.emailVerified,
-            };
-            storage.saveUser(nextUser);
-            setCachedGoogleUser(nextUser);
-            setBackendSession(session);
-            setGuestProfile(null);
-            setIsSessionUnlocked(true);
-            if (isNewAccount) {
-              showToast(`ID Created & Gmail Verified! Welcome ${session.name}`);
-            }
-          }}
-          onSwitchAccount={() => {
-            setAdminBlockedNotice(null);
-            void handleSignOut();
-          }}
         />
       </Suspense>
     );
   }
 
   const savedKyc = storage.getUserKycProfile(activeSession.uid);
-  const hasQuickLock = storage.isQuickLockConfigured(activeSession.uid);
   const isSuspended = earn.walletState.isSuspended || promote.isSuspended;
   const userInitial = (activeSession.displayName || activeSession.email || 'B')
     .trim()
@@ -1332,12 +1259,9 @@ export const App: React.FC = () => {
               userEmail={activeSession.email}
               kycProfile={savedKyc}
               isGoogleCloudVerified={activeSession.isFirebaseUser}
-              hasQuickLockConfigured={hasQuickLock}
               releaseLinks={releaseLinks}
               onCheckUpdates={handleCheckUpdatesManual}
               isCheckingUpdates={isCheckingUpdates}
-              onOpenSecurityLock={() => setShowSecurityModal(true)}
-              onLockSession={hasQuickLock ? () => setIsSessionUnlocked(false) : undefined}
               onSignOut={() => void handleSignOut()}
               onNotify={showToast}
             />
@@ -1393,19 +1317,6 @@ export const App: React.FC = () => {
           })}
         </div>
       </nav>
-
-      {/* Security Lock Modal */}
-      {showSecurityModal && (
-        <Suspense fallback={<LazyScreenFallback fullScreen />}>
-          <SecurityLockModal
-            userId={activeSession.uid}
-            userEmail={activeSession.email || activeSession.displayName}
-            deviceId={deviceId}
-            onClose={() => setShowSecurityModal(false)}
-            onSaved={(msg) => showToast(msg)}
-          />
-        </Suspense>
-      )}
 
       {/* Optional New User Referral Modal */}
       {showNewUserReferralModal && activeSession && (

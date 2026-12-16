@@ -1870,7 +1870,7 @@ export const DEFAULT_RELEASE_LINKS: ReleaseLinksConfig = {
   windowsExeUrl:
     'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/latest/download/BossSocial-Setup.exe',
   webAppUrl: 'https://users-social-monetization-program-ebon.vercel.app',
-  version: '2.1.1',
+  version: '2.1.2',
   forceOtaRefreshAt: null,
   releaseNotes: 'Over-The-Air Zero-Reinstall updates enabled for Web, Android & Windows.',
 };

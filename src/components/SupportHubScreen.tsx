@@ -3,10 +3,8 @@ import {
   BadgeCheck,
   Check,
   Copy,
-  Fingerprint,
   Headphones,
   Landmark,
-  Lock,
   LogOut,
   Mail,
   MessageCircle,
@@ -39,12 +37,9 @@ interface SupportHubScreenProps {
   userEmail: string;
   kycProfile: KycProfile | null;
   isGoogleCloudVerified: boolean;
-  hasQuickLockConfigured: boolean;
   releaseLinks?: ReleaseLinksConfig;
   onCheckUpdates?: () => void;
   isCheckingUpdates?: boolean;
-  onOpenSecurityLock: () => void;
-  onLockSession?: () => void;
   onSignOut: () => void;
   onNotify: (msg: string) => void;
 }
@@ -61,12 +56,9 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   userEmail,
   kycProfile,
   isGoogleCloudVerified,
-  hasQuickLockConfigured,
   releaseLinks,
   onCheckUpdates,
   isCheckingUpdates,
-  onOpenSecurityLock,
-  onLockSession,
   onSignOut,
   onNotify,
 }) => {
@@ -277,26 +269,6 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
           )}
 
           <div className="flex flex-wrap gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={onOpenSecurityLock}
-              className="flex-1 min-w-[180px] flex items-center justify-center gap-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-xs py-2 px-3 transition-colors cursor-pointer"
-            >
-              <Fingerprint className="w-3.5 h-3.5" />
-              <span>{hasQuickLockConfigured ? 'Manage Password & Lock' : 'Set Password / Lock'}</span>
-            </button>
-
-            {hasQuickLockConfigured && onLockSession && (
-              <button
-                type="button"
-                onClick={onLockSession}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-[#1E293B] hover:bg-[#273549] border border-[#334155] text-white font-bold text-xs py-2 px-3 transition-colors cursor-pointer"
-              >
-                <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Lock Session</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={onSignOut}
