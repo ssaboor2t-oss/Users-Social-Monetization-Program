@@ -491,13 +491,18 @@ export const App: React.FC = () => {
     if (!isSessionUnlocked || !activeSession?.uid) return;
     const dismissed = storage.hasDismissedReferralModal(activeSession.uid);
     const hasRef = storage.getPendingReferralCode();
-    if (!dismissed && !hasRef) {
+    const alreadyReferred = Boolean(
+      canonicalUser?.referredBy ||
+        canonicalUser?.referredByUid ||
+        canonicalUser?.referrerUid
+    );
+    if (!dismissed && !hasRef && !alreadyReferred) {
       const timer = window.setTimeout(() => {
         setShowNewUserReferralModal(true);
       }, 1500);
       return () => window.clearTimeout(timer);
     }
-  }, [isSessionUnlocked, activeSession?.uid]);
+  }, [isSessionUnlocked, activeSession?.uid, canonicalUser]);
 
   const escrowLive = useEscrowLiveAlerts({
     uid: activeSession?.isFirebaseUser ? effectiveUserId : null,
@@ -1414,18 +1419,24 @@ export const App: React.FC = () => {
                 type="button"
                 disabled={!modalReferralCodeInput.trim()}
                 onClick={async () => {
-                  const code = storage.savePendingReferralCode(modalReferralCodeInput);
-                  if (code && activeSession?.uid) {
-                    try {
+                  const raw = modalReferralCodeInput.trim();
+                  if (!raw || !activeSession?.uid) return;
+                  try {
+                    const res = await fsService.bindUserReferralInviter({
+                      refereeUid: activeSession.uid,
+                      refereeName: activeSession.displayName,
+                      refereeEmail: activeSession.email,
+                      rawReferralCode: raw,
+                    });
+                    if (res.success) {
                       storage.setDismissedReferralModal(activeSession.uid);
                       setShowNewUserReferralModal(false);
-                      showToast(`Referral code ${code} applied successfully!`);
-                      window.location.reload();
-                    } catch {
-                      showToast('Failed to apply referral code.');
+                      showToast(res.message || 'Referral code applied successfully!');
+                    } else {
+                      showToast(res.message || 'Invalid referral code.');
                     }
-                  } else {
-                    showToast('Invalid referral code format.');
+                  } catch {
+                    showToast('Failed to apply referral code.');
                   }
                 }}
                 className="h-10 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-[#020617] font-extrabold text-xs transition cursor-pointer"

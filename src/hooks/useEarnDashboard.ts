@@ -1424,9 +1424,12 @@ export function useEarnDashboard(params: {
             promo10kBonusClaimed: fsWallet.promo10kBonusClaimed,
             referralStatus: {
               ...current.referralStatus,
-              referralCode: fsWallet.referralCode || current.referralStatus.referralCode,
-              totalInvited: fsWallet.totalReferralsCount,
-              qualifiedReferees: fsWallet.activeReferees,
+              referralCode:
+                fsWallet.referralCode ||
+                current.referralStatus.referralCode ||
+                (userId ? `BOSS-${userId.slice(-6).toUpperCase()}` : 'BOSS-EARNER'),
+              totalInvited: Math.max(fsWallet.totalReferralsCount, current.referralStatus.totalInvited),
+              qualifiedReferees: Math.max(fsWallet.activeReferees, current.referralStatus.qualifiedReferees),
               joiningBonusUnlockedPkr: fsWallet.referralBonusEarnedPKR,
               lifetimeCommissionPkr: fsWallet.referralCommissionPKR,
               referredUsersCount: fsWallet.referredUsersCount,
@@ -1448,8 +1451,12 @@ export function useEarnDashboard(params: {
         })
       );
 
+      const activeRefCode =
+        walletState.referralStatus.referralCode ||
+        (userId ? `BOSS-${userId.slice(-6).toUpperCase()}` : null);
+
       unsubs.push(
-        fsService.observeUserReferrals(userId, walletState.referralStatus.referralCode, (fsReferrals) => {
+        fsService.observeUserReferrals(userId, activeRefCode, (fsReferrals) => {
           const mappedFriends: ReferralMember[] = fsReferrals.map((r) => ({
             id: r.id,
             name: r.refereeName || 'Boss Member',
@@ -1462,12 +1469,17 @@ export function useEarnDashboard(params: {
           const qualifiedCount = mappedFriends.filter(
             (m) => m.status === 'qualified' || m.approvedTasksCount >= 10
           ).length;
+          const liveCommissionSum = mappedFriends.reduce(
+            (acc, m) => acc + (m.referralBonusEarnedPKR || 0),
+            0
+          );
           setWalletState((current) => ({
             ...current,
             referralStatus: {
               ...current.referralStatus,
               totalInvited: Math.max(current.referralStatus.totalInvited, mappedFriends.length),
               qualifiedReferees: Math.max(current.referralStatus.qualifiedReferees, qualifiedCount),
+              lifetimeCommissionPkr: Math.max(current.referralStatus.lifetimeCommissionPkr, liveCommissionSum),
               invitedFriends: mappedFriends,
             },
           }));

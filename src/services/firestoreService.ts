@@ -3006,6 +3006,7 @@ export async function syncAndMergeCanonicalUserAccount(
 
   const batch = writeBatch(db);
   const transferMeta = transferShadowId ? { mergedFromShadowUid: transferShadowId } : {};
+  const defaultReferralCode = `BOSS-${uid.slice(-6).toUpperCase()}`;
 
   // 1. Canonical users/{uid}
   if (!canonUser) {
@@ -3017,6 +3018,7 @@ export async function syncAndMergeCanonicalUserAccount(
       linkedUids: allLinkedUids,
       email: safeEmail,
       name: bestName,
+      referralCode: defaultReferralCode,
       ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
       photoURL: bestPhoto,
       role: 'user',
@@ -3057,6 +3059,9 @@ export async function syncAndMergeCanonicalUserAccount(
       lastActiveAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (!safeStr(canonUser.referralCode).trim()) {
+      userPatch.referralCode = defaultReferralCode;
+    }
     if (isGoogleAuthSession && !canonUser.googleLinked) {
       userPatch.googleLinked = true;
     }
@@ -3099,6 +3104,7 @@ export async function syncAndMergeCanonicalUserAccount(
       linkedUids: allLinkedUids,
       email: safeEmail,
       name: bestName,
+      referralCode: defaultReferralCode,
       ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
       photoURL: bestPhoto,
       role: 'user',
@@ -3138,6 +3144,9 @@ export async function syncAndMergeCanonicalUserAccount(
       lastActiveAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (!safeStr(canonAcc.referralCode).trim()) {
+      accPatch.referralCode = defaultReferralCode;
+    }
     if (isGoogleAuthSession && !canonAcc.googleLinked) {
       accPatch.googleLinked = true;
     }
@@ -3170,7 +3179,6 @@ export async function syncAndMergeCanonicalUserAccount(
 
   // 3. Canonical userWallets/{uid}
   if (!canonWallet) {
-    const defaultCode = `BOSS-${uid.slice(-6).toUpperCase()}`;
     const todayDate = currentPktDateString();
     batch.set(walletRef, {
       userId: uid,
@@ -3181,7 +3189,7 @@ export async function syncAndMergeCanonicalUserAccount(
       address: bestAddress,
       cnic: bestCnic,
       deviceId,
-      referralCode: defaultCode,
+      referralCode: defaultReferralCode,
       balancePKR: transferSourceType === 'userWallets' ? nextCanonWalletBal : 0,
       pendingBalancePKR: 0,
       pendingEarningsPKR: 0,
@@ -3211,6 +3219,9 @@ export async function syncAndMergeCanonicalUserAccount(
     const walletPatch: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
     };
+    if (!safeStr(canonWallet.referralCode).trim()) {
+      walletPatch.referralCode = defaultReferralCode;
+    }
     if (shouldUpgradeName(canonWallet.userName)) {
       walletPatch.userName = bestName;
     }
@@ -3349,6 +3360,31 @@ export async function syncAndMergeCanonicalUserAccount(
       setDoc(doc(db, 'userAccounts', currentAuthUid), mirrorPayload, { merge: true }),
     ]);
   }
+
+  // 6. Auto-bind pending referral code from invite link (?ref=) if user has no inviter bound yet
+  const pendingRefCode = storage.getPendingReferralCode();
+  const existingBoundInviter = safeStr(
+    canonUser?.referrerUid ||
+      canonUser?.referredByUid ||
+      canonAcc?.referrerUid ||
+      canonAcc?.referredByUid ||
+      canonWallet?.referrerUid ||
+      canonWallet?.referredByUid
+  );
+  if (pendingRefCode && !existingBoundInviter) {
+    try {
+      await bindUserReferralInviter({
+        refereeUid: uid,
+        refereeName: bestName,
+        refereeEmail: safeEmail,
+        rawReferralCode: pendingRefCode,
+      });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  void ensureReferralCodeRegistered(defaultReferralCode, uid, bestName);
 
   return {
     uid,
@@ -3569,39 +3605,351 @@ async function ensureReferralCodeRegistered(
   }
 }
 
+export interface ReferrerLookupResult {
+  referrerUid: string;
+  referrerCode: string;
+  referrerName?: string;
+  referrerEmail?: string;
+}
+
+export async function lookupReferrerByCodeOrUid(
+  rawInput: string | null | undefined,
+  currentUid?: string | null
+): Promise<ReferrerLookupResult | null> {
+  const cleanInput = storage.normalizeReferralCode(rawInput);
+  if (!cleanInput) return null;
+  const upper = cleanInput.toUpperCase();
+  const myDefaultCode = currentUid ? `BOSS-${currentUid.slice(-6).toUpperCase()}` : null;
+  if (currentUid && (upper === currentUid.toUpperCase() || (myDefaultCode && upper === myDefaultCode))) {
+    return null; // Self-referral blocked
+  }
+
+  const candidateCodes = new Set<string>();
+  candidateCodes.add(upper);
+  if (upper.startsWith('BOSS-')) {
+    const suffix = upper.slice(5).trim();
+    if (suffix) candidateCodes.add(suffix);
+  } else if (/^[A-Z0-9]{4,10}$/.test(upper)) {
+    candidateCodes.add(`BOSS-${upper}`);
+  }
+
+  // 1. Check referralCodes collection
+  for (const code of candidateCodes) {
+    try {
+      const codeSnap = await getDoc(doc(db, 'referralCodes', code));
+      if (codeSnap.exists()) {
+        const ownerUid = safeStr(codeSnap.get('ownerUid'));
+        if (ownerUid && ownerUid !== currentUid) {
+          const ownerName = safeStr(codeSnap.get('ownerName'), 'Boss Inviter');
+          return {
+            referrerUid: ownerUid,
+            referrerCode: code.startsWith('BOSS-') ? code : `BOSS-${ownerUid.slice(-6).toUpperCase()}`,
+            referrerName: ownerName,
+          };
+        }
+      }
+    } catch {
+      // continue next lookup
+    }
+  }
+
+  // 2. Query users & userAccounts by referralCode
+  for (const code of candidateCodes) {
+    try {
+      const userQ = query(collection(db, 'users'), where('referralCode', '==', code), limit(1));
+      const userSnap = await getDocs(userQ);
+      if (!userSnap.empty) {
+        const d = userSnap.docs[0];
+        if (d.id !== currentUid) {
+          const data = d.data();
+          const refCode = safeStr(data.referralCode) || `BOSS-${d.id.slice(-6).toUpperCase()}`;
+          return {
+            referrerUid: d.id,
+            referrerCode: refCode,
+            referrerName: safeStr(data.name || data.userName, 'Boss Inviter'),
+            referrerEmail: safeStr(data.email),
+          };
+        }
+      }
+    } catch {
+      // continue next lookup
+    }
+
+    try {
+      const accQ = query(collection(db, 'userAccounts'), where('referralCode', '==', code), limit(1));
+      const accSnap = await getDocs(accQ);
+      if (!accSnap.empty) {
+        const d = accSnap.docs[0];
+        if (d.id !== currentUid) {
+          const data = d.data();
+          const refCode = safeStr(data.referralCode) || `BOSS-${d.id.slice(-6).toUpperCase()}`;
+          return {
+            referrerUid: d.id,
+            referrerCode: refCode,
+            referrerName: safeStr(data.name || data.userName, 'Boss Inviter'),
+            referrerEmail: safeStr(data.email),
+          };
+        }
+      }
+    } catch {
+      // continue next lookup
+    }
+  }
+
+  // 3. Direct document lookup by UID on users & userAccounts
+  if (cleanInput.length >= 6) {
+    try {
+      const directUserSnap = await getDoc(doc(db, 'users', cleanInput));
+      if (directUserSnap.exists() && directUserSnap.id !== currentUid) {
+        const data = directUserSnap.data();
+        const refCode = safeStr(data?.referralCode) || `BOSS-${directUserSnap.id.slice(-6).toUpperCase()}`;
+        return {
+          referrerUid: directUserSnap.id,
+          referrerCode: refCode,
+          referrerName: safeStr(data?.name || data?.userName, 'Boss Inviter'),
+          referrerEmail: safeStr(data?.email),
+        };
+      }
+    } catch {
+      // continue next lookup
+    }
+
+    try {
+      const directAccSnap = await getDoc(doc(db, 'userAccounts', cleanInput));
+      if (directAccSnap.exists() && directAccSnap.id !== currentUid) {
+        const data = directAccSnap.data();
+        const refCode = safeStr(data?.referralCode) || `BOSS-${directAccSnap.id.slice(-6).toUpperCase()}`;
+        return {
+          referrerUid: directAccSnap.id,
+          referrerCode: refCode,
+          referrerName: safeStr(data?.name || data?.userName, 'Boss Inviter'),
+          referrerEmail: safeStr(data?.email),
+        };
+      }
+    } catch {
+      // continue next lookup
+    }
+  }
+
+  return null;
+}
+
+export async function bindUserReferralInviter(params: {
+  refereeUid: string;
+  refereeName?: string | null;
+  refereeEmail?: string | null;
+  rawReferralCode: string;
+}): Promise<{ success: boolean; referrerCode?: string; message?: string }> {
+  const { refereeUid, rawReferralCode } = params;
+  if (!refereeUid || !rawReferralCode) {
+    return { success: false, message: 'Missing referral parameters' };
+  }
+
+  const resolved = await lookupReferrerByCodeOrUid(rawReferralCode, refereeUid);
+  if (!resolved) {
+    return { success: false, message: 'Invalid or expired referral code' };
+  }
+
+  const { referrerUid, referrerCode } = resolved;
+  if (referrerUid === refereeUid) {
+    return { success: false, message: 'Self-referral is not allowed' };
+  }
+
+  const safeRefereeName = (params.refereeName || auth.currentUser?.displayName || 'Boss Member').slice(0, 120);
+  const safeRefereeEmail = (params.refereeEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160);
+
+  // Check if referee already has a referrer bound
+  try {
+    const userDoc = await getDoc(doc(db, 'users', refereeUid));
+    if (userDoc.exists()) {
+      const existingRef = safeStr(userDoc.get('referrerUid') || userDoc.get('referredByUid'));
+      if (existingRef) {
+        storage.clearPendingReferralCode();
+        return {
+          success: true,
+          referrerCode: safeStr(userDoc.get('referredBy') || referrerCode),
+          message: 'Already bound to inviter',
+        };
+      }
+    }
+  } catch {
+    // continue
+  }
+
+  const refereeBindingFields = {
+    referredBy: referrerCode,
+    referredByUid: referrerUid,
+    referrerUid: referrerUid,
+    referrerCode: referrerCode,
+    referredByCode: referrerCode,
+    referralJoinedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const referralDocPayload = {
+    refereeUid,
+    referredUid: refereeUid,
+    refereeName: safeRefereeName,
+    referredName: safeRefereeName,
+    referredEmail: safeRefereeEmail,
+    referrerUid,
+    referrerCode,
+    referralCode: referrerCode,
+    status: 'active',
+    isActive: true,
+    commissionEarned: 0,
+    referralBonusEarnedPKR: 0,
+    approvedTasksCount: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const batch = writeBatch(db);
+
+    batch.set(doc(db, 'users', refereeUid), refereeBindingFields, { merge: true });
+    batch.set(doc(db, 'userAccounts', refereeUid), refereeBindingFields, { merge: true });
+    batch.set(doc(db, 'userWallets', refereeUid), refereeBindingFields, { merge: true });
+    batch.set(doc(db, 'referrals', refereeUid), referralDocPayload, { merge: true });
+
+    batch.set(
+      doc(db, 'users', referrerUid),
+      {
+        referralCount: increment(1),
+        referredUsersCount: increment(1),
+        totalReferralsCount: increment(1),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    batch.set(
+      doc(db, 'userAccounts', referrerUid),
+      {
+        referralCount: increment(1),
+        referredUsersCount: increment(1),
+        totalReferralsCount: increment(1),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    batch.update(doc(db, 'userWallets', referrerUid), {
+      totalReferralsCount: increment(1),
+      referredUsersCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    storage.clearPendingReferralCode();
+    return { success: true, referrerCode, message: 'Successfully joined via referral!' };
+  } catch (batchErr) {
+    console.warn('Batch referral bind notice, falling back to resilient sets:', batchErr);
+    try {
+      await Promise.allSettled([
+        setDoc(doc(db, 'users', refereeUid), refereeBindingFields, { merge: true }),
+        setDoc(doc(db, 'userAccounts', refereeUid), refereeBindingFields, { merge: true }),
+        setDoc(doc(db, 'userWallets', refereeUid), refereeBindingFields, { merge: true }),
+        setDoc(doc(db, 'referrals', refereeUid), referralDocPayload, { merge: true }),
+        setDoc(
+          doc(db, 'users', referrerUid),
+          {
+            referralCount: increment(1),
+            referredUsersCount: increment(1),
+            totalReferralsCount: increment(1),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+        setDoc(
+          doc(db, 'userAccounts', referrerUid),
+          {
+            referralCount: increment(1),
+            referredUsersCount: increment(1),
+            totalReferralsCount: increment(1),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+      ]);
+      storage.clearPendingReferralCode();
+      return { success: true, referrerCode, message: 'Referral link applied.' };
+    } catch (fallbackErr) {
+      console.error('Failed to bind referral inviter:', fallbackErr);
+      return { success: false, message: 'Failed to bind referral link.' };
+    }
+  }
+}
+
 export async function fetchUserReferralsOnce(referrerUid: string): Promise<FsReferral[]> {
   if (!isCloudUserVerified(referrerUid)) return [];
-  const path = 'referrals';
   try {
-    const q = query(collection(db, path), where('referrerUid', '==', referrerUid), limit(25));
-    const snapshot = await getDocs(q);
-    return snapshot.docs
-      .map((d) => {
-        const raw = d.data();
-        const rawStatus = safeStr(raw.status, 'active').toLowerCase();
-        const status: FsReferral['status'] =
-          rawStatus === 'qualified'
-            ? 'qualified'
-            : rawStatus === 'pending'
-              ? 'pending'
-              : 'active';
-        return {
-          id: d.id,
-          refereeUid: safeStr(raw.refereeUid || raw.referredUid, d.id),
-          refereeName: safeStr(raw.refereeName || raw.referredName, 'Boss Member'),
-          referrerUid: safeStr(raw.referrerUid || raw.referredByUid, referrerUid),
-          referralCode: safeStr(raw.referralCode || raw.referredByCode),
-          status,
-          isActive: raw.isActive !== false,
-          referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR ?? raw.commissionEarnedPKR, 0),
-          approvedTasksCount: safeNum(raw.approvedTasksCount ?? raw.completedTasksCount, 0),
-          createdAt: (raw.createdAt as Timestamp | null) ?? null,
-        };
-      })
-      .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+    const refQ = query(collection(db, 'referrals'), where('referrerUid', '==', referrerUid), limit(50));
+    const userQ = query(collection(db, 'users'), where('referrerUid', '==', referrerUid), limit(50));
+    const [refSnap, userSnap] = await Promise.allSettled([getDocs(refQ), getDocs(userQ)]);
+
+    const map = new Map<string, FsReferral>();
+
+    const mapFsReferralDoc = (id: string, raw: Record<string, unknown>): FsReferral => {
+      const rawStatus = safeStr(raw.status, 'active').toLowerCase();
+      const status: FsReferral['status'] =
+        rawStatus === 'qualified' ? 'qualified' : rawStatus === 'pending' ? 'pending' : 'active';
+      const refereeUid = safeStr(raw.refereeUid || raw.referredUid || raw.userId || id, id);
+      const refereeName = resolveBestRealUserName(
+        [raw.refereeName, raw.referredName, raw.name, raw.userName],
+        safeStr(raw.referredEmail || raw.userEmail || raw.email)
+      );
+      return {
+        id,
+        refereeUid,
+        refereeName,
+        referrerUid: safeStr(raw.referrerUid || raw.referredByUid, referrerUid),
+        referralCode: safeStr(raw.referralCode || raw.referrerCode || raw.referredByCode || raw.referredBy),
+        status,
+        isActive: raw.isActive !== false,
+        referralBonusEarnedPKR: safeNum(
+          raw.referralBonusEarnedPKR ?? raw.commissionEarnedPKR ?? raw.commissionEarned,
+          0
+        ),
+        approvedTasksCount: safeNum(raw.approvedTasksCount ?? raw.completedTasksCount, 0),
+        createdAt: (raw.createdAt as Timestamp | null) ?? (raw.referralJoinedAt as Timestamp | null) ?? null,
+      };
+    };
+
+    if (refSnap.status === 'fulfilled') {
+      refSnap.value.docs.forEach((d) => {
+        const item = mapFsReferralDoc(d.id, d.data() as Record<string, unknown>);
+        map.set(item.refereeUid, item);
+      });
+    }
+
+    if (userSnap.status === 'fulfilled') {
+      userSnap.value.docs.forEach((d) => {
+        const item = mapFsReferralDoc(d.id, d.data() as Record<string, unknown>);
+        const existing = map.get(item.refereeUid);
+        if (!existing) {
+          map.set(item.refereeUid, item);
+        } else {
+          const bestName =
+            !isPlaceholderUserName(item.refereeName) && isPlaceholderUserName(existing.refereeName)
+              ? item.refereeName
+              : existing.refereeName;
+          map.set(item.refereeUid, {
+            ...existing,
+            refereeName: bestName,
+            referralBonusEarnedPKR: Math.max(existing.referralBonusEarnedPKR, item.referralBonusEarnedPKR),
+            approvedTasksCount: Math.max(existing.approvedTasksCount, item.approvedTasksCount),
+          });
+        }
+      });
+    }
+
+    return Array.from(map.values()).sort(
+      (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
+    );
   } catch (error) {
     if (isCloudUserVerified(referrerUid) && !isPermissionDeniedError(error)) {
-      handleFirestoreError(error, OperationType.LIST, path, false);
+      handleFirestoreError(error, OperationType.LIST, 'referrals', false);
     }
     return [];
   }
@@ -3621,8 +3969,34 @@ export function observeUserReferrals(
     const emitMerged = () => {
       const combined = new Map<string, FsReferral>();
       bucketMaps.forEach((bucket) => {
-        bucket.forEach((rec, id) => {
-          combined.set(id, rec);
+        bucket.forEach((rec) => {
+          const key = rec.refereeUid || rec.id;
+          const existing = combined.get(key);
+          if (!existing) {
+            combined.set(key, rec);
+          } else {
+            const bestName =
+              !isPlaceholderUserName(rec.refereeName) && isPlaceholderUserName(existing.refereeName)
+                ? rec.refereeName
+                : existing.refereeName;
+            const maxBonus = Math.max(existing.referralBonusEarnedPKR, rec.referralBonusEarnedPKR);
+            const maxTasks = Math.max(existing.approvedTasksCount, rec.approvedTasksCount);
+            const status: FsReferral['status'] =
+              existing.status === 'qualified' || rec.status === 'qualified'
+                ? 'qualified'
+                : existing.status === 'active' || rec.status === 'active'
+                  ? 'active'
+                  : existing.status;
+            combined.set(key, {
+              ...existing,
+              refereeName: bestName,
+              referralBonusEarnedPKR: maxBonus,
+              approvedTasksCount: maxTasks,
+              status,
+              isActive: existing.isActive || rec.isActive,
+              createdAt: existing.createdAt || rec.createdAt,
+            });
+          }
         });
       });
       const sorted = Array.from(combined.values()).sort(
@@ -3639,17 +4013,25 @@ export function observeUserReferrals(
           : rawStatus === 'pending'
             ? 'pending'
             : 'active';
+      const refereeUid = safeStr(raw.refereeUid || raw.referredUid || raw.userId || id, id);
+      const refereeName = resolveBestRealUserName(
+        [raw.refereeName, raw.referredName, raw.name, raw.userName],
+        safeStr(raw.referredEmail || raw.userEmail || raw.email)
+      );
       return {
         id,
-        refereeUid: safeStr(raw.refereeUid || raw.referredUid || id, id),
-        refereeName: resolveBestRealUserName([raw.refereeName, raw.referredName, raw.name, raw.userName], safeStr(raw.userEmail || raw.email)),
+        refereeUid,
+        refereeName,
         referrerUid: safeStr(raw.referrerUid || raw.referredByUid, referrerUid),
-        referralCode: safeStr(raw.referralCode || raw.referredByCode),
+        referralCode: safeStr(raw.referralCode || raw.referrerCode || raw.referredByCode || raw.referredBy),
         status,
         isActive: raw.isActive !== false,
-        referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR ?? raw.commissionEarnedPKR, 0),
+        referralBonusEarnedPKR: safeNum(
+          raw.referralBonusEarnedPKR ?? raw.commissionEarnedPKR ?? raw.commissionEarned,
+          0
+        ),
         approvedTasksCount: safeNum(raw.approvedTasksCount ?? raw.completedTasksCount, 0),
-        createdAt: (raw.createdAt as Timestamp | null) ?? null,
+        createdAt: (raw.createdAt as Timestamp | null) ?? (raw.referralJoinedAt as Timestamp | null) ?? null,
       };
     };
 
@@ -3674,15 +4056,18 @@ export function observeUserReferrals(
     const unsubs: Unsubscribe[] = [
       attach('ref_referrerUid', query(collection(db, 'referrals'), where('referrerUid', '==', referrerUid), limit(50))),
       attach('users_referrerUid', query(collection(db, 'users'), where('referrerUid', '==', referrerUid), limit(50))),
+      attach('users_referredByUid', query(collection(db, 'users'), where('referredByUid', '==', referrerUid), limit(50))),
       attach('userAccounts_referrerUid', query(collection(db, 'userAccounts'), where('referrerUid', '==', referrerUid), limit(50))),
+      attach('userAccounts_referredByUid', query(collection(db, 'userAccounts'), where('referredByUid', '==', referrerUid), limit(50))),
     ];
 
-    const cleanCode = storage.normalizeReferralCode(myReferralCode);
+    const cleanCode = storage.normalizeReferralCode(myReferralCode) || `BOSS-${referrerUid.slice(-6).toUpperCase()}`;
     if (cleanCode) {
       unsubs.push(
         attach('users_referredBy', query(collection(db, 'users'), where('referredBy', '==', cleanCode), limit(50))),
         attach('users_referredByCode', query(collection(db, 'users'), where('referredByCode', '==', cleanCode), limit(50))),
-        attach('userAccounts_referredBy', query(collection(db, 'userAccounts'), where('referredBy', '==', cleanCode), limit(50)))
+        attach('userAccounts_referredBy', query(collection(db, 'userAccounts'), where('referredBy', '==', cleanCode), limit(50))),
+        attach('referrals_referralCode', query(collection(db, 'referrals'), where('referralCode', '==', cleanCode), limit(50)))
       );
     }
 
@@ -3707,8 +4092,6 @@ export async function ensureUserWalletInitialized(params: {
   const uid = requireVerifiedUid();
   if (!canWriteToTargetUid(uid)) return;
   const docRef = doc(db, 'userWallets', uid);
-  const userRef = doc(db, 'users', uid);
-  const userAccountRef = doc(db, 'userAccounts', uid);
   const todayDate = currentPktDateString();
   const myDefaultCode = `BOSS-${uid.slice(-6).toUpperCase()}`;
   const safeName = (params.userName || 'Boss Earner').slice(0, 120);
@@ -3721,34 +4104,6 @@ export async function ensureUserWalletInitialized(params: {
     );
     const validExternalRefCode =
       candidateRefCode && candidateRefCode !== myDefaultCode ? candidateRefCode : null;
-
-    let resolvedInviterUid: string | null = null;
-    if (validExternalRefCode) {
-      try {
-        const codeSnap = await getDoc(doc(db, 'referralCodes', validExternalRefCode));
-        if (codeSnap.exists()) {
-          const ownerUid = safeStr(codeSnap.get('ownerUid'));
-          if (ownerUid && ownerUid !== uid) {
-            resolvedInviterUid = ownerUid;
-          }
-        }
-        if (!resolvedInviterUid) {
-          const usersQ = query(collection(db, 'users'), where('referralCode', '==', validExternalRefCode), limit(1));
-          const usersSnap = await getDocs(usersQ);
-          if (!usersSnap.empty && usersSnap.docs[0].id !== uid) {
-            resolvedInviterUid = usersSnap.docs[0].id;
-          }
-        }
-        if (!resolvedInviterUid && validExternalRefCode.length >= 6) {
-          const directUserSnap = await getDoc(doc(db, 'users', validExternalRefCode));
-          if (directUserSnap.exists() && directUserSnap.id !== uid) {
-            resolvedInviterUid = directUserSnap.id;
-          }
-        }
-      } catch {
-        // ignore lookup failure
-      }
-    }
 
     if (!snap.exists()) {
       const payload: Record<string, unknown> = {
@@ -3778,142 +4133,28 @@ export async function ensureUserWalletInitialized(params: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      if (validExternalRefCode) {
-        payload.referredByCode = validExternalRefCode;
-        payload.referredBy = validExternalRefCode;
-      }
-      if (resolvedInviterUid) {
-        payload.referredByUid = resolvedInviterUid;
-        payload.referrerUid = resolvedInviterUid;
-      }
-
-      if (validExternalRefCode && resolvedInviterUid) {
-        try {
-          const batch = writeBatch(db);
-          batch.set(docRef, payload);
-          batch.set(doc(db, 'users', uid), {
-            referredBy: validExternalRefCode,
-            referredByCode: validExternalRefCode,
-            referrerUid: resolvedInviterUid,
-            referredByUid: resolvedInviterUid,
-            referralJoinedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }, { merge: true });
-          batch.set(doc(db, 'userAccounts', uid), {
-            referredBy: validExternalRefCode,
-            referredByCode: validExternalRefCode,
-            referrerUid: resolvedInviterUid,
-            referredByUid: resolvedInviterUid,
-            referralJoinedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }, { merge: true });
-          batch.set(doc(db, 'referrals', uid), {
-            refereeUid: uid,
-            referredUid: uid,
-            refereeName: safeName,
-            referredName: safeName,
-            referredEmail: safeEmail,
-            referrerUid: resolvedInviterUid,
-            referralCode: validExternalRefCode,
-            status: 'active',
-            isActive: true,
-            referralBonusEarnedPKR: 0,
-            approvedTasksCount: 0,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          batch.update(doc(db, 'userWallets', resolvedInviterUid), {
-            totalReferralsCount: increment(1),
-            referredUsersCount: increment(1),
-            updatedAt: serverTimestamp(),
-          });
-          batch.set(doc(db, 'users', resolvedInviterUid), {
-            referralCount: increment(1),
-            referredUsersCount: increment(1),
-            updatedAt: serverTimestamp(),
-          }, { merge: true });
-          batch.set(doc(db, 'userAccounts', resolvedInviterUid), {
-            referralCount: increment(1),
-            referredUsersCount: increment(1),
-            updatedAt: serverTimestamp(),
-          }, { merge: true });
-          await batch.commit();
-        } catch (batchErr) {
-          console.warn('Referral batch bind notice:', batchErr);
-          await setDoc(docRef, payload);
-        }
-      } else {
-        await setDoc(docRef, payload);
-      }
+      await setDoc(docRef, payload);
 
       if (validExternalRefCode) {
-        storage.clearPendingReferralCode();
+        await bindUserReferralInviter({
+          refereeUid: uid,
+          refereeName: safeName,
+          refereeEmail: safeEmail,
+          rawReferralCode: validExternalRefCode,
+        });
       }
+
       await ensureReferralCodeRegistered(myDefaultCode, uid, safeName);
     } else {
       const existingCode = safeStr(snap.get('referralCode')) || myDefaultCode;
       const existingInviter = safeStr(snap.get('referrerUid') || snap.get('referredByUid'));
-      if (validExternalRefCode && resolvedInviterUid && !existingInviter) {
-        try {
-          const batch = writeBatch(db);
-          batch.update(docRef, {
-            referredByCode: validExternalRefCode,
-            referredBy: validExternalRefCode,
-            referrerUid: resolvedInviterUid,
-            referredByUid: resolvedInviterUid,
-            updatedAt: serverTimestamp(),
-          });
-          batch.set(userRef, {
-            referredBy: validExternalRefCode,
-            referredByCode: validExternalRefCode,
-            referrerUid: resolvedInviterUid,
-            referredByUid: resolvedInviterUid,
-            referralJoinedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }, { merge: true });
-          batch.set(userAccountRef, {
-            referredBy: validExternalRefCode,
-            referredByCode: validExternalRefCode,
-            referrerUid: resolvedInviterUid,
-            referredByUid: resolvedInviterUid,
-            referralJoinedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }, { merge: true });
-          batch.set(doc(db, 'referrals', uid), {
-            refereeUid: uid,
-            referredUid: uid,
-            refereeName: safeName,
-            referredName: safeName,
-            referredEmail: safeEmail,
-            referrerUid: resolvedInviterUid,
-            referralCode: validExternalRefCode,
-            status: 'active',
-            isActive: true,
-            referralBonusEarnedPKR: 0,
-            approvedTasksCount: 0,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          batch.update(doc(db, 'userWallets', resolvedInviterUid), {
-            totalReferralsCount: increment(1),
-            referredUsersCount: increment(1),
-            updatedAt: serverTimestamp(),
-          });
-          batch.set(doc(db, 'users', resolvedInviterUid), {
-            referralCount: increment(1),
-            referredUsersCount: increment(1),
-            updatedAt: serverTimestamp(),
-          }, { merge: true });
-          batch.set(doc(db, 'userAccounts', resolvedInviterUid), {
-            referralCount: increment(1),
-            referredUsersCount: increment(1),
-            updatedAt: serverTimestamp(),
-          }, { merge: true });
-          await batch.commit();
-          storage.clearPendingReferralCode();
-        } catch (healErr) {
-          console.warn('Referral heal bind notice:', healErr);
-        }
+      if (validExternalRefCode && !existingInviter) {
+        await bindUserReferralInviter({
+          refereeUid: uid,
+          refereeName: safeName,
+          refereeEmail: safeEmail,
+          rawReferralCode: validExternalRefCode,
+        });
       }
 
       const existingUserName = safeStr(snap.get('userName')).trim();

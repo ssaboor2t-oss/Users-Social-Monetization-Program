@@ -366,6 +366,10 @@ service cloud.firestore {
           && isShadowUnblockedForMerge(resource.data)
           && noPrivilegeEscalation()
           && noSelfBalanceInflation())
+        || (isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
+          && noPrivilegeEscalation()
+          && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(userId);
       allow delete: if isOwnShadowDoc(userId, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
@@ -399,6 +403,10 @@ service cloud.firestore {
           && isShadowUnblockedForMerge(resource.data)
           && noPrivilegeEscalation()
           && noSelfBalanceInflation())
+        || (isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
+          && noPrivilegeEscalation()
+          && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(accountId);
       allow delete: if isOwnShadowDoc(accountId, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
@@ -430,6 +438,10 @@ service cloud.firestore {
           ))
         || (isOwnShadowDoc(uid, resource.data)
           && isShadowUnblockedForMerge(resource.data)
+          && noPrivilegeEscalation()
+          && noSelfBalanceInflation())
+        || (isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
           && noPrivilegeEscalation()
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(uid)
@@ -628,7 +640,11 @@ service cloud.firestore {
         && (request.resource.data.referredUid == request.auth.uid
             || request.resource.data.refereeUid == request.auth.uid)
         && request.resource.data.referrerUid != request.auth.uid;
-      allow update, delete: if false;
+      allow update: if isSignedIn()
+        && (resource.data.referredUid == request.auth.uid
+            || resource.data.refereeUid == request.auth.uid
+            || resource.data.referrerUid == request.auth.uid);
+      allow delete: if isAdmin();
     }
 
     // =========================================================================

@@ -18,6 +18,11 @@ export interface CanonicalUserAccount {
   isVerified: boolean;
   role?: string;
   photoURL?: string;
+  referredBy?: string;
+  referredByUid?: string;
+  referrerUid?: string;
+  referrerCode?: string;
+  referralCode?: string;
 }
 
 export interface AuthContextValue {
