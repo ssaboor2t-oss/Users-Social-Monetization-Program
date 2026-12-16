@@ -89,6 +89,7 @@ export interface FsActiveFeedCampaign {
   isGiftCampaign: boolean;
   paymentMethod: string;
   chargedAmountPKR?: number;
+  durationSeconds?: number;
   createdAt?: Timestamp | null;
 }
 
@@ -130,6 +131,7 @@ export interface FsCampaign {
   goldenCardQuotaUsedPKR?: number;
   voucherDiscountPKR?: number;
   paidViaWallet?: boolean;
+  durationSeconds?: number;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -766,6 +768,10 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
           isGiftCampaign: Boolean(raw.isGiftCampaign),
           paymentMethod: safeStr(raw.paymentMethod),
           chargedAmountPKR: typeof raw.chargedAmountPKR === 'number' ? raw.chargedAmountPKR : undefined,
+          durationSeconds:
+            typeof raw.durationSeconds === 'number' && Number.isFinite(raw.durationSeconds) && raw.durationSeconds > 0
+              ? Math.round(raw.durationSeconds)
+              : undefined,
           createdAt: (raw.createdAt as Timestamp | null) ?? null,
         };
       })
@@ -843,6 +849,10 @@ export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampai
           isGiftCampaign: Boolean(raw.isGiftCampaign),
           status: safeStr(raw.status, 'pending_approval'),
           autoHidden: Boolean(raw.autoHidden),
+          durationSeconds:
+            typeof raw.durationSeconds === 'number' && Number.isFinite(raw.durationSeconds) && raw.durationSeconds > 0
+              ? Math.round(raw.durationSeconds)
+              : undefined,
           createdAt: (raw.createdAt as Timestamp | null) ?? null,
           updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
         });
@@ -969,6 +979,9 @@ export async function createCampaignInFirestore(
   const isWalletPayment = Boolean(campaign.paidViaWallet) && campaign.totalPayablePKR > 0;
   if (isWalletPayment) {
     payload.paidViaWallet = true;
+  }
+  if (typeof campaign.durationSeconds === 'number' && Number.isFinite(campaign.durationSeconds) && campaign.durationSeconds > 0) {
+    payload.durationSeconds = Math.round(campaign.durationSeconds);
   }
 
   const rawTid = (campaign.transactionId || '').trim();
@@ -4845,20 +4858,39 @@ export async function logOtpCodeToFirestore(params: {
 }
 
 function normalizeGatewayFromRaw(raw: Record<string, unknown>, idx: number): OfficialGateway | null {
-  const bankName = safeStr(raw.bankName || raw.name);
-  const accountTitle = safeStr(raw.accountTitle || raw.title);
+  const bankName = safeStr(
+    raw.bankName || raw.provider || raw.method || raw.walletName || raw.label || raw.name
+  );
+  const accountTitle = safeStr(
+    raw.accountTitle || raw.title || raw.holderName || raw.accountHolder || raw.ownerName
+  );
   const accountNumberOrIBAN = safeStr(
-    raw.accountNumberOrIBAN || raw.accountNumber || raw.iban || raw.number
+    raw.accountNumberOrIBAN ||
+      raw.accountNumber ||
+      raw.accountNo ||
+      raw.iban ||
+      raw.number ||
+      raw.mobileNumber ||
+      raw.phone
   );
   if (!accountNumberOrIBAN) return null;
+  const resolvedType = safeStr(
+    raw.accountType ||
+      raw.type ||
+      raw.category ||
+      (accountNumberOrIBAN.toUpperCase().startsWith('PK') ? 'IBAN Transfer' : 'Bank / Wallet')
+  );
   return {
     id: safeStr(raw.id, `gw_${idx + 1}`),
-    name: safeStr(raw.name || bankName, 'Official Bank Account'),
-    accountType: safeStr(raw.accountType || (accountNumberOrIBAN.startsWith('PK') ? 'IBAN Transfer' : 'Bank / Wallet')),
+    name: safeStr(raw.name || raw.label || bankName, 'Official Bank Account'),
+    accountType: resolvedType,
     accountTitle: accountTitle || 'Official Boss Social Account',
     accountNumberOrIBAN,
     bankName: bankName || safeStr(raw.name, 'Official Bank'),
-    instructions: safeStr(raw.instructions, 'Transfer exact PKR amount and upload receipt + TID'),
+    instructions: safeStr(
+      raw.instructions || raw.note || raw.description,
+      'Transfer exact PKR amount and upload receipt + TID'
+    ),
   };
 }
 
@@ -4938,15 +4970,35 @@ export function observePlatformMainSettings(
     }
 
     const parsedGateways: OfficialGateway[] = [];
+    const rawPaymentAccounts = Array.isArray(mainData.paymentAccounts)
+      ? mainData.paymentAccounts
+      : Array.isArray(liveRatesData.paymentAccounts)
+        ? liveRatesData.paymentAccounts
+        : [];
     const rawGateways = Array.isArray(mainData.gateways)
       ? mainData.gateways
       : Array.isArray(liveRatesData.gateways)
         ? liveRatesData.gateways
         : [];
-    rawGateways.forEach((item, idx) => {
+    const combinedRaw = [...rawPaymentAccounts, ...rawGateways];
+    combinedRaw.forEach((item, idx) => {
       if (item && typeof item === 'object') {
-        const g = normalizeGatewayFromRaw(item as Record<string, unknown>, idx);
-        if (g) parsedGateways.push(g);
+        const rawRec = item as Record<string, unknown>;
+        if (
+          rawRec.isActive !== false &&
+          rawRec.active !== false &&
+          rawRec.enabled !== false &&
+          rawRec.status !== 'inactive'
+        ) {
+          const g = normalizeGatewayFromRaw(rawRec, idx);
+          if (g) {
+            const cleanAcc = g.accountNumberOrIBAN.replace(/\s+/g, '');
+            const exists = parsedGateways.some(
+              (p) => p.accountNumberOrIBAN.replace(/\s+/g, '') === cleanAcc
+            );
+            if (!exists) parsedGateways.push(g);
+          }
+        }
       }
     });
 

@@ -229,6 +229,7 @@ export interface CampaignDto {
   paymentReceiptUrl?: string;
   ownerUid?: string;
   clientEmail?: string;
+  durationSeconds?: number;
 }
 
 export interface PayoutDto {
@@ -997,6 +998,7 @@ export async function fetchAllCampaigns(): Promise<CampaignDto[]> {
       paymentMethod: c.paymentMethod,
       ownerUid: c.ownerUid,
       clientEmail: c.clientEmail,
+      durationSeconds: c.durationSeconds,
     }));
   } catch {
     return [];
@@ -1036,6 +1038,8 @@ export async function submitCampaignApi(payload: Record<string, unknown>): Promi
     isGiftCampaign: Boolean(payload.isGiftCampaign),
     status: 'pending',
     autoHidden: false,
+    durationSeconds:
+      typeof payload.durationSeconds === 'number' ? payload.durationSeconds : undefined,
   });
 
   return {
@@ -1053,6 +1057,8 @@ export async function submitCampaignApi(payload: Record<string, unknown>): Promi
     isBoostedCampaign: Boolean(payload.isBoostedCampaign),
     isGiftCampaign: Boolean(payload.isGiftCampaign),
     transactionId: String(payload.transactionId || ''),
+    durationSeconds:
+      typeof payload.durationSeconds === 'number' ? payload.durationSeconds : undefined,
   };
 }
 

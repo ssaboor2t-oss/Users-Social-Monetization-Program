@@ -9,8 +9,10 @@ import {
   DEFAULT_PLATFORM_MAIN_SETTINGS,
   DEFAULT_SUPPORT_INFO,
   defaultUserShareForGroup,
+  detectPlatformFromUrl,
   EarningTask,
   findCampaignTypeByServiceId,
+  getDefaultWatchDurationSeconds,
   isAdminGiftCampaignDisplay,
   PlatformMainSettings,
   isWalletWithdrawUnlocked,
@@ -211,10 +213,38 @@ export function mapSingleTaskPlanToGroup(serviceId: string): DailyLimitGroup | n
   }
 }
 
-export function resolveTaskCategory(serviceId?: string | null, platform?: string | null): TaskCategory {
+export function resolveTaskCategory(
+  serviceId?: string | null,
+  platform?: string | null,
+  targetUrl?: string | null,
+  targetUrls?: readonly string[] | null
+): TaskCategory {
   const matched = findCampaignTypeByServiceId(serviceId);
   const svc = (serviceId || '').toLowerCase();
   const plat = (platform || '').toLowerCase();
+
+  // 1. Strict domain inspection from actual targetUrl / targetUrls so TikTok/IG/FB/etc. never leak into YouTube or other wrong tabs
+  const urlPool: string[] = [];
+  if (typeof targetUrl === 'string' && targetUrl.trim()) urlPool.push(targetUrl.trim());
+  if (Array.isArray(targetUrls)) {
+    targetUrls.forEach((u) => {
+      if (typeof u === 'string' && u.trim()) urlPool.push(u.trim());
+    });
+  }
+  for (const candidateUrl of urlPool) {
+    const detected = detectPlatformFromUrl(candidateUrl);
+    if (detected && detected.isExplicitDomain) {
+      if (detected.platformGroup === ServicePlatformGroup.YOUTUBE) {
+        if (svc.includes('sub') || matched?.id === 'YT_SUBSCRIBERS') {
+          return TaskCategory.YOUTUBE_SUBSCRIBE;
+        }
+        return detected.taskCategory;
+      }
+      return detected.taskCategory;
+    }
+  }
+
+  // 2. Fallback to explicit serviceId / platform metadata (including Google Search CTR generic domains)
   if (matched?.platformGroup === ServicePlatformGroup.YOUTUBE) {
     return matched.id === 'YT_SUBSCRIBERS' ? TaskCategory.YOUTUBE_SUBSCRIBE : TaskCategory.YOUTUBE_VIDEO;
   }
@@ -254,6 +284,9 @@ export function resolveTaskCategory(serviceId?: string | null, platform?: string
     matched?.platformGroup === ServicePlatformGroup.TRUSTPILOT
   ) {
     return TaskCategory.TRUSTPILOT;
+  }
+  if (urlPool.length > 0 && detectPlatformFromUrl(urlPool[0])) {
+    return TaskCategory.GOOGLE_CTR;
   }
   return TaskCategory.YOUTUBE_VIDEO;
 }
@@ -972,27 +1005,41 @@ export function useEarnDashboard(params: {
       )
       .forEach((item) => {
         const svcLower = (item.serviceId || '').toLowerCase().trim();
-        const category = resolveTaskCategory(item.serviceId, item.platform);
+        const urls = normalizeTargetUrlsList(item.targetUrls, item.targetUrl);
+        const category = resolveTaskCategory(
+          item.serviceId,
+          item.platform,
+          urls[0] || item.targetUrl,
+          urls
+        );
         const limitGroup = mapServiceToLimitGroup(item.serviceId, category);
         const matchedType = findCampaignTypeByServiceId(item.serviceId);
-        const isVideoHint =
-          category === TaskCategory.YOUTUBE_VIDEO ||
-          supportsMultipleVideoLinks(item.serviceId) ||
-          svcLower.includes('view') ||
-          svcLower.includes('watch') ||
-          svcLower.includes('reel') ||
-          svcLower.includes('short');
         const isFollowHint =
           category === TaskCategory.YOUTUBE_SUBSCRIBE ||
           category === TaskCategory.WHATSAPP ||
           svcLower.includes('follow') ||
           svcLower.includes('sub');
+        const isVideoHint =
+          !isFollowHint &&
+          (category === TaskCategory.YOUTUBE_VIDEO ||
+            supportsMultipleVideoLinks(item.serviceId) ||
+            svcLower.includes('view') ||
+            svcLower.includes('watch') ||
+            svcLower.includes('reel') ||
+            svcLower.includes('short'));
+        const explicitDuration =
+          typeof item.durationSeconds === 'number' &&
+          Number.isFinite(item.durationSeconds) &&
+          item.durationSeconds > 0
+            ? Math.round(item.durationSeconds)
+            : undefined;
         const durationHint =
-          svcLower.includes('120')
+          explicitDuration ??
+          (svcLower.includes('120')
             ? 120
             : svcLower.includes('60') || category === TaskCategory.FACEBOOK
               ? 60
-              : 30;
+              : getDefaultWatchDurationSeconds(item.serviceId));
         const reward = resolveLiveEarnerRewardForTask({
           plans: pricingPlansRef.current,
           serviceId: item.serviceId,
@@ -1012,7 +1059,6 @@ export function useEarnDashboard(params: {
           item.paymentMethod.toLowerCase() === 'admin free gift' ||
           item.paymentMethod.toLowerCase() === 'admin free grant' ||
           item.chargedAmountPKR === 0;
-        const urls = normalizeTargetUrlsList(item.targetUrls, item.targetUrl);
         const baseTitle = item.title || `Live Campaign: ${item.targetUrl.slice(0, 28)}...`;
         const comboParts = COMBO_PARTS_MAP[svcLower];
 
@@ -1034,7 +1080,16 @@ export function useEarnDashboard(params: {
           comboParts.forEach((part, idx) => {
             const partTaskId = `${item.id}_part_${idx}`;
             const partUrl = urls[idx] || urls[0] || item.targetUrl;
-            const partGroup = mapServiceToLimitGroup(part.serviceId, part.category);
+            const partDetected = detectPlatformFromUrl(partUrl);
+            const partCategory =
+              partDetected && partDetected.isExplicitDomain
+                ? partDetected.platformGroup === ServicePlatformGroup.YOUTUBE && part.isFollow
+                  ? TaskCategory.YOUTUBE_SUBSCRIBE
+                  : partDetected.taskCategory
+                : part.category;
+            const partGroup = mapServiceToLimitGroup(part.serviceId, partCategory);
+            const partDurationSec =
+              part.isVideo && explicitDuration ? explicitDuration : part.durationSeconds;
             const partReward = resolveLiveEarnerRewardForTask({
               plans: pricingPlansRef.current,
               serviceId: part.serviceId,
@@ -1046,8 +1101,8 @@ export function useEarnDashboard(params: {
               isSplitComboPart: true,
               isVideoTask: part.isVideo,
               isFollowOrSubscribeTask: part.isFollow,
-              category: part.category,
-              durationSeconds: part.durationSeconds,
+              category: partCategory,
+              durationSeconds: partDurationSec,
               title: part.label,
             });
             const partDailyLimit = resolveLiveDailyLimitOverride(
@@ -1057,8 +1112,8 @@ export function useEarnDashboard(params: {
               {
                 isVideoTask: part.isVideo,
                 isFollowOrSubscribeTask: part.isFollow,
-                category: part.category,
-                durationSeconds: part.durationSeconds,
+                category: partCategory,
+                durationSeconds: partDurationSec,
                 title: part.label,
               }
             );
@@ -1072,7 +1127,7 @@ export function useEarnDashboard(params: {
               targetQuantity: item.targetQuantity,
               title: `${baseTitle} — ${part.label}`,
               description: `Combo Task ${idx + 1}/${comboParts.length} (${part.label}): Complete action honestly & attach original proof.`,
-              category: part.category,
+              category: partCategory,
               dailyLimitGroup: partGroup,
               dailyLimitOverride: partDailyLimit,
               rewardPkr: partReward,
@@ -1086,7 +1141,7 @@ export function useEarnDashboard(params: {
               isPendingVerification: false,
               isBoostedCampaign: item.isBoostedCampaign,
               isGiftCampaign: isGift,
-              durationSeconds: part.durationSeconds,
+              durationSeconds: partDurationSec,
               isVideoTask: part.isVideo,
               isFollowOrSubscribeTask: part.isFollow,
               platform: item.platform || undefined,
@@ -1097,24 +1152,25 @@ export function useEarnDashboard(params: {
           return;
         }
 
-        const isVideoSvc =
-          category === TaskCategory.YOUTUBE_VIDEO ||
-          supportsMultipleVideoLinks(item.serviceId);
         const isFollowSvc =
           category === TaskCategory.YOUTUBE_SUBSCRIBE ||
           category === TaskCategory.WHATSAPP ||
           svcLower.includes('follow') ||
           svcLower.includes('sub');
-        const durationSec =
-          svcLower === 'yt-views-120s'
-            ? 120
-            : svcLower === 'yt-views-60s' || category === TaskCategory.FACEBOOK
-              ? 60
-              : 30;
+        const isVideoSvc =
+          !isFollowSvc &&
+          (category === TaskCategory.YOUTUBE_VIDEO ||
+            supportsMultipleVideoLinks(item.serviceId) ||
+            svcLower.includes('view') ||
+            svcLower.includes('watch') ||
+            svcLower.includes('reel'));
+        const durationSec = durationHint;
 
         if (urls.length > 1) {
           urls.forEach((url, idx) => {
             const partTaskId = `${item.id}_part_${idx}`;
+            const partCategory = resolveTaskCategory(item.serviceId, item.platform, url);
+            const partLimitGroup = mapServiceToLimitGroup(item.serviceId, partCategory);
             mappedTasks.push({
               id: partTaskId,
               campaignId: item.id,
@@ -1125,15 +1181,15 @@ export function useEarnDashboard(params: {
               targetQuantity: item.targetQuantity,
               title: `${baseTitle} (Part ${idx + 1}/${urls.length})`,
               description: `Live Client Campaign (${item.currentProgress}/${item.targetQuantity}): Complete video/link ${idx + 1} of ${urls.length} & attach original proof.`,
-              category,
-              dailyLimitGroup: limitGroup,
+              category: partCategory,
+              dailyLimitGroup: partLimitGroup,
               rewardPkr: reward,
               originalTaskRatePkr: originalCampaignRate,
               sponsorName: item.channelOrAppName || `Boss Client #${item.id}`,
               targetUrl: url,
               serviceId: item.serviceId || 'yt-views-60s',
               packageName:
-                category === TaskCategory.APP_DOWNLOAD || category === TaskCategory.PLAY_STORE_TESTER
+                partCategory === TaskCategory.APP_DOWNLOAD || partCategory === TaskCategory.PLAY_STORE_TESTER
                   ? 'com.google.android.youtube'
                   : null,
               isCompleted: submittedTaskIdsRef.current.has(partTaskId),
@@ -1616,12 +1672,42 @@ export function useEarnDashboard(params: {
             .map((c) => {
               const cid = safeStr(c.id, `cmp_${Math.random().toString(36).slice(2, 8)}`);
               const svcId = safeStr(c.serviceId, 'yt-views-60s');
+              const svcLower = svcId.toLowerCase();
               const plat = safeStr(c.platform);
               const targetUrl = safeStr(c.targetUrl);
-              const category = resolveTaskCategory(svcId, plat);
+              const urls = normalizeTargetUrlsList(
+                Array.isArray(c.targetUrls) ? c.targetUrls : undefined,
+                targetUrl
+              );
+              const category = resolveTaskCategory(svcId, plat, urls[0] || targetUrl, urls);
               const limitGroup = mapServiceToLimitGroup(svcId, category);
               const matchedType = findCampaignTypeByServiceId(svcId);
               const apiReward = safeNum(c.userRewardPKR, 0);
+              const isFollowSvc =
+                category === TaskCategory.YOUTUBE_SUBSCRIBE ||
+                category === TaskCategory.WHATSAPP ||
+                svcLower.includes('follow') ||
+                svcLower.includes('sub');
+              const isVideoSvc =
+                !isFollowSvc &&
+                (category === TaskCategory.YOUTUBE_VIDEO ||
+                  supportsMultipleVideoLinks(svcId) ||
+                  svcLower.includes('view') ||
+                  svcLower.includes('watch') ||
+                  svcLower.includes('reel'));
+              const explicitDur =
+                typeof c.durationSeconds === 'number' &&
+                Number.isFinite(c.durationSeconds) &&
+                c.durationSeconds > 0
+                  ? Math.round(c.durationSeconds)
+                  : undefined;
+              const resolvedDurationSec =
+                explicitDur ??
+                (svcLower.includes('120')
+                  ? 120
+                  : svcLower.includes('60') || category === TaskCategory.FACEBOOK
+                    ? 60
+                    : getDefaultWatchDurationSeconds(svcId));
               const reward = resolveLiveEarnerRewardForTask({
                 plans: pricingPlansRef.current,
                 serviceId: svcId,
@@ -1630,13 +1716,10 @@ export function useEarnDashboard(params: {
                 rewardMap: w.dailyRewardMap,
                 campaignFallbackReward: apiReward,
                 isSplitComboPart: false,
-                isVideoTask:
-                  category === TaskCategory.YOUTUBE_VIDEO || supportsMultipleVideoLinks(svcId),
-                isFollowOrSubscribeTask:
-                  category === TaskCategory.YOUTUBE_SUBSCRIBE ||
-                  svcId.toLowerCase().includes('follow') ||
-                  svcId.toLowerCase().includes('sub'),
+                isVideoTask: isVideoSvc,
+                isFollowOrSubscribeTask: isFollowSvc,
                 category,
+                durationSeconds: resolvedDurationSec,
                 title: safeStr(c.title),
               });
               const payMethod = safeStr(c.paymentMethod);
@@ -1647,13 +1730,7 @@ export function useEarnDashboard(params: {
               const titleStr = safeStr(c.title);
               const serviceNameStr = safeStr(c.serviceName, 'Live Campaign');
               const channelStr = safeStr(c.channelOrAppName);
-              const urls = normalizeTargetUrlsList(
-                Array.isArray(c.targetUrls) ? c.targetUrls : undefined,
-                targetUrl
-              );
               const selectedUrl = pickRandomTargetUrl(urls, targetUrl);
-              const isVideoSvc =
-                category === TaskCategory.YOUTUBE_VIDEO || supportsMultipleVideoLinks(svcId);
               const taskId = `campaign_${cid}`;
               return {
                 id: taskId,
@@ -1680,18 +1757,9 @@ export function useEarnDashboard(params: {
                 isPendingVerification: false,
                 isBoostedCampaign: Boolean(c.isBoostedCampaign),
                 isGiftCampaign: isGift,
-                durationSeconds:
-                  svcId.toLowerCase() === 'yt-views-120s'
-                    ? 120
-                    : svcId.toLowerCase() === 'yt-views-60s' || category === TaskCategory.FACEBOOK
-                      ? 60
-                      : 30,
+                durationSeconds: resolvedDurationSec,
                 isVideoTask: isVideoSvc,
-                isFollowOrSubscribeTask:
-                  category === TaskCategory.YOUTUBE_SUBSCRIBE ||
-                  category === TaskCategory.WHATSAPP ||
-                  svcId.toLowerCase().includes('follow') ||
-                  svcId.toLowerCase().includes('sub'),
+                isFollowOrSubscribeTask: isFollowSvc,
                 platform: plat || undefined,
                 metric: matchedType?.unitLabel,
                 payoutBreakdownNote: undefined,

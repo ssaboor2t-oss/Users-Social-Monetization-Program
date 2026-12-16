@@ -26,6 +26,7 @@ import {
   CAMPAIGN_TYPES,
   CampaignTypeConfig,
   ClientCampaign,
+  getDefaultWatchDurationSeconds,
   GoldenCardDiscountBreakdown,
   GoldenCardStatus,
   isAdminGiftCampaignDisplay,
@@ -40,6 +41,10 @@ import {
   SERVICE_PLATFORM_LABELS,
   ServicePlatformGroup,
   supportsMultipleVideoLinks,
+  supportsVideoWatchDurationSelection,
+  validateUrlMatchesCampaignType,
+  VIDEO_WATCH_DURATION_OPTIONS,
+  VideoWatchDurationSeconds,
 } from '../types/models';
 import {
   AutoApprovalState,
@@ -62,10 +67,13 @@ interface CreateCampaignScreenProps {
   onSelectPlatformGroup: (group: ServicePlatformGroup) => void;
   selectedType: CampaignTypeConfig;
   onSelectType: (type: CampaignTypeConfig) => void;
+  watchDurationSeconds?: VideoWatchDurationSeconds;
+  onSelectWatchDuration?: (sec: VideoWatchDurationSeconds) => void;
   resolvePlan: (type: CampaignTypeConfig) => ResolvedPlanConfig;
   activePlanConfig: ResolvedPlanConfig;
   targetUrl: string;
   onTargetUrlChange: (url: string) => void;
+  onTargetUrlPaste?: (rawUrl: string) => void;
   targetUrls: string[];
   onTargetUrlAtChange: (index: number, url: string) => void;
   onAddTargetUrl: () => void;
@@ -119,10 +127,13 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
   onSelectPlatformGroup,
   selectedType,
   onSelectType,
+  watchDurationSeconds: propWatchDurationSeconds,
+  onSelectWatchDuration,
   resolvePlan,
   activePlanConfig,
   targetUrl,
   onTargetUrlChange,
+  onTargetUrlPaste,
   targetUrls,
   onTargetUrlAtChange,
   onAddTargetUrl,
@@ -198,12 +209,38 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
   const finalPayablePkr = freeMonetizationEnabled ? 0 : voucher.finalPayablePKR;
   const canPayViaWallet = allowEarningsPromotion && !freeMonetizationEnabled && finalPayablePkr > 0 && walletBalancePkr + 0.001 >= finalPayablePkr;
 
+  const activeWatchDuration =
+    propWatchDurationSeconds ?? getDefaultWatchDurationSeconds(selectedType.serviceId);
+  const showWatchDurationSelector = supportsVideoWatchDurationSelection(selectedType);
+
+  const urlValidationIssue = useMemo(() => {
+    const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
+    const urls = (isMulti ? targetUrls : [targetUrls[0] || targetUrl])
+      .map((u) => u.trim())
+      .filter((u) => u.length >= 6);
+    for (const u of urls) {
+      const res = validateUrlMatchesCampaignType(u, selectedType);
+      if (!res.valid) return res;
+    }
+    return null;
+  }, [activePlanConfig.serviceId, targetUrls, targetUrl, selectedType]);
+
   const validateStep2 = (): boolean => {
     const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
     const urls = (isMulti ? targetUrls : [targetUrls[0] || targetUrl]).map((u) => u.trim()).filter(Boolean);
     if (urls.length === 0 || urls.some((u) => u.length < 4)) {
       onNotify('Barah-e-karam valid target link / URL darj karein (e.g. https://...)');
       return false;
+    }
+    for (const u of urls) {
+      const check = validateUrlMatchesCampaignType(u, selectedType);
+      if (!check.valid) {
+        onNotify(
+          check.reason ||
+            'Is link ka platform selected package se match nahi karta. Sahih tab select karein.'
+        );
+        return false;
+      }
     }
     if (
       activePlanConfig.serviceId.toLowerCase() === 'trustpilot-reviews' &&
@@ -251,25 +288,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
   };
 
   const handleDirectFreeLaunch = async () => {
-    const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
-    const urls = (isMulti ? targetUrls : [targetUrls[0] || targetUrl]).map((u) => u.trim()).filter(Boolean);
-    if (urls.length === 0 || urls.some((u) => u.length < 4)) {
-      onNotify('Barah-e-karam valid target link / URL darj karein (e.g. https://...)');
-      return;
-    }
-    if (
-      activePlanConfig.serviceId.toLowerCase() === 'trustpilot-reviews' &&
-      !isValidTrustpilotReviewUrl(urls[0])
-    ) {
-      onNotify(
-        'Please enter a valid Trustpilot business review URL (e.g. https://www.trustpilot.com/review/yourbusiness.com).'
-      );
-      return;
-    }
-    if (targetCount < activePlanConfig.minQuantity) {
-      onNotify(`Minimum quantity is ${activePlanConfig.minQuantity} ${activePlanConfig.unitLabel}`);
-      return;
-    }
+    if (!validateStep2()) return;
     setLaunchingFree(true);
     try {
       await onSubmitOrder({
@@ -281,6 +300,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
         receiptUri: null,
         isFreeGrant: true,
       });
+      setWizardStep(4);
     } finally {
       setLaunchingFree(false);
     }
@@ -546,6 +566,10 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                         type="url"
                         value={urlVal}
                         onChange={(e) => onTargetUrlAtChange(idx, e.target.value)}
+                        onPaste={(e) => {
+                          const pasted = e.clipboardData?.getData('text');
+                          if (pasted && onTargetUrlPaste) onTargetUrlPaste(pasted);
+                        }}
                         placeholder={`Video/Reel #${idx + 1}: ${selectedType.urlPlaceholder}`}
                         className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-xs sm:text-sm text-white placeholder:text-slate-500"
                       />
@@ -591,6 +615,10 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                   type="url"
                   value={targetUrl}
                   onChange={(e) => onTargetUrlChange(e.target.value)}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text');
+                    if (pasted && onTargetUrlPaste) onTargetUrlPaste(pasted);
+                  }}
                   placeholder={selectedType.urlPlaceholder}
                   className="w-full h-11 pl-10 pr-3 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-sm text-white placeholder:text-slate-500"
                 />
@@ -603,6 +631,72 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                     Enter a valid Trustpilot URL (e.g. https://www.trustpilot.com/review/yourbusiness.com)
                   </p>
                 )}
+            </div>
+          )}
+
+          {urlValidationIssue && (
+            <div className="rounded-xl bg-red-500/15 border border-red-400/50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-red-100">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <AlertCircle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+                <span>{urlValidationIssue.reason}</span>
+              </div>
+              {urlValidationIssue.detected && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rec = CAMPAIGN_TYPES.find(
+                      (c) => c.id === urlValidationIssue.detected!.recommendedTypeId
+                    );
+                    if (rec) {
+                      onSelectPlatformGroup(rec.platformGroup);
+                      onSelectType(rec);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-[#020617] text-[11px] font-extrabold shrink-0 cursor-pointer"
+                >
+                  Switch to {urlValidationIssue.detected.tabLabel} →
+                </button>
+              )}
+            </div>
+          )}
+
+          {showWatchDurationSelector && onSelectWatchDuration && (
+            <div className="rounded-xl bg-[#020617] border border-emerald-400/35 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                  Video Watch Time (Har Earner Kitni Der Dekhe?)
+                </span>
+                <span className="text-[10px] font-mono font-bold text-emerald-300">
+                  Selected: {activeWatchDuration}s
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {VIDEO_WATCH_DURATION_OPTIONS.map((sec) => {
+                  const selected = activeWatchDuration === sec;
+                  return (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => onSelectWatchDuration(sec)}
+                      className={`py-2 px-2.5 rounded-xl border text-xs font-extrabold transition cursor-pointer flex flex-col items-center justify-center ${
+                        selected
+                          ? 'bg-emerald-400 text-[#020617] border-emerald-300 shadow-sm shadow-emerald-500/20'
+                          : 'bg-[#0F172A] text-slate-200 border-[#334155] hover:border-emerald-400/50'
+                      }`}
+                    >
+                      <span className="font-mono text-sm">{sec}s</span>
+                      <span
+                        className={`text-[10px] font-bold ${
+                          selected ? 'text-[#020617]/80' : 'text-slate-400'
+                        }`}
+                      >
+                        {sec === 30 ? 'Fast Watch' : sec === 60 ? 'Standard' : 'Deep Watch'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -1082,6 +1176,11 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
   const [selectedGatewayId, setSelectedGatewayId] = useState(
     savedPayDraft?.selectedGatewayId || list[0].id
   );
+  React.useEffect(() => {
+    if (list.length > 0 && !list.some((g) => g.id === selectedGatewayId)) {
+      setSelectedGatewayId(list[0].id);
+    }
+  }, [list, selectedGatewayId]);
   const [senderAccountNumber, setSenderAccountNumber] = useState(
     savedPayDraft?.senderAccountNumber || ''
   );
@@ -1166,7 +1265,9 @@ const PaymentInstructionModal: React.FC<PaymentInstructionModalProps> = ({
     setSubmitting(true);
     try {
       await onSubmit({
-        paymentMethod: selectedGateway.name,
+        paymentMethod: selectedGateway.bankName
+          ? `${selectedGateway.bankName} (${selectedGateway.name})`
+          : selectedGateway.name,
         transactionId: transactionId.trim(),
         receiptUploaded: true,
         senderAccountNumber: senderAccountNumber.trim(),

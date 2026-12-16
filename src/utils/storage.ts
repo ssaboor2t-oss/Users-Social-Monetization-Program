@@ -871,3 +871,48 @@ export function setDismissedReferralModal(uid: string): void {
   writeItem(`dismissed_ref_modal_${uid}`, '1');
 }
 
+export interface SavedGoogleAccount {
+  uid: string;
+  name: string;
+  email: string;
+  photoUrl?: string;
+  savedAtMillis: number;
+}
+
+export function saveLastSavedGoogleAccount(account: {
+  uid: string;
+  name: string;
+  email: string;
+  photoUrl?: string;
+}): void {
+  const payload: SavedGoogleAccount = {
+    uid: account.uid,
+    name: account.name || 'Verified User',
+    email: (account.email || '').trim().toLowerCase(),
+    photoUrl: account.photoUrl,
+    savedAtMillis: Date.now(),
+  };
+  writeItem('boss_saved_google_account_v1', JSON.stringify(payload));
+  if (payload.email) {
+    writeItem('last_registered_email', payload.email);
+    mapEmailToUid(payload.email, payload.uid);
+  }
+}
+
+export function getLastSavedGoogleAccount(): SavedGoogleAccount | null {
+  const raw = readItem('boss_saved_google_account_v1');
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.uid === 'string') return parsed;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function clearLastSavedGoogleAccount(): void {
+  removeItem('boss_saved_google_account_v1');
+}
+
+

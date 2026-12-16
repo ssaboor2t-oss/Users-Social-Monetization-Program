@@ -7,8 +7,10 @@ import {
   CampaignTypeConfig,
   ClientCampaign,
   DEFAULT_TAX_PERCENT,
+  detectPlatformFromUrl,
   findCampaignTypeByServiceId,
   FREE_MONETIZATION_TID,
+  getDefaultWatchDurationSeconds,
   GoldenCardStatus,
   isValidTrustpilotReviewUrl,
   mapPlatformGroupToApiString,
@@ -17,6 +19,9 @@ import {
   normalizeTargetUrlsList,
   ServicePlatformGroup,
   supportsMultipleVideoLinks,
+  supportsVideoWatchDurationSelection,
+  validateUrlMatchesCampaignType,
+  VideoWatchDurationSeconds,
 } from '../types/models';
 import { roundPkr, safeNum, safeStr } from '../utils/crypto';
 import {
@@ -180,6 +185,7 @@ export function useClientCampaigns(params: {
       loadSessionDraft<{
         selectedPlatformGroup?: ServicePlatformGroup;
         selectedTypeId?: string;
+        watchDurationSeconds?: VideoWatchDurationSeconds;
         targetUrls?: string[];
         targetCount?: number;
         isBoosted?: boolean;
@@ -203,15 +209,17 @@ export function useClientCampaigns(params: {
     savedPromoteDraft?.selectedPlatformGroup || ServicePlatformGroup.ALL
   );
   const [selectedType, setSelectedType] = useState<CampaignTypeConfig>(initialType);
+  const [watchDurationSeconds, setWatchDurationSeconds] = useState<VideoWatchDurationSeconds>(() => {
+    const saved = savedPromoteDraft?.watchDurationSeconds;
+    if (saved === 30 || saved === 60 || saved === 120) return saved;
+    return getDefaultWatchDurationSeconds(initialType.serviceId);
+  });
   const [targetUrls, setTargetUrls] = useState<string[]>(
     Array.isArray(savedPromoteDraft?.targetUrls) && savedPromoteDraft.targetUrls.length > 0
       ? savedPromoteDraft.targetUrls
       : ['']
   );
   const targetUrl = targetUrls[0] || '';
-  const setTargetUrl = useCallback((url: string) => {
-    setTargetUrls((prev) => [url, ...prev.slice(1)]);
-  }, []);
   const [targetCount, setTargetCount] = useState(
     savedPromoteDraft?.targetCount && savedPromoteDraft.targetCount > 0
       ? savedPromoteDraft.targetCount
@@ -240,6 +248,7 @@ export function useClientCampaigns(params: {
     saveSessionDraft(PROMOTE_DRAFT_KEY, {
       selectedPlatformGroup,
       selectedTypeId: selectedType.id,
+      watchDurationSeconds,
       targetUrls,
       targetCount,
       isBoosted,
@@ -249,6 +258,7 @@ export function useClientCampaigns(params: {
   }, [
     selectedPlatformGroup,
     selectedType.id,
+    watchDurationSeconds,
     targetUrls,
     targetCount,
     isBoosted,
@@ -372,6 +382,7 @@ export function useClientCampaigns(params: {
           receiptUri: fc.paymentReceiptUrl || fc.paymentProofImage || null,
           status,
           createdAtMillis: fc.createdAt ? fc.createdAt.toDate().getTime() : Date.now(),
+          durationSeconds: fc.durationSeconds,
         };
       });
       setCampaigns(mapped);
@@ -507,6 +518,10 @@ export function useClientCampaigns(params: {
               receiptUri: receiptUrl || proofImg || null,
               status,
               createdAtMillis: Date.now(),
+              durationSeconds:
+                typeof dto.durationSeconds === 'number' && dto.durationSeconds > 0
+                  ? Math.round(dto.durationSeconds)
+                  : undefined,
             };
           });
           setCampaigns((prev) => {
@@ -537,6 +552,7 @@ export function useClientCampaigns(params: {
   const selectCampaignType = useCallback(
     (type: CampaignTypeConfig) => {
       setSelectedType(type);
+      setWatchDurationSeconds(getDefaultWatchDurationSeconds(type.serviceId));
       const resolved = resolvePlan(type);
       setTargetCount(resolved.minQuantity);
       setTargetCountString(String(resolved.minQuantity));
@@ -547,9 +563,85 @@ export function useClientCampaigns(params: {
     [resolvePlan]
   );
 
-  const updateTargetUrlAt = useCallback((index: number, value: string) => {
-    setTargetUrls((prev) => prev.map((item, idx) => (idx === index ? value : item)));
-  }, []);
+  const selectWatchDuration = useCallback(
+    (seconds: VideoWatchDurationSeconds) => {
+      setWatchDurationSeconds(seconds);
+      if (
+        selectedType.id === 'YT_VIEWS_30S' ||
+        selectedType.id === 'YT_VIEWS_60S' ||
+        selectedType.id === 'YT_VIEWS_120S'
+      ) {
+        const nextTypeId = `YT_VIEWS_${seconds}S`;
+        const nextType = CAMPAIGN_TYPES.find((c) => c.id === nextTypeId);
+        if (nextType && nextType.id !== selectedType.id) {
+          setSelectedType(nextType);
+          const resolved = resolvePlan(nextType);
+          const clamped = Math.min(
+            resolved.maxQuantity,
+            Math.max(resolved.minQuantity, targetCount || resolved.minQuantity)
+          );
+          setTargetCount(clamped);
+          setTargetCountString(String(clamped));
+        }
+      }
+    },
+    [selectedType.id, resolvePlan, targetCount]
+  );
+
+  const detectAndSwitchForUrl = useCallback(
+    (rawUrl: string, allowGenericSearchCtr: boolean) => {
+      const trimmed = (rawUrl || '').trim();
+      if (trimmed.length < 7) return;
+      if (selectedType.platformGroup === ServicePlatformGroup.BANNER_ADS) return;
+
+      const detected = detectPlatformFromUrl(trimmed);
+      if (!detected) return;
+      if (!detected.isExplicitDomain && !allowGenericSearchCtr) return;
+
+      const currentCheck = validateUrlMatchesCampaignType(trimmed, selectedType);
+      if (currentCheck.valid) return;
+
+      const recommended = CAMPAIGN_TYPES.find((c) => c.id === detected.recommendedTypeId);
+      if (!recommended) return;
+
+      setSelectedPlatformGroup(recommended.platformGroup);
+      setSelectedType(recommended);
+      setWatchDurationSeconds(getDefaultWatchDurationSeconds(recommended.serviceId));
+      const resolved = resolvePlan(recommended);
+      setTargetCount(resolved.minQuantity);
+      setTargetCountString(String(resolved.minQuantity));
+      if (!supportsMultipleVideoLinks(recommended.serviceId)) {
+        setTargetUrls([trimmed]);
+      }
+      setToastMessage(
+        `✨ Auto-detected ${detected.platformLabel} link — "${detected.tabLabel}" tab select ho gaya!`
+      );
+    },
+    [selectedType, resolvePlan]
+  );
+
+  const setTargetUrl = useCallback(
+    (url: string) => {
+      setTargetUrls((prev) => [url, ...prev.slice(1)]);
+      detectAndSwitchForUrl(url, false);
+    },
+    [detectAndSwitchForUrl]
+  );
+
+  const updateTargetUrlAt = useCallback(
+    (index: number, value: string) => {
+      setTargetUrls((prev) => prev.map((item, idx) => (idx === index ? value : item)));
+      detectAndSwitchForUrl(value, false);
+    },
+    [detectAndSwitchForUrl]
+  );
+
+  const handleTargetUrlPaste = useCallback(
+    (rawPastedText: string) => {
+      detectAndSwitchForUrl(rawPastedText, true);
+    },
+    [detectAndSwitchForUrl]
+  );
 
   const addTargetUrlInput = useCallback(() => {
     setTargetUrls((prev) => {
@@ -623,6 +715,16 @@ export function useClientCampaigns(params: {
       setToastMessage('Har link valid URL hona chahiye (e.g. https://...)');
       return;
     }
+    for (const u of cleanedUrls) {
+      const check = validateUrlMatchesCampaignType(u, selectedType);
+      if (!check.valid) {
+        setToastMessage(
+          check.reason ||
+            'Is link ka platform selected tab se match nahi karta. Sahih tab select karein.'
+        );
+        return;
+      }
+    }
     if (
       activePlanConfig.serviceId.toLowerCase() === 'trustpilot-reviews' &&
       !isValidTrustpilotReviewUrl(cleanedUrls[0])
@@ -637,7 +739,7 @@ export function useClientCampaigns(params: {
       return;
     }
     setShowPaymentDialog(true);
-  }, [isSuspended, targetUrls, targetCount, activePlanConfig]);
+  }, [isSuspended, targetUrls, targetCount, activePlanConfig, selectedType]);
 
   const markCampaignActive = useCallback((localId: string, serverId: string) => {
     setCampaigns((prev) =>
@@ -764,6 +866,20 @@ export function useClientCampaigns(params: {
         isMulti ? targetUrls : [targetUrls[0] || ''],
         targetUrl.trim()
       );
+      if (cleanedTargetUrls.length === 0) {
+        setToastMessage('Please enter target link / URL');
+        return;
+      }
+      for (const u of cleanedTargetUrls) {
+        const check = validateUrlMatchesCampaignType(u, selectedType);
+        if (!check.valid) {
+          setToastMessage(
+            check.reason ||
+              'Is link ka platform selected tab se match nahi karta. Sahih tab select karein.'
+          );
+          return;
+        }
+      }
       const primaryTargetUrl = cleanedTargetUrls[0] || targetUrl.trim();
       if (
         activePlanConfig.serviceId.toLowerCase() === 'trustpilot-reviews' &&
@@ -774,6 +890,10 @@ export function useClientCampaigns(params: {
         );
         return;
       }
+
+      const resolvedDurationSeconds = supportsVideoWatchDurationSelection(selectedType)
+        ? watchDurationSeconds
+        : undefined;
 
       const newCampaign: ClientCampaign = {
         id: localDocId,
@@ -804,6 +924,7 @@ export function useClientCampaigns(params: {
         goldenCardQuotaUsedPkr: discountCalc.quotaConsumedPKR,
         voucherDiscountPkr: voucherCalc.appliedDiscountPKR,
         paidViaWallet: isWalletPay,
+        durationSeconds: resolvedDurationSeconds,
       };
 
       setCampaigns((prev) => [newCampaign, ...prev]);
@@ -865,7 +986,10 @@ export function useClientCampaigns(params: {
       try {
         await fsService.createCampaignInFirestore(
           {
-            title: `${selectedType.title} Promotion`,
+            title:
+              resolvedDurationSeconds && !selectedType.title.includes(`${resolvedDurationSeconds}s`)
+                ? `${selectedType.title} (${resolvedDurationSeconds}s Watch) Promotion`
+                : `${selectedType.title} Promotion`,
             channelOrAppName: userName || '@BossClient',
             targetUrl: newCampaign.targetUrl,
             targetUrls: cleanedTargetUrls,
@@ -905,6 +1029,7 @@ export function useClientCampaigns(params: {
             voucherDiscountPKR:
               voucherCalc.appliedDiscountPKR > 0 ? voucherCalc.appliedDiscountPKR : undefined,
             paidViaWallet: isWalletPay || undefined,
+            durationSeconds: resolvedDurationSeconds,
           },
           localDocId
         );
@@ -1001,6 +1126,7 @@ export function useClientCampaigns(params: {
       activePlanConfig,
       isBoosted,
       selectedType,
+      watchDurationSeconds,
       targetUrl,
       targetUrls,
       isFirebaseUser,
@@ -1024,10 +1150,13 @@ export function useClientCampaigns(params: {
     setSelectedPlatformGroup,
     selectedType,
     selectCampaignType,
+    watchDurationSeconds,
+    selectWatchDuration,
     targetUrl,
     setTargetUrl,
     targetUrls,
     updateTargetUrlAt,
+    handleTargetUrlPaste,
     addTargetUrlInput,
     removeTargetUrlInput,
     targetCount,

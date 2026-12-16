@@ -38,6 +38,7 @@ import {
   computeGoldenCardStatus,
   DAILY_LIMIT_GROUP_META,
   DailyLimitGroup,
+  detectPlatformFromUrl,
   EarningTask,
   getQualifiedBuyersCount,
   isWalletWithdrawUnlocked,
@@ -298,9 +299,24 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
   );
 
   const filteredTasks = useMemo(() => {
-    return selectedCategory === TaskCategory.ALL
-      ? tasks
-      : tasks.filter((t) => t.category === selectedCategory);
+    if (selectedCategory === TaskCategory.ALL) return tasks;
+    return tasks.filter((t) => {
+      if (t.category !== selectedCategory) return false;
+      const detected = detectPlatformFromUrl(t.targetUrl);
+      if (detected && detected.isExplicitDomain) {
+        if (
+          selectedCategory === TaskCategory.YOUTUBE_VIDEO ||
+          selectedCategory === TaskCategory.YOUTUBE_SUBSCRIBE
+        ) {
+          return (
+            detected.taskCategory === TaskCategory.YOUTUBE_VIDEO ||
+            detected.taskCategory === TaskCategory.YOUTUBE_SUBSCRIBE
+          );
+        }
+        return detected.taskCategory === selectedCategory;
+      }
+      return true;
+    });
   }, [tasks, selectedCategory]);
 
   const activeQueueIndex = useMemo(() => {

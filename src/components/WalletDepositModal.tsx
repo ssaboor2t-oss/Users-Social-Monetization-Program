@@ -7,7 +7,6 @@ import {
   Copy,
   ImagePlus,
   Loader2,
-  ShieldCheck,
   Wallet,
   X,
 } from 'lucide-react';
@@ -125,6 +124,12 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
   const selectedGateway =
     gatewayList.find((g) => g.id === selectedGatewayId) || gatewayList[0];
 
+  React.useEffect(() => {
+    if (gatewayList.length > 0 && !gatewayList.some((g) => g.id === selectedGatewayId)) {
+      setSelectedGatewayId(gatewayList[0].id);
+    }
+  }, [gatewayList, selectedGatewayId]);
+
   const handleCopy = (val: string, key: string) => {
     void navigator.clipboard?.writeText(val)?.catch?.(() => {});
     setCopiedId(key);
@@ -174,8 +179,8 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
       const id = await submitWalletDeposit({
         amountPKR: amt,
         transactionId: transactionId.trim(),
-        paymentMethod: selectedGateway?.name || 'Bank Transfer',
-        bankName: selectedGateway?.bankName,
+        paymentMethod: selectedGateway?.name || selectedGateway?.bankName || 'Bank Transfer',
+        bankName: selectedGateway?.bankName || selectedGateway?.name,
         senderAccountTitle: senderTitle.trim() || undefined,
         senderAccountNumber: senderNumber.trim() || undefined,
         screenshotUrl,
@@ -255,68 +260,81 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
                 <strong className="text-white">Amount, TID aur screenshot</strong> submit karein.
               </div>
 
-              {/* Official Bank / Gateway Selector */}
+              {/* Official Bank / Gateway Selectable Cards */}
               <div className="space-y-2">
                 <label className="block text-xs font-bold text-slate-200">
-                  1. Official Bank / Wallet Select Karein
+                  1. Official Bank / Wallet Select Karein ({gatewayList.length} Active)
                 </label>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="grid grid-cols-1 gap-2">
                   {gatewayList.map((g) => {
                     const active = g.id === selectedGateway?.id;
+                    const copyKey = `acc_${g.id}`;
                     return (
-                      <button
+                      <div
                         key={g.id}
-                        type="button"
+                        role="button"
+                        tabIndex={0}
                         onClick={() => setSelectedGatewayId(g.id)}
-                        className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedGatewayId(g.id);
+                          }
+                        }}
+                        className={`rounded-xl border p-3 transition cursor-pointer space-y-1.5 ${
                           active
-                            ? 'bg-emerald-400 text-[#020617] border-emerald-300 font-extrabold'
-                            : 'bg-[#020617] text-slate-300 border-[#334155] hover:border-emerald-400/45'
+                            ? 'bg-emerald-500/10 border-emerald-400 ring-1 ring-emerald-400/50 shadow-md'
+                            : 'bg-[#020617] border-[#334155] hover:border-emerald-400/45'
                         }`}
                       >
-                        {g.name}
-                      </button>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                            <Building2 className={`w-3.5 h-3.5 ${active ? 'text-emerald-400' : 'text-slate-400'}`} />
+                            {g.bankName || g.name}
+                            <span className="text-[10px] font-semibold text-slate-400">({g.accountType})</span>
+                          </span>
+                          <span
+                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                              active
+                                ? 'bg-emerald-400 text-[#020617]'
+                                : 'bg-[#1E293B] text-slate-400'
+                            }`}
+                          >
+                            {active ? 'Selected ✓' : 'Select'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-slate-400">Title:</span>
+                          <span className="font-bold text-slate-100 truncate">{g.accountTitle}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 rounded-lg bg-[#0F172A] border border-[#334155] px-2.5 py-1.5">
+                          <span className="text-xs font-mono font-extrabold text-emerald-300 break-all">
+                            {g.accountNumberOrIBAN}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedGatewayId(g.id);
+                              handleCopy(g.accountNumberOrIBAN, copyKey);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/40 text-emerald-200 text-[10px] font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          >
+                            {copiedId === copyKey ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            {copiedId === copyKey ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                        {active && g.instructions && (
+                          <p className="text-[10px] text-emerald-200/80 pt-0.5">{g.instructions}</p>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
-
-                {selectedGateway && (
-                  <div className="rounded-xl bg-[#020617] border border-emerald-400/35 p-3.5 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-extrabold text-emerald-300 flex items-center gap-1.5">
-                        <Building2 className="w-3.5 h-3.5" />
-                        {selectedGateway.bankName} ({selectedGateway.accountType})
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-300">
-                        <ShieldCheck className="w-3 h-3" /> Official Live
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="text-slate-400">Account Title:</span>
-                      <span className="font-bold text-white">{selectedGateway.accountTitle}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 rounded-lg bg-[#0F172A] border border-[#334155] px-3 py-2">
-                      <span className="text-xs font-mono font-extrabold text-emerald-300 break-all">
-                        {selectedGateway.accountNumberOrIBAN}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(selectedGateway.accountNumberOrIBAN, 'acc')}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/40 text-emerald-200 text-[10px] font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                      >
-                        {copiedId === 'acc' ? (
-                          <Check className="w-3 h-3" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        {copiedId === 'acc' ? 'Copied' : 'Copy'}
-                      </button>
-                    </div>
-                    {selectedGateway.instructions && (
-                      <p className="text-[10px] text-slate-400">{selectedGateway.instructions}</p>
-                    )}
-                  </div>
-                )}
               </div>
 
               {/* Amount Input */}

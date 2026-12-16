@@ -2477,7 +2477,12 @@ const EscrowDealPaymentModal: React.FC<{
     () => savedPayDraft?.paymentSource ?? 'BANK_TRANSFER'
   );
   const [selectedGatewayIdx, setSelectedGatewayIdx] = useState(() => savedPayDraft?.selectedGatewayIdx ?? 0);
-  const [copiedAcc, setCopiedAcc] = useState(false);
+  const [copiedGwIdx, setCopiedGwIdx] = useState<number | null>(null);
+  useEffect(() => {
+    if (gateways.length > 0 && selectedGatewayIdx >= gateways.length) {
+      setSelectedGatewayIdx(0);
+    }
+  }, [gateways.length, selectedGatewayIdx]);
   const [senderTitle, setSenderTitle] = useState(() => savedPayDraft?.senderTitle ?? '');
   const [senderNumber, setSenderNumber] = useState(() => savedPayDraft?.senderNumber ?? '');
   const [tid, setTid] = useState(() => savedPayDraft?.tid ?? '');
@@ -2553,11 +2558,13 @@ const EscrowDealPaymentModal: React.FC<{
     }
   };
 
-  const handleCopyAccount = () => {
-    if (!activeGateway?.accountNumberOrIBAN) return;
-    void navigator.clipboard?.writeText(activeGateway.accountNumberOrIBAN);
-    setCopiedAcc(true);
-    window.setTimeout(() => setCopiedAcc(false), 1800);
+  const handleCopyAccount = (idx: number) => {
+    const gw = gateways[idx];
+    if (!gw?.accountNumberOrIBAN) return;
+    void navigator.clipboard?.writeText(gw.accountNumberOrIBAN)?.catch?.(() => {});
+    setSelectedGatewayIdx(idx);
+    setCopiedGwIdx(idx);
+    window.setTimeout(() => setCopiedGwIdx(null), 1800);
   };
 
   const handleReceipt = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2625,7 +2632,13 @@ const EscrowDealPaymentModal: React.FC<{
           buyerAddress: isPhysical ? buyerAddress.trim() : undefined,
           buyerPhone: isPhysical ? buyerPhone.trim() : undefined,
           paymentSource,
-          paymentMethod: activeGateway ? `${activeGateway.bankName} (${activeGateway.name})` : 'Bank Transfer',
+          paymentMethod: activeGateway
+            ? activeGateway.bankName &&
+              activeGateway.name &&
+              activeGateway.bankName !== activeGateway.name
+              ? `${activeGateway.bankName} (${activeGateway.name})`
+              : activeGateway.bankName || activeGateway.name
+            : 'Bank Transfer',
           transactionId: tid.trim(),
           senderAccountTitle: senderTitle.trim(),
           senderAccountNumber: senderNumber.trim(),
@@ -2776,7 +2789,13 @@ const EscrowDealPaymentModal: React.FC<{
         sellerFeePct,
         deliveryWindowHours: listing?.deliveryTimeHours ?? deliveryWindowHours,
         paymentSource,
-        paymentMethod: activeGateway ? `${activeGateway.bankName} (${activeGateway.name})` : 'Bank Transfer',
+        paymentMethod: activeGateway
+          ? activeGateway.bankName &&
+            activeGateway.name &&
+            activeGateway.bankName !== activeGateway.name
+            ? `${activeGateway.bankName} (${activeGateway.name})`
+            : activeGateway.bankName || activeGateway.name
+          : 'Bank Transfer',
         transactionId: tid.trim(),
         senderAccountTitle: senderTitle.trim(),
         senderAccountNumber: senderNumber.trim(),
@@ -3160,41 +3179,80 @@ const EscrowDealPaymentModal: React.FC<{
 
               {paymentSource === 'BANK_TRANSFER' && activeGateway && (
                 <div className="space-y-3 rounded-xl bg-[#020617] border border-[#334155] p-3">
-                  {gateways.length > 1 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {gateways.map((gw, idx) => (
-                        <button
-                          key={`${gw.accountNumberOrIBAN}_${idx}`}
-                          type="button"
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-200">
+                      Official Receiving Bank / Wallet Select Karein ({gateways.length} Active)
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2">
+                    {gateways.map((gw, idx) => {
+                      const isSelected = idx === selectedGatewayIdx;
+                      return (
+                        <div
+                          key={`${gw.id}_${gw.accountNumberOrIBAN}_${idx}`}
+                          role="button"
+                          tabIndex={0}
                           onClick={() => setSelectedGatewayIdx(idx)}
-                          className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer ${
-                            idx === selectedGatewayIdx
-                              ? 'bg-emerald-400 text-[#020617] border-emerald-400'
-                              : 'bg-[#0F172A] text-slate-300 border-[#334155]'
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedGatewayIdx(idx);
+                            }
+                          }}
+                          className={`rounded-xl border p-2.5 transition cursor-pointer space-y-1.5 ${
+                            isSelected
+                              ? 'bg-emerald-500/10 border-emerald-400 ring-1 ring-emerald-400/50 shadow-md'
+                              : 'bg-[#0F172A] border-[#334155] hover:border-emerald-400/45'
                           }`}
                         >
-                          {gw.bankName || gw.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between gap-2 bg-[#0F172A] border border-emerald-400/30 rounded-lg p-2.5">
-                    <div className="min-w-0">
-                      <p className="text-[10px] font-bold text-emerald-400">{activeGateway.bankName}</p>
-                      <p className="text-xs font-extrabold text-white truncate">
-                        {activeGateway.accountTitle}
-                      </p>
-                      <p className="text-xs font-mono text-slate-200">{activeGateway.accountNumberOrIBAN}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleCopyAccount}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#1E293B] border border-[#334155] text-[10px] font-bold text-emerald-300 inline-flex items-center gap-1 cursor-pointer shrink-0"
-                    >
-                      {copiedAcc ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                      {copiedAcc ? 'Copied' : 'Copy'}
-                    </button>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold text-white truncate">
+                              {gw.bankName || gw.name}
+                              <span className="text-[10px] font-semibold text-slate-400 ml-1">
+                                ({gw.accountType})
+                              </span>
+                            </span>
+                            <span
+                              className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0 ${
+                                isSelected
+                                  ? 'bg-emerald-400 text-[#020617]'
+                                  : 'bg-[#1E293B] text-slate-400'
+                              }`}
+                            >
+                              {isSelected ? 'Selected ✓' : 'Select'}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-slate-400">Title:</span>
+                            <span className="font-bold text-slate-100 truncate">{gw.accountTitle}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 rounded-lg bg-[#020617] border border-[#334155] px-2.5 py-1.5">
+                            <span className="text-xs font-mono font-extrabold text-emerald-300 break-all">
+                              {gw.accountNumberOrIBAN}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleCopyAccount(idx);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/40 text-emerald-200 text-[10px] font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              {copiedGwIdx === idx ? (
+                                <Check className="w-3 h-3" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              {copiedGwIdx === idx ? 'Copied' : 'Copy'}
+                            </button>
+                          </div>
+                          {isSelected && gw.instructions && (
+                            <p className="text-[10px] text-emerald-200/80 pt-0.5">{gw.instructions}</p>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

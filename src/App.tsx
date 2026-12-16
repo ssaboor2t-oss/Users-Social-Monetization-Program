@@ -372,20 +372,27 @@ export const App: React.FC = () => {
         isDemoGuest: true,
       };
     }
-    if (isAuthLoading && cachedGoogleUser) {
-      const savedKyc = storage.getUserKycProfile(cachedGoogleUser.userId);
+    if ((isAuthLoading || isSessionUnlocked) && cachedGoogleUser && !cachedGoogleUser.userId.startsWith('guest_')) {
+      const uid =
+        fsService.resolveActiveCanonicalUid(cachedGoogleUser.userId) ||
+        cachedGoogleUser.userId;
+      const savedKyc = storage.getUserKycProfile(uid);
+      const canonMatch = canonicalUser && canonicalUser.uid === uid ? canonicalUser : null;
       return {
-        uid: cachedGoogleUser.userId,
-        userId: cachedGoogleUser.userId,
-        email: cachedGoogleUser.identifier,
-        displayName: savedKyc?.fullName || cachedGoogleUser.name || 'Boss Member',
-        bearerToken: storage.getSavedTokenForUid(cachedGoogleUser.userId),
-        isFirebaseUser: false,
+        uid,
+        userId: uid,
+        email: canonMatch?.email || cachedGoogleUser.identifier,
+        displayName: fsService.resolveBestRealUserName(
+          [canonMatch?.name, savedKyc?.fullName, cachedGoogleUser.name],
+          canonMatch?.email || cachedGoogleUser.identifier
+        ),
+        bearerToken: storage.getSavedTokenForUid(uid),
+        isFirebaseUser: Boolean(auth.currentUser),
         isDemoGuest: false,
       };
     }
     return null;
-  }, [firebaseUser, resolvedCanonicalUid, canonicalUser, backendSession, guestProfile, isAuthLoading, cachedGoogleUser]);
+  }, [firebaseUser, resolvedCanonicalUid, canonicalUser, backendSession, guestProfile, isAuthLoading, isSessionUnlocked, cachedGoogleUser]);
 
   useEffect(() => {
     adminApi.setApiBearerToken(activeSession?.bearerToken || null);
@@ -737,6 +744,21 @@ export const App: React.FC = () => {
           onGoogleFirebaseSuccess={({ uid, name, email, kycData }) => {
             setAdminBlockedNotice(null);
             if (email) storage.mapEmailToUid(email, uid);
+            storage.saveLastSavedGoogleAccount({ uid, name, email });
+            fsService.setCanonicalSessionMapping(
+              uid,
+              Array.from(new Set([uid, ...(auth.currentUser?.uid ? [auth.currentUser.uid] : [])]))
+            );
+            setCanonicalUser({
+              uid,
+              name,
+              email,
+              walletBalance: canonicalUser?.uid === uid ? canonicalUser.walletBalance : 0,
+              balancePKR: canonicalUser?.uid === uid ? canonicalUser.balancePKR : 0,
+              isVerified: true,
+              role: canonicalUser?.uid === uid ? canonicalUser.role : 'user',
+              referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
+            });
             if (kycData) {
               setPendingKycData(kycData);
             }
@@ -1191,10 +1213,13 @@ export const App: React.FC = () => {
               onSelectPlatformGroup={promote.setSelectedPlatformGroup}
               selectedType={promote.selectedType}
               onSelectType={promote.selectCampaignType}
+              watchDurationSeconds={promote.watchDurationSeconds}
+              onSelectWatchDuration={promote.selectWatchDuration}
               resolvePlan={promote.resolvePlan}
               activePlanConfig={promote.activePlanConfig}
               targetUrl={promote.targetUrl}
               onTargetUrlChange={promote.setTargetUrl}
+              onTargetUrlPaste={promote.handleTargetUrlPaste}
               targetUrls={promote.targetUrls}
               onTargetUrlAtChange={promote.updateTargetUrlAt}
               onAddTargetUrl={promote.addTargetUrlInput}

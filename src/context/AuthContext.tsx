@@ -213,6 +213,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (currentFb && currentFb.emailVerified) {
         resolvedUid = await syncFirebaseUserToFirestore(currentFb);
         if (resolvedUid) setResolvedCanonicalUid(resolvedUid);
+      } else if (params.uid && !params.uid.startsWith('guest_')) {
+        setResolvedCanonicalUid(params.uid);
       }
       const deviceId = storage.getOrCreateDeviceId();
       await adminApi.syncAdminUserPresence({
@@ -269,7 +271,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           } else {
             const canonical = resolveActiveCanonicalUid();
             const stored = storage.getBackendAuthSession();
-            const fallbackUid = canonical || stored?.userId || null;
+            const storedUser = storage.getUser();
+            const fallbackUid =
+              canonical ||
+              stored?.userId ||
+              (storedUser?.userId && !storedUser.userId.startsWith('guest_') ? storedUser.userId : null) ||
+              null;
             if (fallbackUid) {
               setResolvedCanonicalUid(fallbackUid);
             } else {
@@ -288,10 +295,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
+  const targetCanonicalUid =
+    resolvedCanonicalUid ||
+    firebaseUser?.uid ||
+    (canonicalUser?.uid && !canonicalUser.uid.startsWith('guest_') ? canonicalUser.uid : null);
+
   // Live canonical account listener across users/{uid}, userAccounts/{uid}, and userWallets/{uid}
   // Computes active walletBalance = Math.max(...) in memory without client-side balance writes
   useEffect(() => {
-    const targetUid = resolvedCanonicalUid || firebaseUser?.uid || null;
+    const targetUid = targetCanonicalUid;
     if (!targetUid || isAuthLoading) return;
 
     let cancelled = false;
@@ -334,6 +346,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const bestRole = safeStr(uRaw?.role || aRaw?.role || backendSess?.role, 'user');
       const bestPhoto = safeStr(uRaw?.photoURL || firebaseUser?.photoURL) || undefined;
 
+      const referredBy = safeStr(uRaw?.referredBy || aRaw?.referredBy || wRaw?.referredBy) || undefined;
+      const referredByUid =
+        safeStr(uRaw?.referredByUid || aRaw?.referredByUid || wRaw?.referredByUid) || undefined;
+      const referrerUid =
+        safeStr(uRaw?.referrerUid || aRaw?.referrerUid || wRaw?.referrerUid) || undefined;
+      const referrerCode =
+        safeStr(uRaw?.referrerCode || aRaw?.referrerCode || wRaw?.referrerCode) || undefined;
+      const referralCode =
+        safeStr(uRaw?.referralCode || aRaw?.referralCode || wRaw?.referralCode) ||
+        `BOSS-${targetUid.slice(-6).toUpperCase()}`;
+
       setCanonicalUser((prev) => {
         const nextBal =
           prev && prev.uid === targetUid ? Math.max(maxBal, prev.balancePKR) : maxBal;
@@ -346,6 +369,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           isVerified: true,
           role: bestRole,
           photoURL: bestPhoto,
+          referredBy,
+          referredByUid,
+          referrerUid,
+          referrerCode,
+          referralCode,
         };
       });
     };
@@ -395,7 +423,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cancelled = true;
       unsubs.forEach((u) => u());
     };
-  }, [resolvedCanonicalUid, firebaseUser?.uid, firebaseUser?.email, firebaseUser?.displayName, firebaseUser?.photoURL, isAuthLoading]);
+  }, [targetCanonicalUid, firebaseUser?.uid, firebaseUser?.email, firebaseUser?.displayName, firebaseUser?.photoURL, isAuthLoading]);
 
   // Secondary 1-click Google One-Tap (gsi/client) on Web & Electron over HTTPS when signed out
   useEffect(() => {

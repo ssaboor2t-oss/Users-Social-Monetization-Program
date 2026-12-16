@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff, Fingerprint, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
+import { Fingerprint, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
 import { sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
 
@@ -18,14 +18,8 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
   onClose,
   onSaved,
 }) => {
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [quickPin, setQuickPin] = useState('');
   const [hasExistingPin, setHasExistingPin] = useState(() => storage.hasQuickPin(userId));
-  const [hasExistingPassword, setHasExistingPassword] = useState(() =>
-    storage.hasSecurityPassword(userId)
-  );
   const [fingerprintEnabled, setFingerprintEnabled] = useState(() =>
     storage.isFingerprintEnabled(userId)
   );
@@ -127,37 +121,6 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
     setHasExistingPin(false);
     setQuickPin('');
     setInfoMsg('4-Digit Quick PIN remove kar diya gaya.');
-  };
-
-  const handleSavePassword = async () => {
-    const trimmed = password.trim();
-    if (trimmed.length < 4) {
-      setErrorMsg('Password kam az kam 4 characters ka hona chahiye.');
-      return;
-    }
-    if (trimmed !== confirmPassword.trim()) {
-      setErrorMsg('Dono passwords match nahi kar rahe.');
-      return;
-    }
-    await storage.saveSecurityPassword(userId, trimmed);
-    const cleanEmail = userEmail.trim().toLowerCase();
-    if (cleanEmail) {
-      const shadowUid = `usr_${(await sha256String(cleanEmail)).slice(0, 20)}`;
-      storage.syncBiometricAndSecurityCredentials(userId, shadowUid);
-      const mappedUid = storage.findUidByEmail(cleanEmail);
-      if (mappedUid) storage.syncBiometricAndSecurityCredentials(userId, mappedUid);
-    }
-    setHasExistingPassword(true);
-    onSaved('App Login Password save ho gaya!');
-    onClose();
-  };
-
-  const handleRemovePassword = () => {
-    storage.clearSecurityPassword(userId);
-    setHasExistingPassword(false);
-    setPassword('');
-    setConfirmPassword('');
-    onSaved('App Login Password remove kar diya gaya.');
   };
 
   return (
@@ -278,67 +241,25 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
             )}
           </div>
 
+          {errorMsg && (
+            <p className="text-xs font-semibold text-red-300 bg-red-500/10 border border-red-400/40 rounded-xl p-2.5">
+              {errorMsg}
+            </p>
+          )}
+
           {infoMsg && (
             <p className="text-xs font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-400/40 rounded-xl p-2.5">
               {infoMsg}
             </p>
           )}
 
-          {/* App Password Section */}
-          <div className="space-y-3 pt-1">
-            <p className="text-xs font-bold text-white">
-              {hasExistingPassword ? 'Login Password Update Karein' : 'Naya Login Password Set Karein'}
-            </p>
-            <div className="relative">
-              <input
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  setErrorMsg(null);
-                }}
-                placeholder="Password (Min 4 characters)"
-                className="w-full h-11 px-3.5 pr-10 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-sm text-white"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((s) => !s)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-            <input
-              type={showPassword ? 'text' : 'password'}
-              value={confirmPassword}
-              onChange={(e) => {
-                setConfirmPassword(e.target.value);
-                setErrorMsg(null);
-              }}
-              placeholder="Confirm Password"
-              className="w-full h-11 px-3.5 rounded-xl bg-[#020617] border border-[#334155] focus:border-emerald-400 outline-none text-sm text-white"
-            />
-
-            {errorMsg && <p className="text-xs font-semibold text-red-400">{errorMsg}</p>}
-
-            <button
-              type="button"
-              onClick={() => void handleSavePassword()}
-              className="w-full h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-sm transition cursor-pointer"
-            >
-              {hasExistingPassword ? 'Update Password' : 'Save Password'}
-            </button>
-
-            {hasExistingPassword && (
-              <button
-                type="button"
-                onClick={handleRemovePassword}
-                className="w-full h-10 rounded-xl border border-red-400/60 text-red-400 hover:bg-red-400/10 font-bold text-xs transition cursor-pointer"
-              >
-                Remove Password
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full h-11 rounded-xl bg-[#1E293B] hover:bg-[#334155] text-slate-200 font-extrabold text-xs transition cursor-pointer"
+          >
+            Done
+          </button>
         </div>
       </div>
     </div>

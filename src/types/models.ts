@@ -595,6 +595,7 @@ export interface ClientCampaign {
   goldenCardQuotaUsedPkr?: number;
   voucherDiscountPkr?: number;
   paidViaWallet?: boolean;
+  durationSeconds?: number;
 }
 
 export function isAdminGiftCampaignDisplay(c: ClientCampaign): boolean {
@@ -1124,6 +1125,347 @@ export function pickRandomTargetUrl(
   return pool[idx] || fallbackUrl;
 }
 
+export const VIDEO_WATCH_DURATION_OPTIONS = [30, 60, 120] as const;
+export type VideoWatchDurationSeconds = (typeof VIDEO_WATCH_DURATION_OPTIONS)[number];
+
+export function supportsVideoWatchDurationSelection(
+  typeOrServiceId?: string | Pick<CampaignTypeConfig, 'id' | 'serviceId' | 'platformGroup'> | null
+): boolean {
+  if (!typeOrServiceId) return false;
+  const idStr =
+    typeof typeOrServiceId === 'string'
+      ? typeOrServiceId
+      : `${typeOrServiceId.id} ${typeOrServiceId.serviceId}`;
+  const lower = idStr.toLowerCase().trim();
+  if (
+    lower.includes('yt-views') ||
+    lower.includes('yt_views') ||
+    lower.includes('yt-watch') ||
+    lower.includes('yt-combo') ||
+    lower.includes('yt_combo') ||
+    lower.includes('tt-views') ||
+    lower.includes('tt_views') ||
+    lower.includes('tt-combo') ||
+    lower.includes('tt_combo') ||
+    lower.includes('ig-reels') ||
+    lower.includes('ig_reels') ||
+    lower.includes('ig-combo') ||
+    lower.includes('ig_combo') ||
+    lower.includes('fb-views') ||
+    lower.includes('fb_views') ||
+    lower.includes('fb-combo') ||
+    lower.includes('fb_combo')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function getDefaultWatchDurationSeconds(
+  serviceId?: string | null
+): VideoWatchDurationSeconds {
+  const lower = (serviceId || '').toLowerCase();
+  if (lower.includes('120')) return 120;
+  if (lower.includes('60') || lower.includes('fb-views')) return 60;
+  return 30;
+}
+
+export interface DetectedUrlPlatform {
+  taskCategory: TaskCategory;
+  platformGroup: ServicePlatformGroup;
+  recommendedTypeId: string;
+  platformLabel: string;
+  tabLabel: string;
+  isExplicitDomain: boolean;
+  youtubeKind?: 'video' | 'channel';
+}
+
+function parseCandidateUrl(rawUrl: string): URL | null {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed || trimmed.length < 4 || /\s/.test(trimmed)) return null;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || !host.includes('.')) return null;
+    const parts = host.split('.');
+    const tld = parts[parts.length - 1] || '';
+    if (tld.length < 2) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function detectPlatformFromUrl(rawUrl: string): DetectedUrlPlatform | null {
+  const parsed = parseCandidateUrl(rawUrl);
+  if (!parsed) return null;
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  const path = parsed.pathname.toLowerCase();
+  const fullLower = parsed.href.toLowerCase();
+
+  // 1 & 2. YouTube (YT Long Watch vs YT Subscribe)
+  if (
+    host === 'youtu.be' ||
+    host === 'youtube.com' ||
+    host.endsWith('.youtube.com') ||
+    host === 'youtube-nocookie.com' ||
+    host.endsWith('.youtube-nocookie.com')
+  ) {
+    const isVideo =
+      host === 'youtu.be' ||
+      path.startsWith('/watch') ||
+      path.startsWith('/shorts') ||
+      path.startsWith('/live') ||
+      path.startsWith('/embed') ||
+      parsed.searchParams.has('v');
+    const isChannel =
+      !isVideo &&
+      (path.startsWith('/@') ||
+        path.startsWith('/channel/') ||
+        path.startsWith('/c/') ||
+        path.startsWith('/user/') ||
+        parsed.searchParams.has('sub_confirmation'));
+    if (isChannel) {
+      return {
+        taskCategory: TaskCategory.YOUTUBE_SUBSCRIBE,
+        platformGroup: ServicePlatformGroup.YOUTUBE,
+        recommendedTypeId: 'YT_SUBSCRIBERS',
+        platformLabel: 'YouTube Channel',
+        tabLabel: 'YT Subscribe',
+        isExplicitDomain: true,
+        youtubeKind: 'channel',
+      };
+    }
+    return {
+      taskCategory: TaskCategory.YOUTUBE_VIDEO,
+      platformGroup: ServicePlatformGroup.YOUTUBE,
+      recommendedTypeId: 'YT_VIEWS_60S',
+      platformLabel: 'YouTube Video',
+      tabLabel: 'YT Long Watch',
+      isExplicitDomain: true,
+      youtubeKind: isVideo ? 'video' : undefined,
+    };
+  }
+
+  // 3. TikTok
+  if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
+    const isVideo =
+      host === 'vm.tiktok.com' ||
+      host === 'vt.tiktok.com' ||
+      path.includes('/video/') ||
+      path.includes('/photo/') ||
+      path.includes('/t/');
+    return {
+      taskCategory: TaskCategory.TIKTOK,
+      platformGroup: ServicePlatformGroup.TIKTOK,
+      recommendedTypeId: isVideo ? 'TT_VIEWS_30S' : 'TT_FOLLOWERS',
+      platformLabel: 'TikTok',
+      tabLabel: 'TikTok',
+      isExplicitDomain: true,
+    };
+  }
+
+  // 4. Instagram
+  if (
+    host === 'instagram.com' ||
+    host.endsWith('.instagram.com') ||
+    host === 'instagr.am'
+  ) {
+    const isReelOrPost =
+      path.includes('/reel') || path.includes('/p/') || path.includes('/tv/');
+    return {
+      taskCategory: TaskCategory.INSTAGRAM,
+      platformGroup: ServicePlatformGroup.INSTAGRAM,
+      recommendedTypeId: isReelOrPost ? 'IG_REELS_30S' : 'IG_FOLLOWERS',
+      platformLabel: 'Instagram',
+      tabLabel: 'Instagram',
+      isExplicitDomain: true,
+    };
+  }
+
+  // 5. Facebook
+  if (
+    host === 'facebook.com' ||
+    host.endsWith('.facebook.com') ||
+    host === 'fb.watch' ||
+    host === 'fb.com' ||
+    host.endsWith('.fb.com') ||
+    host === 'fb.gg'
+  ) {
+    const isVideo =
+      host === 'fb.watch' ||
+      path.includes('/watch') ||
+      path.includes('/reel') ||
+      path.includes('/videos/') ||
+      path.includes('/share/v/') ||
+      parsed.searchParams.has('v');
+    return {
+      taskCategory: TaskCategory.FACEBOOK,
+      platformGroup: ServicePlatformGroup.FACEBOOK,
+      recommendedTypeId: isVideo ? 'FB_VIEWS_60S' : 'FB_FOLLOWERS',
+      platformLabel: 'Facebook',
+      tabLabel: 'Facebook',
+      isExplicitDomain: true,
+    };
+  }
+
+  // 6 & 7. Play Store Testing (15 Testers) vs App Installs
+  if (host === 'play.google.com') {
+    const isTesting =
+      path.includes('/apps/testing') ||
+      parsed.searchParams.has('testing') ||
+      fullLower.includes('/apps/testing');
+    if (isTesting) {
+      return {
+        taskCategory: TaskCategory.PLAY_STORE_TESTER,
+        platformGroup: ServicePlatformGroup.PLAY_STORE_TESTING,
+        recommendedTypeId: 'PLAY_STORE_LAUNCH',
+        platformLabel: 'Play Store Closed Testing',
+        tabLabel: '15 Testers Pack',
+        isExplicitDomain: true,
+      };
+    }
+    return {
+      taskCategory: TaskCategory.APP_DOWNLOAD,
+      platformGroup: ServicePlatformGroup.APP_DOWNLOADS,
+      recommendedTypeId: 'APP_INSTALL_NORMAL',
+      platformLabel: 'Google Play App',
+      tabLabel: 'App Installs',
+      isExplicitDomain: true,
+    };
+  }
+
+  if (
+    host === 'apps.apple.com' ||
+    host.endsWith('.apps.apple.com') ||
+    host === 'appgallery.huawei.com' ||
+    host === 'apkpure.com' ||
+    host.endsWith('.apkpure.com') ||
+    host === 'apkcombo.com' ||
+    host === 'uptodown.com' ||
+    host.endsWith('.uptodown.com')
+  ) {
+    return {
+      taskCategory: TaskCategory.APP_DOWNLOAD,
+      platformGroup: ServicePlatformGroup.APP_DOWNLOADS,
+      recommendedTypeId: 'APP_INSTALL_NORMAL',
+      platformLabel: 'App Store / APK',
+      tabLabel: 'App Installs',
+      isExplicitDomain: true,
+    };
+  }
+
+  // 8. WhatsApp Follow
+  if (
+    host === 'whatsapp.com' ||
+    host.endsWith('.whatsapp.com') ||
+    host === 'wa.me'
+  ) {
+    return {
+      taskCategory: TaskCategory.WHATSAPP,
+      platformGroup: ServicePlatformGroup.WHATSAPP_CHANNEL,
+      recommendedTypeId: 'WHATSAPP_CHANNEL',
+      platformLabel: 'WhatsApp Channel',
+      tabLabel: 'WhatsApp Follow',
+      isExplicitDomain: true,
+    };
+  }
+
+  // 9. Google Maps Review
+  if (
+    host.startsWith('maps.google.') ||
+    host === 'maps.app.goo.gl' ||
+    (host === 'goo.gl' && path.startsWith('/maps')) ||
+    ((host === 'google.com' || host.includes('.google.')) &&
+      (path.startsWith('/maps') || parsed.searchParams.has('cid') || fullLower.includes('/maps/')))
+  ) {
+    return {
+      taskCategory: TaskCategory.GOOGLE_MAPS,
+      platformGroup: ServicePlatformGroup.GOOGLE_MAPS,
+      recommendedTypeId: 'GOOGLE_MAPS_REVIEW',
+      platformLabel: 'Google Maps',
+      tabLabel: 'Maps Review',
+      isExplicitDomain: true,
+    };
+  }
+
+  // 10. Trustpilot
+  if (host === 'trustpilot.com' || host.endsWith('.trustpilot.com')) {
+    return {
+      taskCategory: TaskCategory.TRUSTPILOT,
+      platformGroup: ServicePlatformGroup.TRUSTPILOT,
+      recommendedTypeId: 'TRUSTPILOT_REVIEWS',
+      platformLabel: 'Trustpilot',
+      tabLabel: 'Trustpilot',
+      isExplicitDomain: true,
+    };
+  }
+
+  // 11. Search CTR (any other valid HTTP/HTTPS website domain)
+  return {
+    taskCategory: TaskCategory.GOOGLE_CTR,
+    platformGroup: ServicePlatformGroup.GOOGLE_SEARCH_CTR,
+    recommendedTypeId: 'GOOGLE_SEARCH_CTR',
+    platformLabel: 'Website / Search CTR',
+    tabLabel: 'Search CTR',
+    isExplicitDomain: false,
+  };
+}
+
+export function validateUrlMatchesCampaignType(
+  rawUrl: string,
+  campaignType: CampaignTypeConfig
+): { valid: boolean; reason?: string; detected?: DetectedUrlPlatform } {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    return { valid: false, reason: 'Please enter a valid target link / URL.' };
+  }
+  const detected = detectPlatformFromUrl(trimmed);
+  if (!detected) {
+    return {
+      valid: false,
+      reason: 'Invalid URL — mukammal website ya app link darj karein (e.g. https://...)',
+    };
+  }
+  if (campaignType.platformGroup === ServicePlatformGroup.BANNER_ADS) {
+    return { valid: true, detected };
+  }
+  if (detected.platformGroup !== campaignType.platformGroup) {
+    return {
+      valid: false,
+      detected,
+      reason: `Yeh ${detected.platformLabel} ka link hai — isay "${SERVICE_PLATFORM_LABELS[campaignType.platformGroup]}" package mein submit nahi kiya ja sakta. Sahih tab "${detected.tabLabel}" select karein.`,
+    };
+  }
+  if (
+    campaignType.id === 'YT_SUBSCRIBERS' &&
+    detected.youtubeKind === 'video'
+  ) {
+    return {
+      valid: false,
+      detected,
+      reason:
+        'Yeh YouTube Video link hai — Subscribers ke liye YouTube Channel link (/@channel) darj karein ya "YT Long Watch" select karein.',
+    };
+  }
+  if (
+    (campaignType.id === 'YT_VIEWS_30S' ||
+      campaignType.id === 'YT_VIEWS_60S' ||
+      campaignType.id === 'YT_VIEWS_120S') &&
+    detected.youtubeKind === 'channel'
+  ) {
+    return {
+      valid: false,
+      detected,
+      reason:
+        'Yeh YouTube Channel link hai — Views ke liye Video/Shorts link darj karein ya "YT Subscribe" select karein.',
+    };
+  }
+  return { valid: true, detected };
+}
+
 const SERVICE_ID_ALIAS_GROUPS: readonly (readonly string[])[] = [
   // YouTube 30s / Shorts / Video Views
   [
@@ -1528,7 +1870,7 @@ export const DEFAULT_RELEASE_LINKS: ReleaseLinksConfig = {
   windowsExeUrl:
     'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/latest/download/BossSocial-Setup.exe',
   webAppUrl: 'https://users-social-monetization-program-ebon.vercel.app',
-  version: '2.1.0',
+  version: '2.1.1',
   forceOtaRefreshAt: null,
   releaseNotes: 'Over-The-Air Zero-Reinstall updates enabled for Web, Android & Windows.',
 };
