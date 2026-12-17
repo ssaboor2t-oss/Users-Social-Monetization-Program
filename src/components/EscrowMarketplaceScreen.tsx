@@ -1959,10 +1959,14 @@ interface CreateListingDraft {
   deliveryTouched: boolean;
   previewUrl: string;
   description: string;
-  proofImage: string;
-  proofName: string;
+  images: string[];
+  imageNames: string[];
+  proofImage?: string;
+  proofName?: string;
   legalConfirmed: boolean;
 }
+
+const MAX_LISTING_PHOTOS = 5;
 
 const CreateListingModal: React.FC<{
   defaultPhysical?: boolean;
@@ -1992,10 +1996,21 @@ const CreateListingModal: React.FC<{
   const [deliveryTouched, setDeliveryTouched] = useState(() => Boolean(savedDraft?.deliveryTouched));
   const [previewUrl, setPreviewUrl] = useState(() => savedDraft?.previewUrl ?? '');
   const [description, setDescription] = useState(() => savedDraft?.description ?? '');
-  const [proofImage, setProofImage] = useState<string>(() => savedDraft?.proofImage ?? '');
-  const [proofName, setProofName] = useState<string>(() => savedDraft?.proofName ?? '');
+  const [images, setImages] = useState<string[]>(() => {
+    if (Array.isArray(savedDraft?.images) && savedDraft.images.length > 0) {
+      return savedDraft.images.slice(0, MAX_LISTING_PHOTOS);
+    }
+    return savedDraft?.proofImage ? [savedDraft.proofImage] : [];
+  });
+  const [imageNames, setImageNames] = useState<string[]>(() => {
+    if (Array.isArray(savedDraft?.imageNames) && savedDraft.imageNames.length > 0) {
+      return savedDraft.imageNames.slice(0, MAX_LISTING_PHOTOS);
+    }
+    return savedDraft?.proofName ? [savedDraft.proofName] : [];
+  });
   const [legalConfirmed, setLegalConfirmed] = useState(() => Boolean(savedDraft?.legalConfirmed));
   const [error, setError] = useState<string | null>(null);
+  const [compressingPhotos, setCompressingPhotos] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const flushDraft = () => {
@@ -2010,8 +2025,8 @@ const CreateListingModal: React.FC<{
       deliveryTouched,
       previewUrl,
       description,
-      proofImage,
-      proofName,
+      images,
+      imageNames,
       legalConfirmed,
     });
   };
@@ -2044,18 +2059,41 @@ const CreateListingModal: React.FC<{
   };
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const selectedFiles = Array.from(e.target.files ?? []);
+    if (selectedFiles.length === 0) return;
+    const remainingSlots = MAX_LISTING_PHOTOS - images.length;
+    if (remainingSlots <= 0) {
+      setError('Maximum 5 photos hi upload ki ja sakti hain.');
+      e.target.value = '';
+      return;
+    }
+    const filesToProcess = selectedFiles.slice(0, remainingSlots);
+    setCompressingPhotos(true);
+    setError(null);
     try {
-      const dataUrl = await fileToCompressedDataUrl(file);
-      setProofImage(dataUrl);
-      setProofName(file.name);
-      setError(null);
+      const nextUrls: string[] = [];
+      const nextNames: string[] = [];
+      for (const file of filesToProcess) {
+        const dataUrl = await fileToCompressedDataUrl(file, 800, 0.72, 62 * 1024, 'image/jpeg');
+        nextUrls.push(dataUrl);
+        nextNames.push(file.name);
+      }
+      setImages((prev) => [...prev, ...nextUrls].slice(0, MAX_LISTING_PHOTOS));
+      setImageNames((prev) => [...prev, ...nextNames].slice(0, MAX_LISTING_PHOTOS));
+      if (selectedFiles.length > remainingSlots) {
+        setError(`Sirf pehli ${remainingSlots} mazeed photo(s) add ki gayi (max 5 allowed).`);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load screenshot.');
+      setError(err instanceof Error ? err.message : 'Failed to compress selected photo(s).');
     } finally {
+      setCompressingPhotos(false);
       e.target.value = '';
     }
+  };
+
+  const removePhotoAt = (idx: number) => {
+    setImages((prev) => prev.filter((_, i) => i !== idx));
+    setImageNames((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const handleSubmit = async () => {
@@ -2075,8 +2113,8 @@ const CreateListingModal: React.FC<{
       setError('Please enter item description & details (min 10 characters).');
       return;
     }
-    if (!proofImage) {
-      setError('Ownership / Item proof screenshot is required.');
+    if (images.length < 1) {
+      setError('Kam az kam 1 item photo / proof screenshot upload karna zaroori hai.');
       return;
     }
     if (!legalConfirmed) {
@@ -2096,7 +2134,8 @@ const CreateListingModal: React.FC<{
         deliveryTimeHours,
         previewUrl: previewUrl.trim() || undefined,
         description,
-        proofImageUrl: proofImage,
+        proofImageUrl: images[0],
+        images,
         sellerName,
         sellerEmail,
         sellerFeePct,
@@ -2104,7 +2143,7 @@ const CreateListingModal: React.FC<{
       clearSessionDraft(CREATE_LISTING_DRAFT_KEY);
       onCreated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create listing.');
+      setError(err instanceof Error ? err.message : String(err) || 'Failed to create listing.');
     } finally {
       setSubmitting(false);
     }
@@ -2286,41 +2325,56 @@ const CreateListingModal: React.FC<{
           </div>
 
           <div>
-            <label className="block font-bold text-slate-300 mb-1">
-              {isPhysical ? 'Item Real Photo Proof *' : 'Ownership / Item Proof Screenshot *'}
-            </label>
-            <label className="w-full h-10 rounded-xl bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-white font-bold flex items-center justify-center gap-2 cursor-pointer">
-              <ImagePlus className="w-4 h-4 text-emerald-400" />
-              {proofName
-                ? `Uploaded: ${proofName}`
-                : isPhysical
-                  ? 'Upload Item Photo Proof'
-                  : 'Upload Ownership Proof Screenshot'}
-              <input
-                type="file"
-                accept="image/*"
-                onClick={flushDraft}
-                onChange={(e) => void handleFile(e)}
-                className="hidden"
-              />
-            </label>
-            {proofImage && (
-              <div className="mt-2 rounded-xl bg-black border border-emerald-400/35 p-2 flex items-center justify-between gap-2">
-                <img
-                  src={proofImage}
-                  alt="Proof preview"
-                  className="h-24 w-auto max-w-[200px] object-contain rounded-lg bg-black"
+            <div className="flex items-center justify-between mb-1">
+              <label className="block font-bold text-slate-300">
+                {isPhysical ? 'Item Real Photos (1 to 5 Photos) *' : 'Ownership / Item Proof Photos (1 to 5 Photos) *'}
+              </label>
+              <span className="text-[10px] font-mono font-bold text-emerald-300">
+                {images.length}/{MAX_LISTING_PHOTOS}
+              </span>
+            </div>
+            {images.length < MAX_LISTING_PHOTOS && (
+              <label className="w-full h-10 rounded-xl bg-[#1E293B] border border-[#334155] hover:border-emerald-400/60 text-white font-bold flex items-center justify-center gap-2 cursor-pointer">
+                <ImagePlus className="w-4 h-4 text-emerald-400" />
+                {compressingPhotos
+                  ? 'Compressing photo(s)...'
+                  : images.length > 0
+                    ? `Add More Photos (${MAX_LISTING_PHOTOS - images.length} remaining)`
+                    : isPhysical
+                      ? 'Upload Item Photos (1–5)'
+                      : 'Upload Proof Photos (1–5)'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  disabled={compressingPhotos}
+                  onClick={flushDraft}
+                  onChange={(e) => void handleFile(e)}
+                  className="hidden"
                 />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProofImage('');
-                    setProofName('');
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-bold cursor-pointer"
-                >
-                  Remove
-                </button>
+              </label>
+            )}
+            {images.length > 0 && (
+              <div className="mt-2 grid grid-cols-3 sm:grid-cols-5 gap-2">
+                {images.map((imgSrc, idx) => (
+                  <div
+                    key={`${idx}_${imgSrc.slice(-16)}`}
+                    className="relative rounded-xl bg-black border border-emerald-400/35 p-1 flex flex-col items-center justify-center"
+                  >
+                    <img
+                      src={imgSrc}
+                      alt={imageNames[idx] || `Photo ${idx + 1}`}
+                      className="h-20 w-full object-cover rounded-lg bg-black"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removePhotoAt(idx)}
+                      className="mt-1 w-full py-0.5 rounded-md bg-white/10 hover:bg-red-500/30 text-slate-200 text-[9px] font-bold cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -2361,7 +2415,7 @@ const CreateListingModal: React.FC<{
           </button>
           <button
             type="button"
-            disabled={submitting || !legalConfirmed}
+            disabled={submitting || compressingPhotos || !legalConfirmed}
             onClick={() => void handleSubmit()}
             className="flex-1 py-2 px-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 disabled:cursor-not-allowed text-[#020617] font-extrabold text-xs cursor-pointer"
           >

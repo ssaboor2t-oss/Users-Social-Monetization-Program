@@ -1412,7 +1412,6 @@ export function useEarnDashboard(params: {
           ...prev,
           isSuspended: account?.isSuspended === true,
           balancePkr: Math.max(
-            prev.balancePkr,
             accountDocBalRef.current,
             walletDocBalRef.current
           ),
@@ -2613,15 +2612,6 @@ export function useEarnDashboard(params: {
         depositVerified: true,
       };
 
-      setWalletState((current) => ({
-        ...current,
-        balancePkr: roundPkr(current.balancePkr - amount),
-        pendingWithdrawal: req,
-        withdrawalHistory: [req, ...current.withdrawalHistory],
-      }));
-      setShowWithdrawalDialog(false);
-      setToastMessage('Withdrawal submit ho gaya! Paisa 24 ghante mein release hoga.');
-
       const resolvedUid = userId || storage.getUser()?.userId || 'user_id';
       const resolvedName = userName || storage.getUser()?.name || cleanAccTitle;
       const resolvedEmail = userEmail || storage.getUser()?.identifier || 'earner@gmail.com';
@@ -2637,24 +2627,31 @@ export function useEarnDashboard(params: {
             userName: resolvedName,
             userEmail: resolvedEmail,
           });
+          setWalletState((current) => ({
+            ...current,
+            balancePkr: Math.max(0, roundPkr(current.balancePkr - amount)),
+            pendingWithdrawal: req,
+            withdrawalHistory: [req, ...current.withdrawalHistory],
+          }));
+          setShowWithdrawalDialog(false);
+          setToastMessage('Withdrawal submit ho gaya! Paisa 24 ghante mein release hoga.');
           void refreshUserPayouts(true);
         } catch (err) {
-          // Roll back optimistic deduction if Firestore atomic batch failed
-          setWalletState((current) => {
-            const remainingHistory = current.withdrawalHistory.filter((item) => item.id !== req.id);
-            return {
-              ...current,
-              balancePkr: roundPkr(current.balancePkr + amount),
-              withdrawalHistory: remainingHistory,
-              pendingWithdrawal:
-                remainingHistory.find((p) => p.status === WithdrawalStatus.PROCESSING) || null,
-            };
-          });
           const msg = err instanceof Error ? err.message : 'Withdrawal failed. Dobara koshish karein.';
           setToastMessage(`Withdrawal failed: ${msg}`);
+          throw new Error(msg);
         }
         return;
       }
+
+      setWalletState((current) => ({
+        ...current,
+        balancePkr: Math.max(0, roundPkr(current.balancePkr - amount)),
+        pendingWithdrawal: req,
+        withdrawalHistory: [req, ...current.withdrawalHistory],
+      }));
+      setShowWithdrawalDialog(false);
+      setToastMessage('Withdrawal submit ho gaya! Paisa 24 ghante mein release hoga.');
 
       try {
         const serverPayout = await adminApi.submitPayoutApi({

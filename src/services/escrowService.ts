@@ -77,12 +77,18 @@ function normalizeEscrowCategory(raw: unknown): Exclude<EscrowCategory, EscrowCa
   return allowed.find((c) => c === s) ?? EscrowCategory.OTHER_CUSTOM;
 }
 
+function normalizeListingStatus(rawStatus: unknown): MarketplaceListingStatus {
+  const s = safeStr(rawStatus, 'pending_approval').trim().toUpperCase();
+  if (s === 'ACTIVE' || s === 'APPROVED' || s === 'LIVE') return 'ACTIVE';
+  if (s === 'SOLD') return 'SOLD';
+  if (s === 'REJECTED' || s === 'DECLINED') return 'REJECTED';
+  return 'PENDING_REVIEW';
+}
+
 function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceListing {
   const asking = safeNum(raw.askingPricePKR, 0);
   const breakdown = calculateEscrowBreakdown(asking);
-  const stRaw = safeStr(raw.status, 'PENDING_REVIEW').toUpperCase();
-  const status: MarketplaceListingStatus =
-    stRaw === 'ACTIVE' || stRaw === 'SOLD' || stRaw === 'REJECTED' ? stRaw : 'PENDING_REVIEW';
+  const status: MarketplaceListingStatus = normalizeListingStatus(raw.status);
   const isPhysical = Boolean(raw.isPhysical);
   const stockQuantity =
     typeof raw.stockQuantity === 'number' && Number.isFinite(raw.stockQuantity)
@@ -123,7 +129,7 @@ function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceL
 
   return {
     id,
-    sellerUid: safeStr(raw.sellerUid),
+    sellerUid: safeStr(raw.sellerUid || raw.sellerId || raw.ownerUid),
     sellerName: safeStr(raw.sellerName, 'Boss Seller'),
     sellerEmail: safeStr(raw.sellerEmail).toLowerCase(),
     category: normalizeEscrowCategory(raw.category),
@@ -276,38 +282,51 @@ export function observeMarketplaceListings(
   currentUid: string | null | undefined,
   onListings: (listings: MarketplaceListing[]) => void
 ): Unsubscribe {
-  const publicMap = new Map<string, MarketplaceListing>();
-  const mineMap = new Map<string, MarketplaceListing>();
+  const buckets = new Map<string, Map<string, MarketplaceListing>>();
 
   const emit = () => {
     const merged = new Map<string, MarketplaceListing>();
-    publicMap.forEach((v, k) => merged.set(k, v));
-    mineMap.forEach((v, k) => merged.set(k, v));
+    buckets.forEach((b) => b.forEach((v, k) => merged.set(k, v)));
     const list = Array.from(merged.values()).sort(
       (a, b) => b.createdAtMillis - a.createdAtMillis
     );
     onListings(list);
   };
 
-  const unsubs: Unsubscribe[] = [];
-
-  unsubs.push(
-    onSnapshot(
-      query(
-        collection(db, 'marketplaceListings'),
-        where('status', '==', 'ACTIVE'),
-        limit(25)
-      ),
+  const attachBucket = (key: string, qRef: ReturnType<typeof query>) => {
+    const bucket = new Map<string, MarketplaceListing>();
+    buckets.set(key, bucket);
+    return onSnapshot(
+      qRef,
       (snap) => {
-        publicMap.clear();
-        snap.docs.forEach((d) => publicMap.set(d.id, mapDocToListing(d.id, d.data())));
+        bucket.clear();
+        snap.docs.forEach((d) => bucket.set(d.id, mapDocToListing(d.id, d.data() as Record<string, unknown>)));
         emit();
       },
       (err) => {
-        console.warn('marketplaceListings public observer error:', err);
+        console.warn(`listings observer (${key}) notice:`, err);
       }
-    )
-  );
+    );
+  };
+
+  const unsubs: Unsubscribe[] = [
+    attachBucket(
+      'escrow_public',
+      query(
+        collection(db, 'escrowListings'),
+        where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
+        limit(30)
+      )
+    ),
+    attachBucket(
+      'legacy_public',
+      query(
+        collection(db, 'marketplaceListings'),
+        where('status', 'in', ['ACTIVE', 'active', 'approved', 'APPROVED']),
+        limit(25)
+      )
+    ),
+  ];
 
   if (currentUid && isCloudUserVerified(currentUid)) {
     const queryUids = Array.from(
@@ -317,19 +336,17 @@ export function observeMarketplaceListings(
     );
     queryUids.forEach((qUid) => {
       unsubs.push(
-        onSnapshot(
-          query(
-            collection(db, 'marketplaceListings'),
-            where('sellerUid', '==', qUid),
-            limit(25)
-          ),
-          (snap) => {
-            snap.docs.forEach((d) => mineMap.set(d.id, mapDocToListing(d.id, d.data())));
-            emit();
-          },
-          (err) => {
-            console.warn('marketplaceListings seller observer error:', err);
-          }
+        attachBucket(
+          `escrow_sellerId_${qUid}`,
+          query(collection(db, 'escrowListings'), where('sellerId', '==', qUid), limit(25))
+        ),
+        attachBucket(
+          `escrow_sellerUid_${qUid}`,
+          query(collection(db, 'escrowListings'), where('sellerUid', '==', qUid), limit(25))
+        ),
+        attachBucket(
+          `legacy_sellerUid_${qUid}`,
+          query(collection(db, 'marketplaceListings'), where('sellerUid', '==', qUid), limit(25))
         )
       );
     });
@@ -347,7 +364,8 @@ export function observeMarketplaceListings(
 }
 
 /**
- * Creates a public listing in `marketplaceListings` with status `PENDING_REVIEW` until Admin approves.
+ * Creates a public listing directly in `escrowListings` with `sellerId: auth.uid`, `sellerUid: auth.uid`,
+ * `images` (1-5 compressed JPEGs), `imageUrl: images[0]`, and `status: 'pending_approval'`.
  */
 export async function createMarketplaceListing(params: {
   category: Exclude<EscrowCategory, EscrowCategory.ALL>;
@@ -365,7 +383,11 @@ export async function createMarketplaceListing(params: {
   sellerEmail: string;
   sellerFeePct?: number;
 }): Promise<string> {
-  const uid = requireSignedInUid();
+  const canonicalUid = requireSignedInUid();
+  const authUid = auth.currentUser?.uid;
+  if (!authUid) {
+    throw new Error('Please sign in with a verified Google account to post a listing.');
+  }
   const breakdown = calculateEscrowBreakdown(params.askingPricePKR, 5, params.sellerFeePct ?? 5);
   if (breakdown.askingPricePKR < 100) {
     throw new Error('Minimum listing asking price is Rs. 100 PKR.');
@@ -382,9 +404,9 @@ export async function createMarketplaceListing(params: {
 
   const normalizedImages = (Array.isArray(params.images) ? params.images : [])
     .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-    .map((item) => item.trim().slice(0, 180000))
+    .map((item) => item.trim().slice(0, 140000))
     .slice(0, 5);
-  const fallbackPrimary = (params.proofImageUrl || '').trim().slice(0, 700000);
+  const fallbackPrimary = (params.proofImageUrl || '').trim().slice(0, 140000);
   const finalImages =
     normalizedImages.length > 0
       ? normalizedImages
@@ -393,24 +415,29 @@ export async function createMarketplaceListing(params: {
         : [];
   const primaryImage = finalImages[0] || fallbackPrimary;
 
-  if (!primaryImage) {
-    throw new Error('Kam az kam 1 item photo upload karna zaroori hai.');
+  if (!primaryImage || finalImages.length === 0) {
+    throw new Error('Kam az kam 1 (aur zyada se zyada 5) item photos upload karna zaroori hai.');
+  }
+  if (finalImages.length > 5) {
+    throw new Error('Maximum 5 photos upload ki ja sakti hain.');
   }
   const totalImagesBytes = finalImages.reduce((acc, img) => acc + img.length, 0);
-  if (totalImagesBytes > 780000) {
+  if (totalImagesBytes > 550000) {
     throw new Error('Photos ka total size bohat zyada hai. Kam size wali photos upload karein.');
   }
 
   const listingId = `lst_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-  const cleanEmail = (params.sellerEmail || auth.currentUser?.email || '')
+  const cleanEmail = (auth.currentUser?.email || params.sellerEmail || '')
     .trim()
     .toLowerCase()
     .slice(0, 160);
   const cleanPreview = (params.previewUrl || '').trim().slice(0, 1000);
 
   const payload: Record<string, unknown> = {
-    sellerUid: uid,
-    sellerName: (params.sellerName || 'Boss Seller').trim().slice(0, 120),
+    sellerId: authUid,
+    sellerUid: authUid,
+    ownerUid: canonicalUid,
+    sellerName: (params.sellerName || auth.currentUser?.displayName || 'Boss Seller').trim().slice(0, 120),
     sellerEmail: cleanEmail,
     category: params.category,
     title: params.title.trim().slice(0, 140),
@@ -423,10 +450,10 @@ export async function createMarketplaceListing(params: {
     deliveryTimeHours: deliveryHours,
     deliveryTimeLabel: deliveryLabel,
     description: params.description.trim().slice(0, 1500),
-    proofImageUrl: primaryImage.slice(0, 700000),
-    imageUrl: primaryImage.slice(0, 700000),
     images: finalImages,
-    status: 'PENDING_REVIEW',
+    imageUrl: primaryImage,
+    proofImageUrl: primaryImage,
+    status: 'pending_approval',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -435,17 +462,32 @@ export async function createMarketplaceListing(params: {
   }
 
   try {
-    await setDoc(doc(db, 'marketplaceListings', listingId), payload);
+    await setDoc(doc(db, 'escrowListings', listingId), payload);
     return listingId;
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `marketplaceListings/${listingId}`, false);
+    handleFirestoreError(err, OperationType.CREATE, `escrowListings/${listingId}`, false);
     const e = err as { code?: string; message?: string } | null;
     throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
   }
 }
 
+async function resolveListingDocRef(listingId: string) {
+  const escrowRef = doc(db, 'escrowListings', listingId);
+  try {
+    const escrowSnap = await getDoc(escrowRef);
+    if (escrowSnap.exists()) {
+      return { ref: escrowRef, snap: escrowSnap, col: 'escrowListings' as const };
+    }
+  } catch {
+    // fallback to legacy marketplaceListings
+  }
+  const legacyRef = doc(db, 'marketplaceListings', listingId);
+  const legacySnap = await getDoc(legacyRef);
+  return { ref: legacyRef, snap: legacySnap, col: 'marketplaceListings' as const };
+}
+
 /**
- * Seller updates `stockQuantity` on their own listing. Restocking a SOLD listing > 0 restores ACTIVE status.
+ * Seller updates `stockQuantity` on their own listing. Restocking a SOLD listing > 0 restores active status.
  */
 export async function updateMarketplaceListingStock(
   listingId: string,
@@ -456,22 +498,22 @@ export async function updateMarketplaceListingStock(
   if (!Number.isFinite(clampedStock) || clampedStock < 0 || clampedStock > 10000) {
     throw new Error('Stock quantity 0 se 10,000 ke darmiyan honi chahiye.');
   }
-  const ref = doc(db, 'marketplaceListings', listingId);
-  const snap = await getDoc(ref);
+  const { ref, snap, col } = await resolveListingDocRef(listingId);
   if (!snap.exists()) {
     throw new Error('Yeh ad database mein maujood nahi hai.');
   }
   const raw = snap.data();
-  if (!isActorUid(safeStr(raw.sellerUid), uid)) {
+  if (!isActorUid(safeStr(raw.sellerUid || raw.sellerId), uid)) {
     throw new Error('Sirf apni listing ka stock update kar sakte hain.');
   }
-  const curStatusRaw = safeStr(raw.status, 'PENDING_REVIEW').toUpperCase();
-  const curStatus: MarketplaceListingStatus =
-    curStatusRaw === 'ACTIVE' || curStatusRaw === 'SOLD' || curStatusRaw === 'REJECTED'
-      ? curStatusRaw
-      : 'PENDING_REVIEW';
-  const nextStatus: MarketplaceListingStatus =
-    curStatus === 'SOLD' && clampedStock > 0 ? 'ACTIVE' : curStatus;
+  const curStatus = normalizeListingStatus(raw.status);
+  const rawSt = safeStr(raw.status, 'pending_approval');
+  const nextStatus =
+    curStatus === 'SOLD' && clampedStock > 0
+      ? col === 'escrowListings'
+        ? 'active'
+        : 'ACTIVE'
+      : rawSt;
 
   try {
     await updateDoc(ref, {
@@ -480,7 +522,7 @@ export async function updateMarketplaceListingStock(
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `marketplaceListings/${listingId}`, false);
+    handleFirestoreError(err, OperationType.UPDATE, `${col}/${listingId}`, false);
     const e = err as { code?: string; message?: string } | null;
     throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
   }
@@ -508,16 +550,16 @@ export async function deleteMarketplaceListing(
       'Is ad par abhi aik active Escrow deal lock hai — deal complete ya resolve hone ke baad hi delete ho sakti hai.'
     );
   }
-  const ref = doc(db, 'marketplaceListings', listingId);
-  const snap = await getDoc(ref);
+  const { ref, snap, col } = await resolveListingDocRef(listingId);
   if (!snap.exists()) return;
-  if (!isActorUid(safeStr(snap.data().sellerUid), uid)) {
+  const raw = snap.data();
+  if (!isActorUid(safeStr(raw.sellerUid || raw.sellerId), uid)) {
     throw new Error('Sirf apna ad delete kar sakte hain.');
   }
   try {
     await deleteDoc(ref);
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `marketplaceListings/${listingId}`, false);
+    handleFirestoreError(err, OperationType.DELETE, `${col}/${listingId}`, false);
     const e = err as { code?: string; message?: string } | null;
     throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
   }
@@ -655,25 +697,24 @@ export async function createEscrowDeal(params: {
   let resolvedDeliveryHours = params.deliveryWindowHours;
   let resolvedDeliveryLabel = params.deliveryTimeLabel;
 
-  // Extra server-side listing ownership & live stock check
+  // Extra server-side listing ownership & live stock check across escrowListings + marketplaceListings
   if (params.listingId && params.listingId.trim()) {
     const cleanListingId = params.listingId.trim();
-    const listingRef = doc(db, 'marketplaceListings', cleanListingId);
-    const listingSnap = await getDoc(listingRef);
+    const { ref: listingRef, snap: listingSnap } = await resolveListingDocRef(cleanListingId);
     if (!listingSnap.exists()) {
       throw new Error('Yeh listing ab available nahi hai.');
     }
     const lData = listingSnap.data();
-    const lSellerUid = safeStr(lData.sellerUid).trim();
+    const lSellerUid = safeStr(lData.sellerUid || lData.sellerId).trim();
     const lSellerEmail = safeStr(lData.sellerEmail).trim().toLowerCase();
     if (
-      lSellerUid === buyerUid ||
+      isActorUid(lSellerUid, buyerUid) ||
       (cleanBuyerEmail && lSellerEmail === cleanBuyerEmail) ||
       (authEmail && lSellerEmail === authEmail)
     ) {
       throw new Error('Self-dealing blocked: You cannot purchase your own marketplace listing.');
     }
-    const lStatus = safeStr(lData.status, 'ACTIVE').toUpperCase();
+    const lStatus = normalizeListingStatus(lData.status);
     if (lStatus !== 'ACTIVE') {
       throw new Error('Yeh listing abhi active nahi hai.');
     }
@@ -794,7 +835,8 @@ export async function createEscrowDeal(params: {
 
     snaps.forEach((s, idx) => {
       if (s.status === 'fulfilled' && s.value.exists()) {
-        const cur = s.value.data()?.balancePKR;
+        const docData = s.value.data();
+        const cur = docData?.balancePKR;
         if (
           typeof cur === 'number' &&
           Number.isFinite(cur) &&
@@ -805,11 +847,16 @@ export async function createEscrowDeal(params: {
             Math.round((cur - breakdown.totalBuyerPaidPKR) * 100) / 100
           );
           if (nextBal < cur) {
-            batch.update(refs[idx], {
+            const upd: Record<string, unknown> = {
               balancePKR: nextBal,
               lastEscrowDealId: dealId,
               updatedAt: serverTimestamp(),
-            });
+            };
+            const curWB = docData?.walletBalance;
+            if (typeof curWB === 'number' && Number.isFinite(curWB)) {
+              upd.walletBalance = Math.min(curWB, nextBal);
+            }
+            batch.update(refs[idx], upd);
           }
         }
       }
@@ -1202,15 +1249,21 @@ export async function payAwaitingEscrowDeal(params: {
 
     snaps.forEach((s, idx) => {
       if (s.status === 'fulfilled' && s.value.exists()) {
-        const cur = s.value.data()?.balancePKR;
+        const docData = s.value.data();
+        const cur = docData?.balancePKR;
         if (typeof cur === 'number' && Number.isFinite(cur) && cur + 0.01 >= totalPayable) {
           const nextBal = Math.max(0, Math.round((cur - totalPayable) * 100) / 100);
           if (nextBal < cur) {
-            batch.update(refs[idx], {
+            const upd: Record<string, unknown> = {
               balancePKR: nextBal,
               lastEscrowDealId: params.deal.id,
               updatedAt: serverTimestamp(),
-            });
+            };
+            const curWB = docData?.walletBalance;
+            if (typeof curWB === 'number' && Number.isFinite(curWB)) {
+              upd.walletBalance = Math.min(curWB, nextBal);
+            }
+            batch.update(refs[idx], upd);
           }
         }
       }

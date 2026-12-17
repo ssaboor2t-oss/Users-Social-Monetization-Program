@@ -3,6 +3,7 @@ import {
   BadgeCheck,
   Check,
   Copy,
+  ExternalLink,
   Headphones,
   Landmark,
   LogOut,
@@ -20,7 +21,11 @@ import {
   SupportInfo,
 } from '../types/models';
 import * as storage from '../utils/storage';
-import { computeUserRoleBadge, type UserRoleBadgeInfo } from '../utils/userRoleBadge';
+import {
+  ADMIN_PANEL_URL,
+  computeUserRoleBadge,
+  type UserRoleBadgeInfo,
+} from '../utils/userRoleBadge';
 import { NativeAppDownloads } from './NativeAppDownloads';
 
 export type SupportHubSection = 'ALL' | 'PROFILE' | 'DOWNLOAD' | 'RULES' | 'SUPPORT';
@@ -31,6 +36,7 @@ interface SupportHubScreenProps {
   gateways?: OfficialGateway[];
   isOwner?: boolean;
   isAdmin?: boolean;
+  adminPanelUrl?: string;
   roleBadge?: UserRoleBadgeInfo;
   userId: string;
   userName: string;
@@ -50,6 +56,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   gateways,
   isOwner = false,
   isAdmin = false,
+  adminPanelUrl = ADMIN_PANEL_URL,
   roleBadge,
   userId,
   userName,
@@ -108,20 +115,50 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
           </div>
 
           {isOwner ? (
-            <div className="rounded-xl bg-amber-400/15 border border-amber-400/45 p-2.5 flex items-center gap-2">
-              <BadgeCheck className="w-4 h-4 text-amber-400 shrink-0" />
-              <div>
-                <p className="text-xs font-extrabold text-amber-300">Official Owner</p>
-                <p className="text-[10px] text-amber-100/80">Verified platform owner session active</p>
+            <div className="rounded-xl bg-amber-400/15 border border-amber-400/45 p-2.5 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <BadgeCheck className="w-4 h-4 text-amber-400 shrink-0" />
+                <div>
+                  <p className="text-xs font-extrabold text-amber-300">Official Owner</p>
+                  <p className="text-[10px] text-amber-100/80">Verified platform owner session active</p>
+                </div>
               </div>
+              <a
+                href={adminPanelUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-[11px] px-2.5 py-1.5 transition-colors shrink-0"
+              >
+                <span>Open Admin Panel</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
             </div>
-          ) : (isAdmin || roleBadge?.key === 'ADMIN') ? (
-            <div className="rounded-xl bg-sky-400/15 border border-sky-400/45 p-2.5 flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-sky-300 shrink-0" />
-              <div>
-                <p className="text-xs font-extrabold text-sky-200">Verified Admin / Moderator</p>
-                <p className="text-[10px] text-sky-100/80">Official sub-admin &amp; support session active</p>
+          ) : (isAdmin ||
+              roleBadge?.key === 'CO_OWNER' ||
+              roleBadge?.key === 'PARTNER' ||
+              roleBadge?.key === 'ADMIN' ||
+              roleBadge?.key === 'SUB_ADMIN') ? (
+            <div className="rounded-xl bg-sky-400/15 border border-sky-400/45 p-2.5 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-sky-300 shrink-0" />
+                <div>
+                  <p className="text-xs font-extrabold text-sky-200">
+                    Verified {roleBadge?.label || 'Admin / Staff'}
+                  </p>
+                  <p className="text-[10px] text-sky-100/80">
+                    Official promoted staff access active
+                  </p>
+                </div>
               </div>
+              <a
+                href={adminPanelUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-[#020617] font-extrabold text-[11px] px-2.5 py-1.5 transition-colors shrink-0"
+              >
+                <span>Open Admin Panel</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
             </div>
           ) : null}
 
@@ -265,6 +302,37 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
             <div className="rounded-xl bg-[#1E293B] border border-[#334155] px-2.5 py-2 text-[11px]">
               <span className="text-slate-400">KYC Address: </span>
               <span className="text-slate-200 font-medium">{kycProfile.address}</span>
+            </div>
+          )}
+
+          {(isOwner ||
+            isAdmin ||
+            roleBadge?.key === 'OWNER' ||
+            roleBadge?.key === 'CO_OWNER' ||
+            roleBadge?.key === 'PARTNER' ||
+            roleBadge?.key === 'ADMIN' ||
+            roleBadge?.key === 'SUB_ADMIN') && (
+            <div className="rounded-xl bg-gradient-to-r from-sky-500/15 via-indigo-500/10 to-amber-500/15 border border-sky-400/45 p-2.5 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-sky-300 shrink-0" />
+                <div>
+                  <p className="text-xs font-extrabold text-white">
+                    {roleBadge?.label || '🛡️ STAFF'} Access Active
+                  </p>
+                  <p className="text-[10px] text-slate-300">
+                    Manage approvals, payouts, disputes &amp; listings in Admin Panel
+                  </p>
+                </div>
+              </div>
+              <a
+                href={adminPanelUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-xs px-3 py-2 transition-colors shrink-0"
+              >
+                <span>Open Admin Panel</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
             </div>
           )}
 

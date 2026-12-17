@@ -26,6 +26,7 @@ import {
 } from '../services/firestoreService';
 import * as adminApi from '../services/adminApi';
 import { safeNum, safeStr } from '../utils/crypto';
+import { pickHighestAuthorityRole } from '../utils/userRoleBadge';
 import * as storage from '../utils/storage';
 import {
   AuthContext,
@@ -297,8 +298,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     firebaseUser?.uid ||
     (canonicalUser?.uid && !canonicalUser.uid.startsWith('guest_') ? canonicalUser.uid : null);
 
-  // Live canonical account listener across users/{uid}, userAccounts/{uid}, and userWallets/{uid}
-  // Computes active walletBalance = Math.max(...) in memory without client-side balance writes
+  // Live canonical account listener across users/{uid}, userAccounts/{uid}, userWallets/{uid}, and adminRoles/{uid}
+  // Computes active walletBalance in memory without client-side balance writes or upward-only session latching
   useEffect(() => {
     const targetUid = targetCanonicalUid;
     if (!targetUid || isAuthLoading) return;
@@ -308,14 +309,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let uRaw: Record<string, unknown> | null = null;
     let aRaw: Record<string, unknown> | null = null;
     let wRaw: Record<string, unknown> | null = null;
+    let adminRoleRaw: Record<string, unknown> | null = null;
+    let authAdminRoleRaw: Record<string, unknown> | null = null;
     let hasAnySnapshot = false;
+
+    const readDocBal = (rawDoc: Record<string, unknown> | null): number => {
+      if (!rawDoc) return 0;
+      if (typeof rawDoc.balancePKR === 'number' && Number.isFinite(rawDoc.balancePKR)) {
+        return Math.max(0, rawDoc.balancePKR);
+      }
+      return Math.max(0, safeNum(rawDoc.walletBalance, 0));
+    };
+
+    const readActiveAdminRole = (rawDoc: Record<string, unknown> | null): string | null => {
+      if (!rawDoc) return null;
+      const isDisabled =
+        rawDoc.active === false ||
+        rawDoc.isActive === false ||
+        rawDoc.revoked === true ||
+        ['inactive', 'revoked', 'disabled', 'removed'].includes(
+          safeStr(rawDoc.status).trim().toLowerCase()
+        );
+      if (isDisabled) return null;
+      const r = safeStr(rawDoc.role || rawDoc.staffRole || rawDoc.position).trim();
+      return r || 'admin';
+    };
 
     const emitCanonical = () => {
       if (cancelled || !hasAnySnapshot) return;
       if (!uRaw && !aRaw && !wRaw) return;
-      const uBal = Math.max(0, safeNum(uRaw?.balancePKR, 0), safeNum(uRaw?.walletBalance, 0));
-      const aBal = Math.max(0, safeNum(aRaw?.balancePKR, 0), safeNum(aRaw?.walletBalance, 0));
-      const wBal = Math.max(0, safeNum(wRaw?.balancePKR, 0), safeNum(wRaw?.walletBalance, 0));
+      const uBal = readDocBal(uRaw);
+      const aBal = readDocBal(aRaw);
+      const wBal = readDocBal(wRaw);
       const maxBal = Math.max(uBal, aBal, wBal);
 
       const stored = storage.getUser();
@@ -340,7 +365,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ],
         bestEmail
       );
-      const bestRole = safeStr(uRaw?.role || aRaw?.role || backendSess?.role, 'user');
+      const bestRole = pickHighestAuthorityRole(
+        readActiveAdminRole(adminRoleRaw),
+        readActiveAdminRole(authAdminRoleRaw),
+        safeStr(uRaw?.role),
+        safeStr(aRaw?.role),
+        uRaw?.isOwner === true || aRaw?.isOwner === true ? 'owner' : undefined,
+        uRaw?.isAdmin === true || aRaw?.isAdmin === true ? 'admin' : undefined,
+        safeStr(backendSess?.role)
+      );
       const bestPhoto = safeStr(uRaw?.photoURL || firebaseUser?.photoURL) || undefined;
 
       const referredBy = safeStr(uRaw?.referredBy || aRaw?.referredBy || wRaw?.referredBy) || undefined;
@@ -354,25 +387,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         safeStr(uRaw?.referralCode || aRaw?.referralCode || wRaw?.referralCode) ||
         `BOSS-${targetUid.slice(-6).toUpperCase()}`;
 
-      setCanonicalUser((prev) => {
-        const nextBal =
-          prev && prev.uid === targetUid ? Math.max(maxBal, prev.balancePKR) : maxBal;
-        return {
-          uid: targetUid,
-          name: bestName,
-          email: bestEmail,
-          walletBalance: nextBal,
-          balancePKR: nextBal,
-          isVerified: true,
-          role: bestRole,
-          photoURL: bestPhoto,
-          referredBy,
-          referredByUid,
-          referrerUid,
-          referrerCode,
-          referralCode,
-        };
-      });
+      setCanonicalUser(() => ({
+        uid: targetUid,
+        name: bestName,
+        email: bestEmail,
+        walletBalance: maxBal,
+        balancePKR: maxBal,
+        isVerified: true,
+        role: bestRole,
+        photoURL: bestPhoto,
+        referredBy,
+        referredByUid,
+        referrerUid,
+        referrerCode,
+        referralCode,
+      }));
     };
 
     void (async () => {
@@ -414,6 +443,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           () => {}
         )
       );
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'adminRoles', targetUid),
+          (snap) => {
+            adminRoleRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+            emitCanonical();
+          },
+          () => {}
+        )
+      );
+      const authUid = auth.currentUser?.uid;
+      if (authUid && authUid !== targetUid) {
+        unsubs.push(
+          onSnapshot(
+            doc(db, 'adminRoles', authUid),
+            (snap) => {
+              authAdminRoleRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              emitCanonical();
+            },
+            () => {}
+          )
+        );
+      }
     })();
 
     return () => {

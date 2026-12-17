@@ -27,7 +27,7 @@ import {
 import { APP_VERSION } from './version';
 import { checkForOtaUpdate, initOtaAutoUpdater } from './services/otaService';
 import { formatPkr } from './utils/crypto';
-import { computeUserRoleBadge } from './utils/userRoleBadge';
+import { ADMIN_PANEL_URL, computeUserRoleBadge, isStaffRole } from './utils/userRoleBadge';
 import * as storage from './utils/storage';
 import * as adminApi from './services/adminApi';
 import * as fsService from './services/firestoreService';
@@ -523,12 +523,10 @@ export const App: React.FC = () => {
     return earn.platformSettings.ownerEmails.includes(normalizedSessionEmail);
   }, [normalizedSessionEmail, earn.platformSettings.ownerEmails]);
 
-  const normalizedUserRole = (earn.userAccountMeta.role || '').trim().toLowerCase();
   const isAdmin =
     !isOwner &&
-    (normalizedUserRole === 'admin' ||
-      normalizedUserRole === 'superadmin' ||
-      normalizedUserRole === 'super_admin');
+    (isStaffRole(earn.userAccountMeta.role, activeSession?.email, earn.platformSettings.ownerEmails) ||
+      isStaffRole(canonicalUser?.role, activeSession?.email, earn.platformSettings.ownerEmails));
 
   const effectiveFreeMonetization = earn.freeMonetizationEnabled || isOwner;
 
@@ -576,11 +574,16 @@ export const App: React.FC = () => {
     [promote.campaigns]
   );
 
+  const effectiveRoleForBadge =
+    earn.userAccountMeta.role && earn.userAccountMeta.role !== 'user'
+      ? earn.userAccountMeta.role
+      : canonicalUser?.role;
+
   const currentUserRoleBadge = useMemo(
     () =>
       computeUserRoleBadge({
         email: activeSession?.email,
-        role: earn.userAccountMeta.role,
+        role: effectiveRoleForBadge,
         isOwner,
         ownerEmails: earn.platformSettings.ownerEmails,
         goldenCardTier: goldenCardStatus.tier,
@@ -593,7 +596,7 @@ export const App: React.FC = () => {
       }),
     [
       activeSession?.email,
-      earn.userAccountMeta.role,
+      effectiveRoleForBadge,
       earn.userAccountMeta.totalSpentPKR,
       earn.userAccountMeta.isBuyer,
       earn.walletState.hasPurchasedMin200Package,
@@ -1047,6 +1050,16 @@ export const App: React.FC = () => {
               </button>
             );
           })}
+          {(isOwner || isAdmin) && (
+            <a
+              href={ADMIN_PANEL_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold border border-amber-400/55 bg-amber-400/15 hover:bg-amber-400/25 text-amber-200 transition whitespace-nowrap"
+            >
+              🛡️ Admin Panel ↗
+            </a>
+          )}
         </div>
       </div>
 
@@ -1253,6 +1266,7 @@ export const App: React.FC = () => {
               gateways={earn.platformSettings.gateways}
               isOwner={isOwner}
               isAdmin={isAdmin}
+              adminPanelUrl={ADMIN_PANEL_URL}
               roleBadge={currentUserRoleBadge}
               userId={activeSession.userId}
               userName={activeSession.displayName}

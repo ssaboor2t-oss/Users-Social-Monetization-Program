@@ -32,19 +32,20 @@ function encodeDrawableUnderLimit(
   srcHeight: number,
   startMaxWidth: number,
   startQuality: number,
-  maxBytes: number
+  maxBytes: number,
+  forceMimeType: 'auto' | 'image/jpeg' = 'auto'
 ): string {
   const safeMaxW = Math.min(TARGET_IMAGE_MAX_WIDTH, Math.max(240, startMaxWidth));
   const maxHeightCap = Math.round(safeMaxW * 1.85);
 
-  const widthScales = [1, 0.78, 0.6, 0.45, 0.34];
-  const qualitySteps = [startQuality, 0.52, 0.38, 0.26];
+  const widthScales = [1, 0.78, 0.6, 0.45, 0.34, 0.25];
+  const qualitySteps = [startQuality, 0.56, 0.44, 0.32, 0.22];
 
   let bestOutput = '';
 
   for (const wFactor of widthScales) {
-    const capW = Math.max(200, Math.round(safeMaxW * wFactor));
-    const capH = Math.max(200, Math.round(maxHeightCap * wFactor));
+    const capW = Math.max(180, Math.round(safeMaxW * wFactor));
+    const capH = Math.max(180, Math.round(maxHeightCap * wFactor));
     const scale = Math.min(1, capW / Math.max(1, srcWidth), capH / Math.max(1, srcHeight));
     const width = Math.max(1, Math.round(srcWidth * scale));
     const height = Math.max(1, Math.round(srcHeight * scale));
@@ -62,16 +63,23 @@ function encodeDrawableUnderLimit(
     try {
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
+      if (forceMimeType === 'image/jpeg') {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+      }
       ctx.drawImage(source, 0, 0, width, height);
 
-      // Prefer WebP first for smallest footprint; fallback to JPEG if unsupported
-      const webpProbe = canvas.toDataURL('image/webp', startQuality);
-      const preferredMime = webpProbe.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
+      let preferredMime: 'image/webp' | 'image/jpeg' = 'image/jpeg';
+      let initialProbe = '';
+      if (forceMimeType !== 'image/jpeg') {
+        initialProbe = canvas.toDataURL('image/webp', startQuality);
+        preferredMime = initialProbe.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
+      }
 
       for (const q of qualitySteps) {
         const candidate =
-          q === startQuality && preferredMime === 'image/webp'
-            ? webpProbe
+          q === startQuality && preferredMime === 'image/webp' && initialProbe
+            ? initialProbe
             : canvas.toDataURL(preferredMime, q);
         bestOutput = candidate;
         if (estimateDataUrlBytes(candidate) <= maxBytes) {
@@ -92,7 +100,8 @@ export async function fileToCompressedDataUrl(
   file: File,
   maxWidth = TARGET_IMAGE_MAX_WIDTH,
   quality = TARGET_IMAGE_QUALITY,
-  maxBytes = TARGET_IMAGE_MAX_BYTES
+  maxBytes = TARGET_IMAGE_MAX_BYTES,
+  forceMimeType: 'auto' | 'image/jpeg' = 'auto'
 ): Promise<string> {
   if (file.type && !file.type.startsWith('image/')) {
     throw new Error('Please select a valid image screenshot (JPG, PNG, or WebP).');
@@ -119,7 +128,8 @@ export async function fileToCompressedDataUrl(
         bitmap.height || effectiveMaxWidth,
         effectiveMaxWidth,
         quality,
-        effectiveMaxBytes
+        effectiveMaxBytes,
+        forceMimeType
       );
       if (compressed) return compressed;
     } catch {
@@ -151,7 +161,8 @@ export async function fileToCompressedDataUrl(
       img.naturalHeight || img.height || effectiveMaxWidth,
       effectiveMaxWidth,
       quality,
-      effectiveMaxBytes
+      effectiveMaxBytes,
+      forceMimeType
     );
     img.src = '';
     if (!compressed) {

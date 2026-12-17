@@ -413,12 +413,24 @@ export function observeUserAuctionBids(
     onData([]);
     return () => {};
   }
-  const q = query(collection(db, 'auctionBids'), where('userId', '==', uid), limit(25));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const items: AuctionBid[] = snap.docs
-        .map((d) => {
+  const authUid = auth.currentUser?.uid;
+  const queryUids = Array.from(new Set([uid, authUid].filter((v): v is string => Boolean(v && v.trim()))));
+  const buckets = new Map<string, Map<string, AuctionBid>>();
+
+  const emit = () => {
+    const merged = new Map<string, AuctionBid>();
+    buckets.forEach((b) => b.forEach((v, k) => merged.set(k, v)));
+    onData(Array.from(merged.values()).sort((a, b) => b.createdAtMillis - a.createdAtMillis));
+  };
+
+  const unsubs = queryUids.map((qUid) => {
+    const bucket = new Map<string, AuctionBid>();
+    buckets.set(qUid, bucket);
+    return onSnapshot(
+      query(collection(db, 'auctionBids'), where('userId', '==', qUid), limit(25)),
+      (snap) => {
+        bucket.clear();
+        snap.docs.forEach((d) => {
           const raw = d.data();
           const stRaw = safeStr(raw.status, 'ACTIVE').toUpperCase();
           const status: AuctionBid['status'] =
@@ -429,13 +441,13 @@ export function observeUserAuctionBids(
                 : stRaw === 'CANCELLED'
                   ? 'CANCELLED'
                   : 'ACTIVE';
-          return {
+          bucket.set(d.id, {
             id: d.id,
             auctionId: safeStr(raw.auctionId),
             auctionTitle: safeStr(raw.auctionTitle, 'Auction'),
             mode: normalizeAuctionMode(raw.mode),
-            userId: safeStr(raw.userId, uid),
-            ownerUid: safeStr(raw.ownerUid, uid),
+            userId: safeStr(raw.userId, qUid),
+            ownerUid: safeStr(raw.ownerUid, qUid),
             userName: safeStr(raw.userName),
             userEmail: safeStr(raw.userEmail),
             bidAmount: Math.floor(safeNum(raw.bidAmount, 0)),
@@ -443,15 +455,25 @@ export function observeUserAuctionBids(
             entryFeePKR: safeNum(raw.entryFeePKR, 0),
             status,
             createdAtMillis: toMillis(raw.createdAt),
-          };
-        })
-        .sort((a, b) => b.createdAtMillis - a.createdAtMillis);
-      onData(items);
-    },
-    () => {
-      onData([]);
-    }
-  );
+          });
+        });
+        emit();
+      },
+      () => {
+        emit();
+      }
+    );
+  });
+
+  return () => {
+    unsubs.forEach((u) => {
+      try {
+        u();
+      } catch {
+        // ignore
+      }
+    });
+  };
 }
 
 export async function placeAuctionBid(params: {
@@ -547,21 +569,27 @@ export async function placeAuctionBid(params: {
       : []),
   ];
   const mirrorSnaps = await Promise.all(mirrorRefs.map((ref) => getDoc(ref).catch(() => null)));
-  const mirrorUpdates: Array<{ ref: typeof walletRef; nextBal: number }> = [];
+  const mirrorUpdates: Array<{ ref: typeof walletRef; payload: Record<string, unknown> }> = [];
   mirrorSnaps.forEach((snap, idx) => {
     if (!snap || !snap.exists()) return;
-    const rawMBal = snap.data()?.balancePKR;
+    const docData = snap.data();
+    const rawMBal = docData?.balancePKR;
     if (typeof rawMBal === 'number' && Number.isFinite(rawMBal) && rawMBal >= totalDeductPKR - 0.001) {
       const nextMirrorBal = Math.min(
         rawMBal,
         Math.max(0, Math.round((rawMBal - totalDeductPKR) * 100) / 100)
       );
-      mirrorUpdates.push({ ref: mirrorRefs[idx], nextBal: nextMirrorBal });
-      batch.update(mirrorRefs[idx], {
+      const upd: Record<string, unknown> = {
         balancePKR: nextMirrorBal,
         lastAuctionBidId: bidId,
         updatedAt: serverTimestamp(),
-      });
+      };
+      const curWB = docData?.walletBalance;
+      if (typeof curWB === 'number' && Number.isFinite(curWB)) {
+        upd.walletBalance = Math.min(curWB, nextMirrorBal);
+      }
+      mirrorUpdates.push({ ref: mirrorRefs[idx], payload: upd });
+      batch.update(mirrorRefs[idx], upd);
     }
   });
 
@@ -571,8 +599,10 @@ export async function placeAuctionBid(params: {
     auctionId: auction.id,
     auctionTitle: auction.title.slice(0, 180),
     mode: auction.mode,
-    userId: uid,
-    ownerUid: uid,
+    userId: authUid,
+    bidderUid: authUid,
+    ownerUid: authUid,
+    ...(uid !== authUid ? { canonicalUid: uid } : {}),
     userName: cleanName,
     userEmail: cleanEmail,
     bidAmount,
@@ -602,7 +632,7 @@ export async function placeAuctionBid(params: {
     totalBidsCount: increment(1),
     lastBidId: bidId,
     lastBidAt: serverTimestamp(),
-    lastBidderUid: uid,
+    lastBidderUid: authUid,
     lastBidderName: cleanName,
     updatedAt: serverTimestamp(),
   };
@@ -637,13 +667,7 @@ export async function placeAuctionBid(params: {
         await essentialBatch.commit();
         await Promise.allSettled([
           setDoc(bidNumberRef, bidNumberPayload),
-          ...mirrorUpdates.map((m) =>
-            updateDoc(m.ref, {
-              balancePKR: m.nextBal,
-              lastAuctionBidId: bidId,
-              updatedAt: serverTimestamp(),
-            })
-          ),
+          ...mirrorUpdates.map((m) => updateDoc(m.ref, m.payload)),
         ]);
       } catch (essentialErr) {
         // Fallback: commit wallet + bid atomically and attempt auction counter separately
@@ -658,13 +682,7 @@ export async function placeAuctionBid(params: {
           await Promise.allSettled([
             updateDoc(auctionRef, auctionUpdate),
             setDoc(bidNumberRef, bidNumberPayload),
-            ...mirrorUpdates.map((m) =>
-              updateDoc(m.ref, {
-                balancePKR: m.nextBal,
-                lastAuctionBidId: bidId,
-                updatedAt: serverTimestamp(),
-              })
-            ),
+            ...mirrorUpdates.map((m) => updateDoc(m.ref, m.payload)),
           ]);
         } catch (finalErr) {
           const fErr = finalErr as { code?: string; message?: string } | null;
@@ -787,21 +805,27 @@ export async function placeAuctionComboBids(params: {
       : []),
   ];
   const mirrorSnaps = await Promise.all(mirrorRefs.map((ref) => getDoc(ref).catch(() => null)));
-  const mirrorUpdates: Array<{ ref: typeof walletRef; nextBal: number }> = [];
+  const mirrorUpdates: Array<{ ref: typeof walletRef; payload: Record<string, unknown> }> = [];
   mirrorSnaps.forEach((snap, idx) => {
     if (!snap || !snap.exists()) return;
-    const rawMBal = snap.data()?.balancePKR;
+    const docData = snap.data();
+    const rawMBal = docData?.balancePKR;
     if (typeof rawMBal === 'number' && Number.isFinite(rawMBal) && rawMBal >= totalDeductPKR - 0.001) {
       const nextMirrorBal = Math.min(
         rawMBal,
         Math.max(0, Math.round((rawMBal - totalDeductPKR) * 100) / 100)
       );
-      mirrorUpdates.push({ ref: mirrorRefs[idx], nextBal: nextMirrorBal });
-      batch.update(mirrorRefs[idx], {
+      const upd: Record<string, unknown> = {
         balancePKR: nextMirrorBal,
         lastAuctionBidId: lastBidId,
         updatedAt: serverTimestamp(),
-      });
+      };
+      const curWB = docData?.walletBalance;
+      if (typeof curWB === 'number' && Number.isFinite(curWB)) {
+        upd.walletBalance = Math.min(curWB, nextMirrorBal);
+      }
+      mirrorUpdates.push({ ref: mirrorRefs[idx], payload: upd });
+      batch.update(mirrorRefs[idx], upd);
     }
   });
 
@@ -815,8 +839,10 @@ export async function placeAuctionComboBids(params: {
       auctionId: auction.id,
       auctionTitle: auction.title.slice(0, 180),
       mode: auction.mode,
-      userId: uid,
-      ownerUid: uid,
+      userId: authUid,
+      bidderUid: authUid,
+      ownerUid: authUid,
+      ...(uid !== authUid ? { canonicalUid: uid } : {}),
       userName: cleanName,
       userEmail: cleanEmail,
       bidAmount: num,
@@ -849,7 +875,7 @@ export async function placeAuctionComboBids(params: {
     totalBidsCount: increment(bidAmounts.length),
     lastBidId,
     lastBidAt: serverTimestamp(),
-    lastBidderUid: uid,
+    lastBidderUid: authUid,
     lastBidderName: cleanName,
     updatedAt: serverTimestamp(),
   };
@@ -885,13 +911,7 @@ export async function placeAuctionComboBids(params: {
         await essentialBatch.commit();
         await Promise.allSettled([
           ...bidPayloads.map((item) => setDoc(item.bidNumberRef, item.numberPayload)),
-          ...mirrorUpdates.map((m) =>
-            updateDoc(m.ref, {
-              balancePKR: m.nextBal,
-              lastAuctionBidId: lastBidId,
-              updatedAt: serverTimestamp(),
-            })
-          ),
+          ...mirrorUpdates.map((m) => updateDoc(m.ref, m.payload)),
         ]);
       } catch (essentialErr) {
         const bidOnlyBatch = writeBatch(db);
@@ -907,13 +927,7 @@ export async function placeAuctionComboBids(params: {
           await Promise.allSettled([
             updateDoc(auctionRef, auctionUpdate),
             ...bidPayloads.map((item) => setDoc(item.bidNumberRef, item.numberPayload)),
-            ...mirrorUpdates.map((m) =>
-              updateDoc(m.ref, {
-                balancePKR: m.nextBal,
-                lastAuctionBidId: lastBidId,
-                updatedAt: serverTimestamp(),
-              })
-            ),
+            ...mirrorUpdates.map((m) => updateDoc(m.ref, m.payload)),
           ]);
         } catch (finalErr) {
           const fErr = finalErr as { message?: string } | null;

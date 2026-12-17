@@ -30,12 +30,43 @@ service cloud.firestore {
         && request.auth.token.email_verified == true;
     }
 
+    function isActiveAdminRoleDoc() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/adminRoles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/adminRoles/$(request.auth.uid)).data.get('active', true) != false
+        && get(/databases/$(database)/documents/adminRoles/$(request.auth.uid)).data.get('isActive', true) != false
+        && get(/databases/$(database)/documents/adminRoles/$(request.auth.uid)).data.get('revoked', false) != true
+        && !(get(/databases/$(database)/documents/adminRoles/$(request.auth.uid)).data.get('status', '') in ['inactive', 'revoked', 'disabled', 'removed'])
+        && get(/databases/$(database)/documents/adminRoles/$(request.auth.uid)).data.get('role', 'admin') in [
+          'owner',
+          'co_owner',
+          'co-owner',
+          'partner',
+          'admin',
+          'sub_admin',
+          'sub-admin',
+          'superadmin',
+          'super_admin'
+        ];
+    }
+
     function isAdmin() {
       return isOwnerEmail()
         || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || isActiveAdminRoleDoc()
         || (isSignedIn()
             && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'admin');
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in [
+              'owner',
+              'co_owner',
+              'co-owner',
+              'partner',
+              'admin',
+              'sub_admin',
+              'sub-admin',
+              'superadmin',
+              'super_admin'
+            ]);
     }
 
     function isSelf(uid) {
@@ -281,11 +312,22 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // ADMINS COLLECTION
+    // ADMINS & ADMIN ROLES COLLECTIONS
     // =========================================================================
     match /admins/{adminUid} {
       allow get: if isSelf(adminUid) || isAdmin();
       allow read, write: if isAdmin();
+    }
+
+    match /adminRoles/{roleId} {
+      allow get: if isSelf(roleId) || isAdmin();
+      allow list: if isAdmin()
+        || (isSignedIn()
+            && (resource.data.get('uid', '') == request.auth.uid
+                || (authEmail() != ''
+                    && resource.data.get('email', '') is string
+                    && resource.data.get('email', '').lower() == authEmail())));
+      allow write: if isAdmin();
     }
 
     // =========================================================================
@@ -488,9 +530,22 @@ service cloud.firestore {
       allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isSignedIn()
         && request.resource.data.userId == request.auth.uid
-        && request.resource.data.status == 'PENDING'
+        && (request.resource.data.status == 'PENDING' || request.resource.data.status == 'pending' || request.resource.data.status == 'pending_approval')
         && posNum(request.resource.data.amountPKR)
         && request.resource.data.amountPKR <= 5000000
+        && nonEmptyStr(request.resource.data.transactionId, 3, 120)
+        && (!('screenshotUrl' in request.resource.data) || safeStr(request.resource.data.screenshotUrl, 750000));
+      allow update, delete: if false;
+    }
+
+    match /deposits/{depositId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && (request.resource.data.status == 'PENDING' || request.resource.data.status == 'pending' || request.resource.data.status == 'pending_approval')
+        && ((posNum(request.resource.data.get('amountPKR', 0)) && request.resource.data.get('amountPKR', 0) <= 5000000)
+            || (posNum(request.resource.data.get('amount', 0)) && request.resource.data.get('amount', 0) <= 5000000))
         && nonEmptyStr(request.resource.data.transactionId, 3, 120)
         && (!('screenshotUrl' in request.resource.data) || safeStr(request.resource.data.screenshotUrl, 750000));
       allow update, delete: if false;
@@ -506,8 +561,8 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid)
         && (request.resource.data.status == 'PENDING' || request.resource.data.status == 'pending')
-        && posNum(request.resource.data.amountPKR)
-        && request.resource.data.amountPKR <= 5000000;
+        && ((posNum(request.resource.data.get('amountPKR', 0)) && request.resource.data.get('amountPKR', 0) <= 5000000)
+            || (posNum(request.resource.data.get('amount', 0)) && request.resource.data.get('amount', 0) <= 5000000));
       allow update, delete: if false;
     }
 
@@ -518,8 +573,8 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid)
         && (request.resource.data.status == 'PENDING' || request.resource.data.status == 'pending')
-        && posNum(request.resource.data.amountPKR)
-        && request.resource.data.amountPKR <= 5000000;
+        && ((posNum(request.resource.data.get('amountPKR', 0)) && request.resource.data.get('amountPKR', 0) <= 5000000)
+            || (posNum(request.resource.data.get('amount', 0)) && request.resource.data.get('amount', 0) <= 5000000));
       allow update, delete: if false;
     }
 
@@ -761,6 +816,7 @@ service cloud.firestore {
         allow create: if isSignedIn()
           && (request.resource.data.userId == request.auth.uid
               || request.resource.data.uid == request.auth.uid)
+          && (!('bidderUid' in request.resource.data) || request.resource.data.bidderUid == request.auth.uid)
           && (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid)
           && request.resource.data.bidAmount is int
           && request.resource.data.bidAmount >= 1
@@ -806,6 +862,7 @@ service cloud.firestore {
       // Unlimited integer-only whole-number bids per user
       allow create: if isSignedIn()
         && request.resource.data.userId == request.auth.uid
+        && (!('bidderUid' in request.resource.data) || request.resource.data.bidderUid == request.auth.uid)
         && (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid)
         && nonEmptyStr(request.resource.data.auctionId, 2, 128)
         && exists(/databases/$(database)/documents/auctions/$(request.resource.data.auctionId))
@@ -826,15 +883,82 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // UNIVERSAL P2P ESCROW MARKETPLACE — LISTINGS (Physical + Digital)
+    // UNIVERSAL P2P ESCROW MARKETPLACE — LISTINGS (`escrowListings` + legacy `marketplaceListings`)
     // =========================================================================
+    match /escrowListings/{listingId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn()
+        && (resource.data.status in ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']
+            || resource.data.sellerId == request.auth.uid
+            || resource.data.sellerUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.sellerId == request.auth.uid
+        && request.resource.data.sellerUid == request.auth.uid
+        && request.resource.data.status in ['pending_approval', 'PENDING_REVIEW', 'pending', 'PENDING']
+        && (isValidEmailStr(request.resource.data.get('sellerEmail', ''))
+            || request.resource.data.get('sellerEmail', '') == '')
+        && nonEmptyStr(request.resource.data.title, 3, 160)
+        && nonEmptyStr(request.resource.data.description, 5, 2000)
+        && posNum(request.resource.data.askingPricePKR)
+        && request.resource.data.askingPricePKR >= 100
+        && request.resource.data.askingPricePKR <= 50000000
+        && (!('isPhysical' in request.resource.data) || request.resource.data.isPhysical is bool)
+        && (!('stockQuantity' in request.resource.data)
+            || (request.resource.data.stockQuantity is int
+                && request.resource.data.stockQuantity >= 1
+                && request.resource.data.stockQuantity <= 10000))
+        && (!('deliveryTimeHours' in request.resource.data)
+            || (request.resource.data.deliveryTimeHours is int
+                && request.resource.data.deliveryTimeHours >= 1
+                && request.resource.data.deliveryTimeHours <= 720))
+        && (!('deliveryTimeLabel' in request.resource.data)
+            || safeStr(request.resource.data.deliveryTimeLabel, 80))
+        && (!('images' in request.resource.data)
+            || (request.resource.data.images is list
+                && request.resource.data.images.size() >= 1
+                && request.resource.data.images.size() <= 5))
+        && (!('imageUrl' in request.resource.data) || safeStr(request.resource.data.imageUrl, 250000))
+        && (!('proofImageUrl' in request.resource.data) || safeStr(request.resource.data.proofImageUrl, 250000));
+      allow update: if
+        // Seller updates stock quantity / restocks own listing (cannot self-approve pending_approval/rejected)
+        (isSignedIn()
+          && (resource.data.sellerId == request.auth.uid || resource.data.sellerUid == request.auth.uid)
+          && request.resource.data.get('sellerId', resource.data.get('sellerId', '')) == resource.data.get('sellerId', '')
+          && request.resource.data.get('sellerUid', resource.data.get('sellerUid', '')) == resource.data.get('sellerUid', '')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockQuantity', 'status', 'updatedAt'])
+          && request.resource.data.stockQuantity is int
+          && request.resource.data.stockQuantity >= 0
+          && request.resource.data.stockQuantity <= 10000
+          && (
+            (resource.data.status in ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE', 'sold', 'SOLD']
+              && request.resource.data.status in ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE', 'sold', 'SOLD'])
+            || (resource.data.status == 'pending_approval' && request.resource.data.status == 'pending_approval')
+            || (resource.data.status == 'PENDING_REVIEW' && request.resource.data.status == 'PENDING_REVIEW')
+            || (resource.data.status in ['rejected', 'REJECTED'] && request.resource.data.status == resource.data.status)
+          ))
+        // Buyer atomically decrements stockQuantity by 1 when locking an escrow purchase
+        || (isSignedIn()
+          && resource.data.get('sellerId', '') != request.auth.uid
+          && resource.data.get('sellerUid', '') != request.auth.uid
+          && resource.data.status in ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']
+          && resource.data.get('stockQuantity', 1) >= 1
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockQuantity', 'updatedAt'])
+          && request.resource.data.stockQuantity is int
+          && request.resource.data.stockQuantity == resource.data.get('stockQuantity', 1) - 1
+          && request.resource.data.stockQuantity >= 0);
+      allow delete: if isAdmin()
+        || (isSignedIn() && (resource.data.sellerId == request.auth.uid || resource.data.sellerUid == request.auth.uid));
+    }
+
     match /marketplaceListings/{listingId} {
       allow read, write: if isAdmin();
       allow get, list: if isSignedIn()
-        && (resource.data.status == 'ACTIVE' || resource.data.sellerUid == request.auth.uid);
+        && (resource.data.status in ['ACTIVE', 'active', 'approved', 'APPROVED']
+            || resource.data.sellerUid == request.auth.uid
+            || resource.data.sellerId == request.auth.uid);
       allow create: if isSignedIn()
         && request.resource.data.sellerUid == request.auth.uid
-        && request.resource.data.status == 'PENDING_REVIEW'
+        && request.resource.data.status in ['PENDING_REVIEW', 'pending_approval']
         && isValidEmailStr(request.resource.data.sellerEmail)
         && nonEmptyStr(request.resource.data.title, 3, 160)
         && nonEmptyStr(request.resource.data.description, 5, 2000)
@@ -863,14 +987,15 @@ service cloud.firestore {
           && request.resource.data.stockQuantity >= 0
           && request.resource.data.stockQuantity <= 10000
           && (
-            (resource.data.status in ['ACTIVE', 'SOLD'] && request.resource.data.status in ['ACTIVE', 'SOLD'])
+            (resource.data.status in ['ACTIVE', 'SOLD', 'active', 'sold'] && request.resource.data.status in ['ACTIVE', 'SOLD', 'active', 'sold'])
             || (resource.data.status == 'PENDING_REVIEW' && request.resource.data.status == 'PENDING_REVIEW')
+            || (resource.data.status == 'pending_approval' && request.resource.data.status == 'pending_approval')
             || (resource.data.status == 'REJECTED' && request.resource.data.status == 'REJECTED')
           ))
         // Buyer atomically decrements stockQuantity by 1 when locking an escrow purchase
         || (isSignedIn()
           && resource.data.sellerUid != request.auth.uid
-          && resource.data.status == 'ACTIVE'
+          && resource.data.status in ['ACTIVE', 'active', 'approved', 'APPROVED']
           && resource.data.get('stockQuantity', 1) >= 1
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockQuantity', 'updatedAt'])
           && request.resource.data.stockQuantity is int

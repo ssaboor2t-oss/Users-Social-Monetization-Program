@@ -29,6 +29,7 @@ import {
   safeWriteBatch as writeBatch,
 } from '../firebase';
 import { currentPktDateString, safeNum, safeStr, sha256String } from '../utils/crypto';
+import { isStaffRole, pickHighestAuthorityRole } from '../utils/userRoleBadge';
 import * as storage from '../utils/storage';
 import {
   AuthType,
@@ -47,6 +48,28 @@ import {
   ReleaseLinksConfig,
   sanitizeServiceLabel,
 } from '../types/models';
+
+function readDocBalancePKR(docData?: Record<string, unknown> | null): number {
+  if (!docData) return 0;
+  if (typeof docData.balancePKR === 'number' && Number.isFinite(docData.balancePKR)) {
+    return Math.max(0, docData.balancePKR);
+  }
+  return Math.max(0, safeNum(docData.walletBalance, 0));
+}
+
+function readActiveAdminRoleDoc(docData?: Record<string, unknown> | null): string | null {
+  if (!docData) return null;
+  const isDisabled =
+    docData.active === false ||
+    docData.isActive === false ||
+    docData.revoked === true ||
+    ['inactive', 'revoked', 'disabled', 'removed'].includes(
+      safeStr(docData.status).trim().toLowerCase()
+    );
+  if (isDisabled) return null;
+  const r = safeStr(docData.role || docData.staffRole || docData.position).trim();
+  return r || 'admin';
+}
 
 export interface FsPricingPlan {
   id: string;
@@ -803,9 +826,10 @@ export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampai
   const queryUids = Array.from(new Set([ownerUid, authUid].filter((v) => v.length > 0)));
   try {
     const snaps = await Promise.allSettled(
-      queryUids.map((uidKey) =>
-        getDocs(query(collection(db, path), where('ownerUid', '==', uidKey), limit(25)))
-      )
+      queryUids.flatMap((uidKey) => [
+        getDocs(query(collection(db, path), where('ownerUid', '==', uidKey), limit(25))),
+        getDocs(query(collection(db, path), where('userId', '==', uidKey), limit(25))),
+      ])
     );
     const byId = new Map<string, FsCampaign>();
     for (const res of snaps) {
@@ -874,6 +898,7 @@ export async function createCampaignInFirestore(
   documentId?: string
 ): Promise<string> {
   const uid = requireVerifiedUid();
+  const authUid = auth.currentUser?.uid || uid;
   const safeDocId =
     documentId && /^[a-zA-Z0-9_-]+$/.test(documentId)
       ? documentId
@@ -909,10 +934,11 @@ export async function createCampaignInFirestore(
     : Math.max(0, campaign.amountPaidPKR ?? campaign.chargedAmountPKR ?? campaign.totalPayablePKR);
 
   const payload: Record<string, unknown> = {
-    ownerUid: uid,
-    userId: uid,
-    uid,
-    promoterUid: uid,
+    ownerUid: authUid,
+    userId: authUid,
+    uid: authUid,
+    promoterUid: authUid,
+    ...(uid !== authUid ? { canonicalUid: uid } : {}),
     userEmail: resolvedEmail,
     title: campaign.title.slice(0, 180),
     channelOrAppName: (campaign.channelOrAppName || '@BossClient').slice(0, 140),
@@ -1024,7 +1050,7 @@ export async function createCampaignInFirestore(
           rawTransactionId: rawTid.slice(0, 120),
           source: 'campaign_order',
           refId: safeDocId,
-          userId: uid,
+          userId: authUid,
           userEmail: (campaign.clientEmail || auth.currentUser?.email || '')
             .trim()
             .toLowerCase()
@@ -1074,13 +1100,20 @@ export async function createCampaignInFirestore(
           );
           mirrorSnaps.forEach((snap, idx) => {
             if (!snap || !snap.exists()) return;
-            const mBal = safeNum(snap.data()?.balancePKR, -1);
+            const docData = snap.data();
+            const mBal = safeNum(docData?.balancePKR, -1);
             if (mBal >= deductAmount - 0.001) {
-              batch.update(mirrorRefs[idx], {
-                balancePKR: Math.max(0, Math.round((mBal - deductAmount) * 100) / 100),
+              const nextMBal = Math.max(0, Math.round((mBal - deductAmount) * 100) / 100);
+              const upd: Record<string, unknown> = {
+                balancePKR: nextMBal,
                 lastCampaignId: safeDocId,
                 updatedAt: serverTimestamp(),
-              });
+              };
+              const mWB = docData?.walletBalance;
+              if (typeof mWB === 'number' && Number.isFinite(mWB)) {
+                upd.walletBalance = Math.min(mWB, nextMBal);
+              }
+              batch.update(mirrorRefs[idx], upd);
             }
           });
         }
@@ -2119,13 +2152,20 @@ export async function resolveHighestValueCanonicalAccount(params: {
     accSnap: DocumentSnapshot<DocumentData> | null;
     walletSnap: DocumentSnapshot<DocumentData> | null;
     legacyWalletSnap: DocumentSnapshot<DocumentData> | null;
+    adminRoleSnap: DocumentSnapshot<DocumentData> | null;
   }
 
   const candidateDocsMap = new Map<string, CandidateDocs>();
   const ensureBucket = (uidKey: string): CandidateDocs => {
     let entry = candidateDocsMap.get(uidKey);
     if (!entry) {
-      entry = { userSnap: null, accSnap: null, walletSnap: null, legacyWalletSnap: null };
+      entry = {
+        userSnap: null,
+        accSnap: null,
+        walletSnap: null,
+        legacyWalletSnap: null,
+        adminRoleSnap: null,
+      };
       candidateDocsMap.set(uidKey, entry);
     }
     return entry;
@@ -2226,16 +2266,17 @@ export async function resolveHighestValueCanonicalAccount(params: {
     await Promise.allSettled(queryTasks);
   }
 
-  // 2. Direct getDoc across all discovered IDs (capped at 15) for users, userAccounts, userWallets, wallets
+  // 2. Direct getDoc across all discovered IDs (capped at 15) for users, userAccounts, userWallets, wallets, adminRoles
   const idList = Array.from(discoveredIds).slice(0, 15);
   await Promise.allSettled(
     idList.map(async (uidKey) => {
       const bucket = ensureBucket(uidKey);
-      const [uRes, aRes, wRes, lwRes] = await Promise.allSettled([
+      const [uRes, aRes, wRes, lwRes, arRes] = await Promise.allSettled([
         bucket.userSnap ? Promise.resolve(bucket.userSnap) : getDoc(doc(db, 'users', uidKey)),
         bucket.accSnap ? Promise.resolve(bucket.accSnap) : getDoc(doc(db, 'userAccounts', uidKey)),
         getDoc(doc(db, 'userWallets', uidKey)),
         getDoc(doc(db, 'wallets', uidKey)),
+        getDoc(doc(db, 'adminRoles', uidKey)),
       ]);
       if (uRes.status === 'fulfilled' && uRes.value && uRes.value.exists()) {
         bucket.userSnap = uRes.value;
@@ -2248,6 +2289,9 @@ export async function resolveHighestValueCanonicalAccount(params: {
       }
       if (lwRes.status === 'fulfilled' && lwRes.value && lwRes.value.exists()) {
         bucket.legacyWalletSnap = lwRes.value;
+      }
+      if (arRes.status === 'fulfilled' && arRes.value && arRes.value.exists()) {
+        bucket.adminRoleSnap = arRes.value;
       }
     })
   );
@@ -2269,16 +2313,18 @@ export async function resolveHighestValueCanonicalAccount(params: {
         .slice(0, 5)
         .map(async (uidKey) => {
           const bucket = ensureBucket(uidKey);
-          const [uRes, aRes, wRes, lwRes] = await Promise.allSettled([
+          const [uRes, aRes, wRes, lwRes, arRes] = await Promise.allSettled([
             getDoc(doc(db, 'users', uidKey)),
             getDoc(doc(db, 'userAccounts', uidKey)),
             getDoc(doc(db, 'userWallets', uidKey)),
             getDoc(doc(db, 'wallets', uidKey)),
+            getDoc(doc(db, 'adminRoles', uidKey)),
           ]);
           if (uRes.status === 'fulfilled' && uRes.value.exists()) bucket.userSnap = uRes.value;
           if (aRes.status === 'fulfilled' && aRes.value.exists()) bucket.accSnap = aRes.value;
           if (wRes.status === 'fulfilled' && wRes.value.exists()) bucket.walletSnap = wRes.value;
           if (lwRes.status === 'fulfilled' && lwRes.value.exists()) bucket.legacyWalletSnap = lwRes.value;
+          if (arRes.status === 'fulfilled' && arRes.value.exists()) bucket.adminRoleSnap = arRes.value;
         })
     );
   }
@@ -2307,9 +2353,12 @@ export async function resolveHighestValueCanonicalAccount(params: {
     const lwDoc = bucket.legacyWalletSnap?.exists()
       ? (bucket.legacyWalletSnap.data() as Record<string, unknown>)
       : null;
+    const arDoc = bucket.adminRoleSnap?.exists()
+      ? (bucket.adminRoleSnap.data() as Record<string, unknown>)
+      : null;
 
     const docEmail = safeStr(
-      uDoc?.email || aDoc?.email || wDoc?.userEmail || lwDoc?.userEmail
+      uDoc?.email || aDoc?.email || wDoc?.userEmail || lwDoc?.userEmail || arDoc?.email
     )
       .trim()
       .toLowerCase();
@@ -2334,7 +2383,7 @@ export async function resolveHighestValueCanonicalAccount(params: {
       ((Array.isArray(uDoc?.linkedUids) && uDoc.linkedUids.includes(authSelfUid)) ||
         (Array.isArray(aDoc?.linkedUids) && aDoc.linkedUids.includes(authSelfUid)));
 
-    const docExists = Boolean(uDoc || aDoc || wDoc || lwDoc);
+    const docExists = Boolean(uDoc || aDoc || wDoc || lwDoc || arDoc);
     if (!idMatchesCaller && !emailMatches && !phoneMatches && !linkedMatches) {
       continue;
     }
@@ -2354,20 +2403,8 @@ export async function resolveHighestValueCanonicalAccount(params: {
       matchedExistingUids.push(uidKey);
     }
 
-    const walletBal = Math.max(
-      0,
-      safeNum(wDoc?.balancePKR, 0),
-      safeNum(wDoc?.walletBalance, 0),
-      safeNum(lwDoc?.balancePKR, 0),
-      safeNum(lwDoc?.walletBalance, 0)
-    );
-    const accountBal = Math.max(
-      0,
-      safeNum(uDoc?.balancePKR, 0),
-      safeNum(uDoc?.walletBalance, 0),
-      safeNum(aDoc?.balancePKR, 0),
-      safeNum(aDoc?.walletBalance, 0)
-    );
+    const walletBal = Math.max(0, readDocBalancePKR(wDoc), readDocBalancePKR(lwDoc));
+    const accountBal = Math.max(0, readDocBalancePKR(uDoc), readDocBalancePKR(aDoc));
     const bal = Math.max(walletBal, accountBal);
     const voucher = Math.max(
       0,
@@ -2390,18 +2427,14 @@ export async function resolveHighestValueCanonicalAccount(params: {
       safeNum(wDoc?.totalReferralsCount, 0),
       safeNum(wDoc?.referredUsersCount, 0)
     );
-    const role = safeStr(uDoc?.role || aDoc?.role, 'user').trim().toLowerCase();
-    const isOwnerOrAdmin =
-      docEmail === 'ssaboor2t@gmail.com' ||
-      cleanEmail === 'ssaboor2t@gmail.com' ||
-      role === 'owner' ||
-      role === 'admin' ||
-      role === 'superadmin' ||
-      role === 'super_admin' ||
-      uDoc?.isAdmin === true ||
-      uDoc?.isOwner === true ||
-      aDoc?.isAdmin === true ||
-      aDoc?.isOwner === true;
+    const role = pickHighestAuthorityRole(
+      readActiveAdminRoleDoc(arDoc),
+      safeStr(uDoc?.role),
+      safeStr(aDoc?.role),
+      uDoc?.isOwner === true || aDoc?.isOwner === true ? 'owner' : undefined,
+      uDoc?.isAdmin === true || aDoc?.isAdmin === true ? 'admin' : undefined
+    );
+    const isOwnerOrAdmin = isStaffRole(role, docEmail || cleanEmail);
 
     const providerStr = safeStr(uDoc?.authProvider || aDoc?.authProvider).toLowerCase();
     const isGoogleLinked =
@@ -2900,21 +2933,9 @@ export async function syncAndMergeCanonicalUserAccount(
     .trim()
     .slice(0, 1000);
 
-  const canonWalletBal = Math.max(
-    0,
-    safeNum(canonWallet?.balancePKR, 0),
-    safeNum(canonWallet?.walletBalance, 0)
-  );
-  const canonUserBal = Math.max(
-    0,
-    safeNum(canonUser?.balancePKR, 0),
-    safeNum(canonUser?.walletBalance, 0)
-  );
-  const canonAccBal = Math.max(
-    0,
-    safeNum(canonAcc?.balancePKR, 0),
-    safeNum(canonAcc?.walletBalance, 0)
-  );
+  const canonWalletBal = readDocBalancePKR(canonWallet);
+  const canonUserBal = readDocBalancePKR(canonUser);
+  const canonAccBal = readDocBalancePKR(canonAcc);
   const canonVoucherBal = Math.max(0, safeNum(canonWallet?.returnVoucherBalancePKR, 0));
 
   if (blockResolution.isBlocked || resolution.isBlocked) {
@@ -3419,6 +3440,8 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
     }
     let accRaw: Record<string, unknown> | null = null;
     let userRaw: Record<string, unknown> | null = null;
+    let adminRoleRaw: Record<string, unknown> | null = null;
+    let authAdminRoleRaw: Record<string, unknown> | null = null;
 
     const emitMerged = () => {
       if (!accRaw && !userRaw) {
@@ -3448,23 +3471,29 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
           : typeof accRaw?.freePackageLimit === 'number'
             ? accRaw.freePackageLimit
             : undefined;
+      const resolvedRole = pickHighestAuthorityRole(
+        readActiveAdminRoleDoc(adminRoleRaw),
+        readActiveAdminRoleDoc(authAdminRoleRaw),
+        safeStr(userRaw?.role),
+        safeStr(accRaw?.role),
+        userRaw?.isOwner === true || accRaw?.isOwner === true ? 'owner' : undefined,
+        userRaw?.isAdmin === true || accRaw?.isAdmin === true ? 'admin' : undefined
+      );
       onData({
         id: ownerUid,
         ownerUid: safeStr(primary.ownerUid || secondary.ownerUid, ownerUid),
         userId: safeStr(primary.userId || secondary.userId, ownerUid),
         email: resolvedEmail,
         name: resolvedName,
-        role: safeStr(primary.role || secondary.role, 'user'),
+        role: resolvedRole,
         accountType: safeStr(primary.accountType || secondary.accountType, 'both'),
         authProvider: safeStr(primary.authProvider || secondary.authProvider, 'google'),
         emailVerified: Boolean(primary.emailVerified || secondary.emailVerified),
         isSuspended: blockResolution.isBlocked,
         balancePKR: Math.max(
           0,
-          safeNum(userRaw?.balancePKR, 0),
-          safeNum(userRaw?.walletBalance, 0),
-          safeNum(accRaw?.balancePKR, 0),
-          safeNum(accRaw?.walletBalance, 0)
+          readDocBalancePKR(userRaw),
+          readDocBalancePKR(accRaw)
         ),
         freeMonetizationEnabled: freeEnabled,
         freePackageLimit: rawLimit,
@@ -3513,6 +3542,33 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
         }
       )
     );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'adminRoles', ownerUid),
+        (snapshot) => {
+          adminRoleRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+          emitMerged();
+        },
+        () => {
+          // Non-fatal if user has no adminRoles doc
+        }
+      )
+    );
+
+    const authUid = auth.currentUser?.uid;
+    if (authUid && authUid !== ownerUid) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'adminRoles', authUid),
+          (snapshot) => {
+            authAdminRoleRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {}
+        )
+      );
+    }
 
     return () => {
       unsubs.forEach((u) => u());
@@ -4319,7 +4375,7 @@ function mapRawPayoutDoc(id: string, raw: Record<string, unknown>): FsPayout {
     ownerUid: safeStr(raw.ownerUid || raw.uid || raw.userId),
     userName: safeStr(raw.userName || raw.name),
     userEmail: safeStr(raw.userEmail || raw.email),
-    amountPKR: safeNum(raw.amountPKR, 0),
+    amountPKR: safeNum(raw.amountPKR ?? raw.amount, 0),
     currency: safeStr(raw.currency, 'PKR'),
     paymentMethod: safeStr(raw.paymentMethod || raw.method),
     accountTitle: safeStr(raw.accountTitle),
@@ -4506,6 +4562,7 @@ export async function createPayoutRequestInFirestore(params: {
   userEmail: string;
 }): Promise<string> {
   const uid = requireVerifiedUid();
+  const authUid = auth.currentUser?.uid || uid;
   const safeAmount = Math.round(params.amountPKR * 100) / 100;
   if (!Number.isFinite(safeAmount) || safeAmount < 100) {
     throw new Error('Minimum withdrawal Rs. 100 PKR hai');
@@ -4526,7 +4583,6 @@ export async function createPayoutRequestInFirestore(params: {
   const userRef = doc(db, 'users', uid);
   const userAccountRef = doc(db, 'userAccounts', uid);
   const legacyUserAccountRef = doc(db, 'userAccounts', `usr_${uid}`);
-  const authUid = auth.currentUser?.uid;
   const authMirrorRefs =
     authUid && authUid !== uid
       ? [
@@ -4555,15 +4611,16 @@ export async function createPayoutRequestInFirestore(params: {
   let maxLiveBalance = 0;
   for (const entry of balanceDocs) {
     if (entry.snap.status === 'fulfilled' && entry.snap.value.exists()) {
-      const bal = entry.snap.value.data()?.balancePKR;
-      if (typeof bal === 'number' && Number.isFinite(bal)) {
+      const docData = entry.snap.value.data() as Record<string, unknown>;
+      const bal = readDocBalancePKR(docData);
+      if (typeof docData?.balancePKR === 'number' || typeof docData?.walletBalance === 'number') {
         foundAnyBalanceDoc = true;
         if (bal > maxLiveBalance) maxLiveBalance = bal;
       }
     }
   }
 
-  if (foundAnyBalanceDoc && maxLiveBalance + 0.01 < safeAmount) {
+  if (!foundAnyBalanceDoc || maxLiveBalance + 0.01 < safeAmount) {
     throw new Error(
       `Wallet mein kaafi balance nahi hai (Available: Rs. ${maxLiveBalance.toFixed(2)}).`
     );
@@ -4573,20 +4630,21 @@ export async function createPayoutRequestInFirestore(params: {
   const payoutRef = doc(db, 'payouts', payoutId);
 
   const withdrawalPayload = {
-    uid,
-    userId: uid,
+    uid: authUid,
+    userId: authUid,
     ownerUid: uid,
     email: cleanEmail,
     name: cleanName,
     userEmail: cleanEmail,
     userName: cleanName,
+    amount: safeAmount,
     amountPKR: safeAmount,
     currency: 'PKR',
     method: cleanMethod,
     paymentMethod: cleanMethod,
     accountTitle: cleanTitle,
     accountNumber: cleanNumber,
-    status: 'PENDING',
+    status: 'pending',
     userNotice: 'Received in 24 Hours',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -4594,17 +4652,19 @@ export async function createPayoutRequestInFirestore(params: {
 
   const payoutPayload = {
     ownerUid: uid,
-    uid,
-    userId: uid,
+    uid: authUid,
+    userId: authUid,
     userName: cleanName,
     userEmail: cleanEmail,
     email: cleanEmail,
+    amount: safeAmount,
     amountPKR: safeAmount,
     currency: 'PKR',
+    method: cleanMethod,
     paymentMethod: cleanMethod,
     accountTitle: cleanTitle,
     accountNumber: cleanNumber,
-    status: 'Pending',
+    status: 'pending',
     userNotice: 'Received in 24 Hours',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -4618,24 +4678,46 @@ export async function createPayoutRequestInFirestore(params: {
   const pendingBalanceUpdates: Array<{
     path: string;
     ref: typeof userWalletRef;
-    nextBal: number;
+    payload: Record<string, unknown>;
   }> = [];
 
-  // Atomically deduct balancePKR ONLY on existing docs with sufficient balance (exact rounded value avoids -1e-14 drift)
+  // Atomically deduct BOTH balancePKR and walletBalance ONLY downward on existing docs (never inflate)
   for (const entry of balanceDocs) {
     if (entry.snap.status === 'fulfilled' && entry.snap.value.exists()) {
-      const currentBal = entry.snap.value.data()?.balancePKR;
-      if (typeof currentBal === 'number' && Number.isFinite(currentBal) && currentBal + 0.01 >= safeAmount) {
+      const docData = entry.snap.value.data() as Record<string, unknown>;
+      const currentBal = typeof docData?.balancePKR === 'number' && Number.isFinite(docData.balancePKR)
+        ? docData.balancePKR
+        : null;
+      const currentWalletBal = typeof docData?.walletBalance === 'number' && Number.isFinite(docData.walletBalance)
+        ? docData.walletBalance
+        : null;
+
+      const upd: Record<string, unknown> = {
+        lastWithdrawalId: payoutId,
+        updatedAt: serverTimestamp(),
+      };
+      let hasDeduction = false;
+
+      if (currentBal !== null && currentBal > 0) {
         const nextBal = Math.max(0, Math.round((currentBal - safeAmount) * 100) / 100);
         if (nextBal < currentBal) {
-          pendingBalanceUpdates.push({ path: entry.ref.path, ref: entry.ref, nextBal });
-          targetPaths.push(entry.ref.path);
-          batch.update(entry.ref, {
-            balancePKR: nextBal,
-            lastWithdrawalId: payoutId,
-            updatedAt: serverTimestamp(),
-          });
+          upd.balancePKR = nextBal;
+          hasDeduction = true;
         }
+      }
+      if (currentWalletBal !== null && currentWalletBal > 0) {
+        const targetCap = typeof upd.balancePKR === 'number' ? upd.balancePKR : Math.max(0, Math.round((currentWalletBal - safeAmount) * 100) / 100);
+        const nextWB = Math.min(currentWalletBal, Math.max(0, Math.min(targetCap, Math.round((currentWalletBal - safeAmount) * 100) / 100)));
+        if (nextWB < currentWalletBal) {
+          upd.walletBalance = nextWB;
+          hasDeduction = true;
+        }
+      }
+
+      if (hasDeduction) {
+        pendingBalanceUpdates.push({ path: entry.ref.path, ref: entry.ref, payload: upd });
+        targetPaths.push(entry.ref.path);
+        batch.update(entry.ref, upd);
       }
     }
   }
@@ -4674,11 +4756,7 @@ export async function createPayoutRequestInFirestore(params: {
 
       for (const upd of pendingBalanceUpdates) {
         try {
-          await updateDoc(upd.ref, {
-            balancePKR: upd.nextBal,
-            lastWithdrawalId: payoutId,
-            updatedAt: serverTimestamp(),
-          });
+          await updateDoc(upd.ref, upd.payload);
         } catch (uErr) {
           console.error('Withdrawal balance deduction failed:', upd.path, uErr);
         }
