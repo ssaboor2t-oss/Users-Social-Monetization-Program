@@ -27,7 +27,7 @@ import {
 import { APP_VERSION } from './version';
 import { checkForOtaUpdate, initOtaAutoUpdater } from './services/otaService';
 import { formatPkr } from './utils/crypto';
-import { ADMIN_PANEL_URL, computeUserRoleBadge, isStaffRole } from './utils/userRoleBadge';
+import { computeUserRoleBadge, isStaffRole } from './utils/userRoleBadge';
 import * as storage from './utils/storage';
 import * as adminApi from './services/adminApi';
 import * as fsService from './services/firestoreService';
@@ -1050,16 +1050,6 @@ export const App: React.FC = () => {
               </button>
             );
           })}
-          {(isOwner || isAdmin) && (
-            <a
-              href={ADMIN_PANEL_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold border border-amber-400/55 bg-amber-400/15 hover:bg-amber-400/25 text-amber-200 transition whitespace-nowrap"
-            >
-              🛡️ Admin Panel ↗
-            </a>
-          )}
         </div>
       </div>
 
@@ -1266,7 +1256,6 @@ export const App: React.FC = () => {
               gateways={earn.platformSettings.gateways}
               isOwner={isOwner}
               isAdmin={isAdmin}
-              adminPanelUrl={ADMIN_PANEL_URL}
               roleBadge={currentUserRoleBadge}
               userId={activeSession.userId}
               userName={activeSession.displayName}
