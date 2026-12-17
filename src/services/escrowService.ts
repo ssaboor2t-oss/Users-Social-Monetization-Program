@@ -25,8 +25,10 @@ import {
 } from '../firebase';
 import { safeNum, safeStr } from '../utils/crypto';
 import {
+  buildDownwardBalanceUpdate,
   getActiveLinkedUids,
   isCloudUserVerified,
+  readDocBalancePKR,
   resolveActiveCanonicalUid,
 } from './firestoreService';
 import {
@@ -819,8 +821,14 @@ export async function createEscrowDeal(params: {
     let found = false;
     snaps.forEach((s) => {
       if (s.status === 'fulfilled' && s.value.exists()) {
-        const b = s.value.data()?.balancePKR;
-        if (typeof b === 'number' && Number.isFinite(b)) {
+        const docData = s.value.data() as Record<string, unknown>;
+        const b = readDocBalancePKR(docData);
+        if (
+          b > 0 ||
+          typeof docData?.balancePKR === 'number' ||
+          typeof docData?.walletBalance === 'number' ||
+          typeof docData?.balance === 'number'
+        ) {
           found = true;
           if (b > maxBal) maxBal = b;
         }
@@ -835,27 +843,13 @@ export async function createEscrowDeal(params: {
 
     snaps.forEach((s, idx) => {
       if (s.status === 'fulfilled' && s.value.exists()) {
-        const docData = s.value.data();
-        const cur = docData?.balancePKR;
-        if (
-          typeof cur === 'number' &&
-          Number.isFinite(cur) &&
-          cur + 0.01 >= breakdown.totalBuyerPaidPKR
-        ) {
-          const nextBal = Math.max(
-            0,
-            Math.round((cur - breakdown.totalBuyerPaidPKR) * 100) / 100
-          );
-          if (nextBal < cur) {
-            const upd: Record<string, unknown> = {
-              balancePKR: nextBal,
-              lastEscrowDealId: dealId,
-              updatedAt: serverTimestamp(),
-            };
-            const curWB = docData?.walletBalance;
-            if (typeof curWB === 'number' && Number.isFinite(curWB)) {
-              upd.walletBalance = Math.min(curWB, nextBal);
-            }
+        const docData = s.value.data() as Record<string, unknown>;
+        if (readDocBalancePKR(docData) + 0.01 >= breakdown.totalBuyerPaidPKR) {
+          const upd = buildDownwardBalanceUpdate(docData, breakdown.totalBuyerPaidPKR, {
+            lastEscrowDealId: dealId,
+            updatedAt: serverTimestamp(),
+          });
+          if (upd) {
             batch.update(refs[idx], upd);
           }
         }
@@ -1233,8 +1227,14 @@ export async function payAwaitingEscrowDeal(params: {
     let found = false;
     snaps.forEach((s) => {
       if (s.status === 'fulfilled' && s.value.exists()) {
-        const b = s.value.data()?.balancePKR;
-        if (typeof b === 'number' && Number.isFinite(b)) {
+        const docData = s.value.data() as Record<string, unknown>;
+        const b = readDocBalancePKR(docData);
+        if (
+          b > 0 ||
+          typeof docData?.balancePKR === 'number' ||
+          typeof docData?.walletBalance === 'number' ||
+          typeof docData?.balance === 'number'
+        ) {
           found = true;
           if (b > maxBal) maxBal = b;
         }
@@ -1249,20 +1249,13 @@ export async function payAwaitingEscrowDeal(params: {
 
     snaps.forEach((s, idx) => {
       if (s.status === 'fulfilled' && s.value.exists()) {
-        const docData = s.value.data();
-        const cur = docData?.balancePKR;
-        if (typeof cur === 'number' && Number.isFinite(cur) && cur + 0.01 >= totalPayable) {
-          const nextBal = Math.max(0, Math.round((cur - totalPayable) * 100) / 100);
-          if (nextBal < cur) {
-            const upd: Record<string, unknown> = {
-              balancePKR: nextBal,
-              lastEscrowDealId: params.deal.id,
-              updatedAt: serverTimestamp(),
-            };
-            const curWB = docData?.walletBalance;
-            if (typeof curWB === 'number' && Number.isFinite(curWB)) {
-              upd.walletBalance = Math.min(curWB, nextBal);
-            }
+        const docData = s.value.data() as Record<string, unknown>;
+        if (readDocBalancePKR(docData) + 0.01 >= totalPayable) {
+          const upd = buildDownwardBalanceUpdate(docData, totalPayable, {
+            lastEscrowDealId: params.deal.id,
+            updatedAt: serverTimestamp(),
+          });
+          if (upd) {
             batch.update(refs[idx], upd);
           }
         }

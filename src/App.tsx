@@ -478,7 +478,12 @@ export const App: React.FC = () => {
     deviceId,
     isFirebaseUser: Boolean(activeSession?.isFirebaseUser),
     canonicalBalancePkr:
-      canonicalUser && activeSession && canonicalUser.uid === activeSession.uid
+      canonicalUser &&
+      activeSession &&
+      (canonicalUser.uid === activeSession.uid ||
+        (Boolean(canonicalUser.email) &&
+          Boolean(activeSession.email) &&
+          canonicalUser.email.toLowerCase() === activeSession.email.toLowerCase()))
         ? canonicalUser.balancePKR
         : undefined,
     activeSection:

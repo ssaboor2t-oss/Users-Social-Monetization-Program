@@ -18,6 +18,7 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, authPersistenceReady, db, ensureFirebaseAuth, googleProvider } from '../firebase';
 import {
   clearCanonicalSessionMapping,
+  readDocBalancePKR,
   resetUserAccountsPermissionCache,
   resolveActiveCanonicalUid,
   resolveBestRealUserName,
@@ -25,7 +26,7 @@ import {
   syncAndMergeCanonicalUserAccount,
 } from '../services/firestoreService';
 import * as adminApi from '../services/adminApi';
-import { safeNum, safeStr } from '../utils/crypto';
+import { safeStr } from '../utils/crypto';
 import { pickHighestAuthorityRole } from '../utils/userRoleBadge';
 import * as storage from '../utils/storage';
 import {
@@ -295,6 +296,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const targetCanonicalUid =
     resolvedCanonicalUid ||
+    (firebaseUser?.uid ? resolveActiveCanonicalUid(firebaseUser.uid) : null) ||
     firebaseUser?.uid ||
     (canonicalUser?.uid && !canonicalUser.uid.startsWith('guest_') ? canonicalUser.uid : null);
 
@@ -309,17 +311,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let uRaw: Record<string, unknown> | null = null;
     let aRaw: Record<string, unknown> | null = null;
     let wRaw: Record<string, unknown> | null = null;
+    let lwRaw: Record<string, unknown> | null = null;
+    let authURaw: Record<string, unknown> | null = null;
+    let authARaw: Record<string, unknown> | null = null;
+    let authWRaw: Record<string, unknown> | null = null;
+    let authLwRaw: Record<string, unknown> | null = null;
     let adminRoleRaw: Record<string, unknown> | null = null;
     let authAdminRoleRaw: Record<string, unknown> | null = null;
     let hasAnySnapshot = false;
-
-    const readDocBal = (rawDoc: Record<string, unknown> | null): number => {
-      if (!rawDoc) return 0;
-      if (typeof rawDoc.balancePKR === 'number' && Number.isFinite(rawDoc.balancePKR)) {
-        return Math.max(0, rawDoc.balancePKR);
-      }
-      return Math.max(0, safeNum(rawDoc.walletBalance, 0));
-    };
 
     const readActiveAdminRole = (rawDoc: Record<string, unknown> | null): string | null => {
       if (!rawDoc) return null;
@@ -337,11 +336,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const emitCanonical = () => {
       if (cancelled || !hasAnySnapshot) return;
-      if (!uRaw && !aRaw && !wRaw) return;
-      const uBal = readDocBal(uRaw);
-      const aBal = readDocBal(aRaw);
-      const wBal = readDocBal(wRaw);
-      const maxBal = Math.max(uBal, aBal, wBal);
+      if (!uRaw && !aRaw && !wRaw && !lwRaw && !authURaw && !authARaw && !authWRaw && !authLwRaw) return;
+      const maxBal = Math.max(
+        readDocBalancePKR(uRaw),
+        readDocBalancePKR(aRaw),
+        readDocBalancePKR(wRaw),
+        readDocBalancePKR(lwRaw),
+        readDocBalancePKR(authURaw),
+        readDocBalancePKR(authARaw),
+        readDocBalancePKR(authWRaw),
+        readDocBalancePKR(authLwRaw)
+      );
 
       const stored = storage.getUser();
       const backendSess = storage.getBackendAuthSession();
@@ -349,6 +354,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         uRaw?.email ||
           aRaw?.email ||
           wRaw?.userEmail ||
+          lwRaw?.userEmail ||
+          authURaw?.email ||
+          authARaw?.email ||
+          authWRaw?.userEmail ||
           firebaseUser?.email ||
           backendSess?.email ||
           stored?.identifier
@@ -360,6 +369,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           uRaw?.name,
           aRaw?.name,
           wRaw?.userName,
+          authURaw?.name,
+          authARaw?.name,
           firebaseUser?.displayName,
           backendSess?.name,
         ],
@@ -370,11 +381,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         readActiveAdminRole(authAdminRoleRaw),
         safeStr(uRaw?.role),
         safeStr(aRaw?.role),
+        safeStr(authURaw?.role),
+        safeStr(authARaw?.role),
         uRaw?.isOwner === true || aRaw?.isOwner === true ? 'owner' : undefined,
         uRaw?.isAdmin === true || aRaw?.isAdmin === true ? 'admin' : undefined,
         safeStr(backendSess?.role)
       );
-      const bestPhoto = safeStr(uRaw?.photoURL || firebaseUser?.photoURL) || undefined;
+      const bestPhoto = safeStr(uRaw?.photoURL || authURaw?.photoURL || firebaseUser?.photoURL) || undefined;
 
       const referredBy = safeStr(uRaw?.referredBy || aRaw?.referredBy || wRaw?.referredBy) || undefined;
       const referredByUid =
@@ -445,6 +458,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
       unsubs.push(
         onSnapshot(
+          doc(db, 'wallets', targetUid),
+          (snap) => {
+            hasAnySnapshot = true;
+            lwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+            emitCanonical();
+          },
+          () => {}
+        )
+      );
+      unsubs.push(
+        onSnapshot(
           doc(db, 'adminRoles', targetUid),
           (snap) => {
             adminRoleRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
@@ -456,6 +480,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const authUid = auth.currentUser?.uid;
       if (authUid && authUid !== targetUid) {
         unsubs.push(
+          onSnapshot(
+            doc(db, 'users', authUid),
+            (snap) => {
+              hasAnySnapshot = true;
+              authURaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              emitCanonical();
+            },
+            () => {}
+          ),
+          onSnapshot(
+            doc(db, 'userAccounts', authUid),
+            (snap) => {
+              hasAnySnapshot = true;
+              authARaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              emitCanonical();
+            },
+            () => {}
+          ),
+          onSnapshot(
+            doc(db, 'userWallets', authUid),
+            (snap) => {
+              hasAnySnapshot = true;
+              authWRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              emitCanonical();
+            },
+            () => {}
+          ),
+          onSnapshot(
+            doc(db, 'wallets', authUid),
+            (snap) => {
+              hasAnySnapshot = true;
+              authLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              emitCanonical();
+            },
+            () => {}
+          ),
           onSnapshot(
             doc(db, 'adminRoles', authUid),
             (snap) => {

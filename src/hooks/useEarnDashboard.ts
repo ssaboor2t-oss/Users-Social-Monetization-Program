@@ -518,11 +518,18 @@ export function useEarnDashboard(params: {
   }, [userId]);
 
   useEffect(() => {
-    canonicalBalanceRef.current = typeof canonicalBalancePkr === 'number' ? canonicalBalancePkr : 0;
-    if (typeof canonicalBalancePkr === 'number' && canonicalBalancePkr > 0) {
+    canonicalBalanceRef.current =
+      typeof canonicalBalancePkr === 'number' && Number.isFinite(canonicalBalancePkr)
+        ? Math.max(0, canonicalBalancePkr)
+        : 0;
+    if (typeof canonicalBalancePkr === 'number' && Number.isFinite(canonicalBalancePkr)) {
       setWalletState((prev) => ({
         ...prev,
-        balancePkr: Math.max(prev.balancePkr, canonicalBalancePkr),
+        balancePkr: Math.max(
+          accountDocBalRef.current,
+          walletDocBalRef.current,
+          canonicalBalanceRef.current
+        ),
       }));
     }
   }, [canonicalBalancePkr]);
@@ -1413,7 +1420,8 @@ export function useEarnDashboard(params: {
           isSuspended: account?.isSuspended === true,
           balancePkr: Math.max(
             accountDocBalRef.current,
-            walletDocBalRef.current
+            walletDocBalRef.current,
+            canonicalBalanceRef.current
           ),
         }));
         setFreeMonetizationEnabled(account?.freeMonetizationEnabled === true);
@@ -1428,7 +1436,17 @@ export function useEarnDashboard(params: {
 
     unsubs.push(
       fsService.observeUserWallet(userId, (fsWallet) => {
-        if (!fsWallet) return;
+        if (!fsWallet) {
+          walletDocBalRef.current = 0;
+          setWalletState((current) => ({
+            ...current,
+            balancePkr: Math.max(
+              accountDocBalRef.current,
+              canonicalBalanceRef.current
+            ),
+          }));
+          return;
+        }
         walletDocBalRef.current = Math.max(0, fsWallet.balancePKR);
         const todayDate = currentPktDateString();
         const isNewDay =
@@ -1457,9 +1475,9 @@ export function useEarnDashboard(params: {
           return {
             ...current,
             balancePkr: Math.max(
-              fsWallet.balancePKR,
+              walletDocBalRef.current,
               accountDocBalRef.current,
-              typeof canonicalBalancePkr === 'number' ? canonicalBalancePkr : 0
+              canonicalBalanceRef.current
             ),
             pendingEarningsPkr: fsWallet.pendingEarningsPKR,
             totalLifetimeEarnedPkr: fsWallet.totalEarnedPKR,
@@ -1563,7 +1581,6 @@ export function useEarnDashboard(params: {
     userEmail,
     deviceId,
     isFirebaseUser,
-    canonicalBalancePkr,
     syncLimitsFromPricingPlans,
     mergeCompletedIds,
   ]);

@@ -49,12 +49,60 @@ import {
   sanitizeServiceLabel,
 } from '../types/models';
 
-function readDocBalancePKR(docData?: Record<string, unknown> | null): number {
+export function readDocBalancePKR(docData?: Record<string, unknown> | null): number {
   if (!docData) return 0;
-  if (typeof docData.balancePKR === 'number' && Number.isFinite(docData.balancePKR)) {
-    return Math.max(0, docData.balancePKR);
+  return Math.max(
+    0,
+    safeNum(docData.balancePKR, 0),
+    safeNum(docData.walletBalance, 0),
+    safeNum(docData.balance, 0),
+    safeNum(docData.balancePkr, 0),
+    safeNum(docData.availableBalance, 0),
+    safeNum(docData.currentBalance, 0)
+  );
+}
+
+export function buildDownwardBalanceUpdate(
+  docData: Record<string, unknown> | undefined | null,
+  deductAmount: number,
+  extraFields: Record<string, unknown> = {}
+): Record<string, unknown> | null {
+  if (!docData || !(deductAmount > 0)) return null;
+  const upd: Record<string, unknown> = { ...extraFields };
+  let hasDeduction = false;
+  const balanceKeys = [
+    'balancePKR',
+    'walletBalance',
+    'balance',
+    'balancePkr',
+    'availableBalance',
+    'currentBalance',
+  ] as const;
+
+  let lowestRemaining: number | null = null;
+  for (const key of balanceKeys) {
+    const rawVal = docData[key];
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 0) {
+      const nextVal = Math.max(0, Math.round((rawVal - deductAmount) * 100) / 100);
+      if (lowestRemaining === null || nextVal < lowestRemaining) {
+        lowestRemaining = nextVal;
+      }
+    }
   }
-  return Math.max(0, safeNum(docData.walletBalance, 0));
+
+  for (const key of balanceKeys) {
+    const rawVal = docData[key];
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 0) {
+      const computed = Math.max(0, Math.round((rawVal - deductAmount) * 100) / 100);
+      const nextVal = lowestRemaining !== null ? Math.min(rawVal, lowestRemaining, computed) : computed;
+      if (nextVal < rawVal) {
+        upd[key] = nextVal;
+        hasDeduction = true;
+      }
+    }
+  }
+
+  return hasDeduction ? upd : null;
 }
 
 function readActiveAdminRoleDoc(docData?: Record<string, unknown> | null): string | null {
@@ -1072,14 +1120,6 @@ export async function createCampaignInFirestore(
 
         if (isWalletPayment) {
           const deductAmount = Math.round(campaign.totalPayablePKR * 100) / 100;
-          const currentBal = safeNum(walletData?.balancePKR, 0);
-          if (currentBal + 0.001 < deductAmount) {
-            throw new Error(
-              `Insufficient wallet balance (Available: Rs. ${currentBal.toFixed(2)}, Required: Rs. ${deductAmount.toFixed(2)}).`
-            );
-          }
-          walletUpdate.balancePKR = Math.max(0, Math.round((currentBal - deductAmount) * 100) / 100);
-
           const authMirrorUid = auth.currentUser?.uid;
           const mirrorRefs = [
             doc(db, 'wallets', uid),
@@ -1098,22 +1138,41 @@ export async function createCampaignInFirestore(
           const mirrorSnaps = await Promise.all(
             mirrorRefs.map((ref) => getDoc(ref).catch(() => null))
           );
+
+          let maxAvailable = readDocBalancePKR(walletData as Record<string, unknown>);
+          mirrorSnaps.forEach((snap) => {
+            if (snap && snap.exists()) {
+              const mBal = readDocBalancePKR(snap.data() as Record<string, unknown>);
+              if (mBal > maxAvailable) maxAvailable = mBal;
+            }
+          });
+
+          if (maxAvailable + 0.001 < deductAmount) {
+            throw new Error(
+              `Insufficient wallet balance (Available: Rs. ${maxAvailable.toFixed(2)}, Required: Rs. ${deductAmount.toFixed(2)}).`
+            );
+          }
+
+          const primaryWalletUpd = buildDownwardBalanceUpdate(
+            walletData as Record<string, unknown>,
+            deductAmount,
+            {}
+          );
+          if (primaryWalletUpd) {
+            Object.assign(walletUpdate, primaryWalletUpd);
+          }
+
           mirrorSnaps.forEach((snap, idx) => {
             if (!snap || !snap.exists()) return;
-            const docData = snap.data();
-            const mBal = safeNum(docData?.balancePKR, -1);
-            if (mBal >= deductAmount - 0.001) {
-              const nextMBal = Math.max(0, Math.round((mBal - deductAmount) * 100) / 100);
-              const upd: Record<string, unknown> = {
-                balancePKR: nextMBal,
+            const docData = snap.data() as Record<string, unknown>;
+            if (readDocBalancePKR(docData) >= deductAmount - 0.001) {
+              const upd = buildDownwardBalanceUpdate(docData, deductAmount, {
                 lastCampaignId: safeDocId,
                 updatedAt: serverTimestamp(),
-              };
-              const mWB = docData?.walletBalance;
-              if (typeof mWB === 'number' && Number.isFinite(mWB)) {
-                upd.walletBalance = Math.min(mWB, nextMBal);
+              });
+              if (upd) {
+                batch.update(mirrorRefs[idx], upd);
               }
-              batch.update(mirrorRefs[idx], upd);
             }
           });
         }
@@ -1754,7 +1813,7 @@ export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWalle
           referralCode: safeStr(raw.referralCode),
           referredByCode: typeof raw.referredByCode === 'string' ? raw.referredByCode : undefined,
           referredByUid: typeof raw.referredByUid === 'string' ? raw.referredByUid : undefined,
-          balancePKR: safeNum(raw.balancePKR, 0),
+          balancePKR: readDocBalancePKR(raw as Record<string, unknown>),
           pendingEarningsPKR: safeNum(raw.pendingEarningsPKR, 0),
           totalEarnedPKR: safeNum(raw.totalEarnedPKR, 0),
           approvedTasksCount: safeNum(raw.approvedTasksCount, 0),
@@ -2175,7 +2234,7 @@ export async function resolveHighestValueCanonicalAccount(params: {
   if (auth.currentUser) {
     const queryTasks: Array<Promise<void>> = [];
     const runCollectionQuery = (
-      colName: 'users' | 'userAccounts' | 'userWallets',
+      colName: 'users' | 'userAccounts' | 'userWallets' | 'wallets',
       q: ReturnType<typeof query>
     ) => {
       queryTasks.push(
@@ -2193,6 +2252,7 @@ export async function resolveHighestValueCanonicalAccount(params: {
               const bucket = ensureBucket(d.id);
               if (colName === 'users') bucket.userSnap = d as unknown as DocumentSnapshot<DocumentData>;
               else if (colName === 'userAccounts') bucket.accSnap = d as unknown as DocumentSnapshot<DocumentData>;
+              else if (colName === 'wallets') bucket.legacyWalletSnap = d as unknown as DocumentSnapshot<DocumentData>;
               else bucket.walletSnap = d as unknown as DocumentSnapshot<DocumentData>;
             });
           })
@@ -2225,6 +2285,18 @@ export async function resolveHighestValueCanonicalAccount(params: {
         runCollectionQuery(
           'userWallets',
           query(collection(db, 'userWallets'), where('userEmail', '==', em), limit(10))
+        );
+        runCollectionQuery(
+          'userWallets',
+          query(collection(db, 'userWallets'), where('email', '==', em), limit(10))
+        );
+        runCollectionQuery(
+          'wallets',
+          query(collection(db, 'wallets'), where('userEmail', '==', em), limit(10))
+        );
+        runCollectionQuery(
+          'wallets',
+          query(collection(db, 'wallets'), where('email', '==', em), limit(10))
         );
       }
     }
@@ -2995,7 +3067,7 @@ export async function syncAndMergeCanonicalUserAccount(
   let transferVoucherPKR = 0;
 
   for (const b of shadowBundles) {
-    const wBal = Math.max(0, safeNum(b.walletDoc?.balancePKR, 0));
+    const wBal = readDocBalancePKR(b.walletDoc);
     const wVoucher = Math.max(0, safeNum(b.walletDoc?.returnVoucherBalancePKR, 0));
     if (b.walletDoc && (wBal > 0 || wVoucher > 0)) {
       transferShadowId = b.shadowId;
@@ -3004,11 +3076,7 @@ export async function syncAndMergeCanonicalUserAccount(
       transferVoucherPKR = wVoucher;
       break;
     }
-    const uBal = Math.max(
-      0,
-      safeNum(b.userDoc?.balancePKR, 0),
-      safeNum(b.userDoc?.walletBalance, 0)
-    );
+    const uBal = Math.max(readDocBalancePKR(b.userDoc), readDocBalancePKR(b.accDoc));
     if (b.userDoc && uBal > 0) {
       transferShadowId = b.shadowId;
       transferSourceType = 'users';
@@ -4613,7 +4681,14 @@ export async function createPayoutRequestInFirestore(params: {
     if (entry.snap.status === 'fulfilled' && entry.snap.value.exists()) {
       const docData = entry.snap.value.data() as Record<string, unknown>;
       const bal = readDocBalancePKR(docData);
-      if (typeof docData?.balancePKR === 'number' || typeof docData?.walletBalance === 'number') {
+      if (
+        bal > 0 ||
+        typeof docData?.balancePKR === 'number' ||
+        typeof docData?.walletBalance === 'number' ||
+        typeof docData?.balance === 'number' ||
+        typeof docData?.balancePkr === 'number' ||
+        typeof docData?.availableBalance === 'number'
+      ) {
         foundAnyBalanceDoc = true;
         if (bal > maxLiveBalance) maxLiveBalance = bal;
       }
@@ -4681,40 +4756,15 @@ export async function createPayoutRequestInFirestore(params: {
     payload: Record<string, unknown>;
   }> = [];
 
-  // Atomically deduct BOTH balancePKR and walletBalance ONLY downward on existing docs (never inflate)
+  // Atomically deduct ALL numeric balance fields ONLY downward on existing docs (never inflate)
   for (const entry of balanceDocs) {
     if (entry.snap.status === 'fulfilled' && entry.snap.value.exists()) {
       const docData = entry.snap.value.data() as Record<string, unknown>;
-      const currentBal = typeof docData?.balancePKR === 'number' && Number.isFinite(docData.balancePKR)
-        ? docData.balancePKR
-        : null;
-      const currentWalletBal = typeof docData?.walletBalance === 'number' && Number.isFinite(docData.walletBalance)
-        ? docData.walletBalance
-        : null;
-
-      const upd: Record<string, unknown> = {
+      const upd = buildDownwardBalanceUpdate(docData, safeAmount, {
         lastWithdrawalId: payoutId,
         updatedAt: serverTimestamp(),
-      };
-      let hasDeduction = false;
-
-      if (currentBal !== null && currentBal > 0) {
-        const nextBal = Math.max(0, Math.round((currentBal - safeAmount) * 100) / 100);
-        if (nextBal < currentBal) {
-          upd.balancePKR = nextBal;
-          hasDeduction = true;
-        }
-      }
-      if (currentWalletBal !== null && currentWalletBal > 0) {
-        const targetCap = typeof upd.balancePKR === 'number' ? upd.balancePKR : Math.max(0, Math.round((currentWalletBal - safeAmount) * 100) / 100);
-        const nextWB = Math.min(currentWalletBal, Math.max(0, Math.min(targetCap, Math.round((currentWalletBal - safeAmount) * 100) / 100)));
-        if (nextWB < currentWalletBal) {
-          upd.walletBalance = nextWB;
-          hasDeduction = true;
-        }
-      }
-
-      if (hasDeduction) {
+      });
+      if (upd) {
         pendingBalanceUpdates.push({ path: entry.ref.path, ref: entry.ref, payload: upd });
         targetPaths.push(entry.ref.path);
         batch.update(entry.ref, upd);

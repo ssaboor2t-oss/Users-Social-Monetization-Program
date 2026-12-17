@@ -23,6 +23,7 @@ import {
   isCloudUserVerified,
   isPlaceholderUserName,
   logOtpCodeToFirestore,
+  readDocBalancePKR,
   resolveActiveCanonicalUid,
   resolveBestRealUserName,
   resolveHighestValueCanonicalAccount,
@@ -1234,14 +1235,10 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
       const aData = aRes.status === 'fulfilled' && aRes.value.exists() ? aRes.value.data() : null;
       const maxBal = Math.max(
         0,
-        safeNum(wData?.balancePKR, 0),
-        safeNum(wData?.walletBalance, 0),
-        safeNum(lwData?.balancePKR, 0),
-        safeNum(lwData?.walletBalance, 0),
-        safeNum(uData?.balancePKR, 0),
-        safeNum(uData?.walletBalance, 0),
-        safeNum(aData?.balancePKR, 0),
-        safeNum(aData?.walletBalance, 0)
+        readDocBalancePKR(wData as Record<string, unknown>),
+        readDocBalancePKR(lwData as Record<string, unknown>),
+        readDocBalancePKR(uData as Record<string, unknown>),
+        readDocBalancePKR(aData as Record<string, unknown>)
       );
       return { uid: targetUid, wData, lwData, uData, aData, maxBal };
     };
