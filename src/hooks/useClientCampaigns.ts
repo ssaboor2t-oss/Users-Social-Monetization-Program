@@ -10,6 +10,7 @@ import {
   detectPlatformFromUrl,
   findCampaignTypeByServiceId,
   FREE_MONETIZATION_TID,
+  getCampaignDisplayTitle,
   getDefaultWatchDurationSeconds,
   GoldenCardStatus,
   isValidTrustpilotReviewUrl,
@@ -939,7 +940,7 @@ export function useClientCampaigns(params: {
         transactionId: newCampaign.transactionId,
         paymentMethod: resolvedPaymentMethod,
         amountPkr: total,
-        serviceTitle: selectedType.title,
+        serviceTitle: `${getCampaignDisplayTitle(selectedType)}${resolvedDurationSeconds ? ` (${resolvedDurationSeconds}s)` : ''}`,
         elapsedSeconds: 0,
         totalWaitSeconds: isFreeLaunch ? 15 : 60,
         statusMessage: isFreeLaunch
@@ -983,13 +984,14 @@ export function useClientCampaigns(params: {
 
       let firestoreSaved = false;
       let lastFirestoreError: unknown = null;
+      const baseDisplayTitle = getCampaignDisplayTitle(selectedType);
       try {
         await fsService.createCampaignInFirestore(
           {
             title:
-              resolvedDurationSeconds && !selectedType.title.includes(`${resolvedDurationSeconds}s`)
-                ? `${selectedType.title} (${resolvedDurationSeconds}s Watch) Promotion`
-                : `${selectedType.title} Promotion`,
+              resolvedDurationSeconds && !baseDisplayTitle.includes(`${resolvedDurationSeconds}s`)
+                ? `${baseDisplayTitle} (${resolvedDurationSeconds}s Watch) Promotion`
+                : `${baseDisplayTitle} Promotion`,
             channelOrAppName: userName || '@BossClient',
             targetUrl: newCampaign.targetUrl,
             targetUrls: cleanedTargetUrls,

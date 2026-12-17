@@ -105,6 +105,39 @@ service cloud.firestore {
         );
     }
 
+    function isOwnEmailAccountDoc(docId, docData) {
+      return isSignedIn()
+        && (
+          isSelfDocId(docId)
+          || isOwnShadowDoc(docId, docData)
+          || (
+            docData != null
+            && (
+              matchesAuthEmailInDoc(docData)
+              || docData.get('userId', '') == request.auth.uid
+              || docData.get('ownerUid', '') == request.auth.uid
+              || docData.get('uid', '') == request.auth.uid
+              || (docData.get('linkedUids', []) is list && request.auth.uid in docData.get('linkedUids', []))
+            )
+          )
+        );
+    }
+
+    function isOwnLinkedWalletDoc(docId, docData) {
+      return isOwnEmailAccountDoc(docId, docData)
+        || (
+          isSignedIn()
+          && request.auth.token.email_verified == true
+          && authEmail() != ''
+          && (
+            (exists(/databases/$(database)/documents/users/$(docId))
+              && matchesAuthEmailInDoc(get(/databases/$(database)/documents/users/$(docId)).data))
+            || (exists(/databases/$(database)/documents/userAccounts/$(docId))
+              && matchesAuthEmailInDoc(get(/databases/$(database)/documents/userAccounts/$(docId)).data))
+          )
+        );
+    }
+
     function hasUnblockedCanonicalAccount() {
       return (
         exists(/databases/$(database)/documents/users/$(request.auth.uid))
@@ -408,6 +441,10 @@ service cloud.firestore {
           && isShadowUnblockedForMerge(resource.data)
           && noPrivilegeEscalation()
           && noSelfBalanceInflation())
+        || (isOwnEmailAccountDoc(userId, resource.data)
+          && isShadowUnblockedForMerge(resource.data)
+          && noPrivilegeEscalation()
+          && noSelfBalanceInflation())
         || (isSignedIn()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
           && noPrivilegeEscalation()
@@ -442,6 +479,10 @@ service cloud.firestore {
                )
           ))
         || (isOwnShadowDoc(accountId, resource.data)
+          && isShadowUnblockedForMerge(resource.data)
+          && noPrivilegeEscalation()
+          && noSelfBalanceInflation())
+        || (isOwnEmailAccountDoc(accountId, resource.data)
           && isShadowUnblockedForMerge(resource.data)
           && noPrivilegeEscalation()
           && noSelfBalanceInflation())
@@ -482,6 +523,9 @@ service cloud.firestore {
           && isShadowUnblockedForMerge(resource.data)
           && noPrivilegeEscalation()
           && noSelfBalanceInflation())
+        || (isOwnLinkedWalletDoc(uid, resource.data)
+          && noPrivilegeEscalation()
+          && noSelfBalanceInflation())
         || (isSignedIn()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
           && noPrivilegeEscalation()
@@ -515,6 +559,9 @@ service cloud.firestore {
           ))
         || (isOwnShadowDoc(uid, resource.data)
           && isShadowUnblockedForMerge(resource.data)
+          && noPrivilegeEscalation()
+          && noSelfBalanceInflation())
+        || (isOwnLinkedWalletDoc(uid, resource.data)
           && noPrivilegeEscalation()
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(uid)
@@ -864,7 +911,7 @@ service cloud.firestore {
         && request.resource.data.userId == request.auth.uid
         && (!('bidderUid' in request.resource.data) || request.resource.data.bidderUid == request.auth.uid)
         && (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid)
-        && nonEmptyStr(request.resource.data.auctionId, 2, 128)
+        && nonEmptyStr(request.resource.data.auctionId, 1, 128)
         && exists(/databases/$(database)/documents/auctions/$(request.resource.data.auctionId))
         && (
           ('bidAmount' in request.resource.data

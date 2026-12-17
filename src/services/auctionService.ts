@@ -521,28 +521,28 @@ export async function placeAuctionBid(params: {
       : 0;
   const totalDeductPKR = Math.round((bidFeePKR + entryFeePKR) * 100) / 100;
 
-  const walletRef = doc(db, 'userWallets', uid);
-  const mirrorRefs = [
-    doc(db, 'wallets', uid),
-    doc(db, 'users', uid),
-    doc(db, 'userAccounts', uid),
-    doc(db, 'userAccounts', `usr_${uid}`),
-    ...(authUid !== uid
+  const candidateRefs = [
+    doc(db, 'userWallets', authUid),
+    doc(db, 'wallets', authUid),
+    doc(db, 'users', authUid),
+    doc(db, 'userAccounts', authUid),
+    doc(db, 'userAccounts', `usr_${authUid}`),
+    ...(uid !== authUid
       ? [
-          doc(db, 'userWallets', authUid),
-          doc(db, 'wallets', authUid),
-          doc(db, 'users', authUid),
-          doc(db, 'userAccounts', authUid),
+          doc(db, 'userWallets', uid),
+          doc(db, 'wallets', uid),
+          doc(db, 'users', uid),
+          doc(db, 'userAccounts', uid),
+          doc(db, 'userAccounts', `usr_${uid}`),
         ]
       : []),
   ];
-  const [walletSnap, ...mirrorSnaps] = await Promise.all([
-    getDoc(walletRef),
-    ...mirrorRefs.map((ref) => getDoc(ref).catch(() => null)),
-  ]);
+  const candidateSnaps = await Promise.all(
+    candidateRefs.map((ref) => getDoc(ref).catch(() => null))
+  );
 
-  let currentBal = walletSnap.exists() ? readDocBalancePKR(walletSnap.data() as Record<string, unknown>) : 0;
-  mirrorSnaps.forEach((snap) => {
+  let currentBal = 0;
+  candidateSnaps.forEach((snap) => {
     if (snap && snap.exists()) {
       const mBal = readDocBalancePKR(snap.data() as Record<string, unknown>);
       if (mBal > currentBal) currentBal = mBal;
@@ -565,23 +565,13 @@ export async function placeAuctionBid(params: {
 
   const batch = writeBatch(db);
 
-  // 1. Atomic wallet deduction on userWallets + mirrored numeric balance docs
-  const mirrorUpdates: Array<{ ref: typeof walletRef; payload: Record<string, unknown> }> = [];
-  let walletPayload: Record<string, unknown> | null = null;
-  if (walletSnap.exists()) {
-    const wData = walletSnap.data() as Record<string, unknown>;
-    if (readDocBalancePKR(wData) >= totalDeductPKR - 0.001) {
-      walletPayload = buildDownwardBalanceUpdate(wData, totalDeductPKR, {
-        lastAuctionBidId: bidId,
-        updatedAt: serverTimestamp(),
-      });
-      if (walletPayload) {
-        batch.update(walletRef, walletPayload);
-      }
-    }
-  }
-
-  mirrorSnaps.forEach((snap, idx) => {
+  // 1. Atomic wallet deduction across verified user balance docs (self docs prioritized)
+  const balanceUpdates: Array<{
+    ref: (typeof candidateRefs)[number];
+    payload: Record<string, unknown>;
+    isSelf: boolean;
+  }> = [];
+  candidateSnaps.forEach((snap, idx) => {
     if (!snap || !snap.exists()) return;
     const docData = snap.data() as Record<string, unknown>;
     if (readDocBalancePKR(docData) >= totalDeductPKR - 0.001) {
@@ -590,11 +580,16 @@ export async function placeAuctionBid(params: {
         updatedAt: serverTimestamp(),
       });
       if (upd) {
-        mirrorUpdates.push({ ref: mirrorRefs[idx], payload: upd });
-        batch.update(mirrorRefs[idx], upd);
+        const ref = candidateRefs[idx];
+        const isSelf = ref.id === authUid || ref.id === `usr_${authUid}`;
+        balanceUpdates.push({ ref, payload: upd, isSelf });
+        batch.update(ref, upd);
       }
     }
   });
+  const primaryBalanceUpdate =
+    balanceUpdates.find((u) => u.isSelf) || balanceUpdates[0] || null;
+  const secondaryBalanceUpdates = balanceUpdates.filter((u) => u !== primaryBalanceUpdate);
 
   // 2. Create immutable integer-only auctionBid document + subcollection bids + PII-free bidNumbers entry
   const bidPayload = {
@@ -658,10 +653,10 @@ export async function placeAuctionBid(params: {
   } catch (err) {
     const code = (err as { code?: string } | null)?.code || '';
     if (code === 'permission-denied') {
-      // Retry essential atomic batch (wallet + bids + auction) without optional mirrors
+      // Retry essential atomic batch (primary writable wallet + bids + auction) without optional mirrors
       const essentialBatch = writeBatch(db);
-      if (walletPayload) {
-        essentialBatch.update(walletRef, walletPayload);
+      if (primaryBalanceUpdate) {
+        essentialBatch.update(primaryBalanceUpdate.ref, primaryBalanceUpdate.payload);
       }
       essentialBatch.set(bidRef, bidPayload);
       essentialBatch.set(subcollectionBidRef, bidPayload);
@@ -670,13 +665,13 @@ export async function placeAuctionBid(params: {
         await essentialBatch.commit();
         await Promise.allSettled([
           setDoc(bidNumberRef, bidNumberPayload),
-          ...mirrorUpdates.map((m) => updateDoc(m.ref, m.payload)),
+          ...secondaryBalanceUpdates.map((m) => updateDoc(m.ref, m.payload)),
         ]);
       } catch (essentialErr) {
-        // Fallback: commit wallet + bid atomically and attempt auction counter separately
+        // Fallback: commit primary wallet + bid atomically and attempt auction counter separately
         const bidOnlyBatch = writeBatch(db);
-        if (walletPayload) {
-          bidOnlyBatch.update(walletRef, walletPayload);
+        if (primaryBalanceUpdate) {
+          bidOnlyBatch.update(primaryBalanceUpdate.ref, primaryBalanceUpdate.payload);
         }
         bidOnlyBatch.set(bidRef, bidPayload);
         bidOnlyBatch.set(subcollectionBidRef, bidPayload);
@@ -685,10 +680,10 @@ export async function placeAuctionBid(params: {
           await Promise.allSettled([
             updateDoc(auctionRef, auctionUpdate),
             setDoc(bidNumberRef, bidNumberPayload),
-            ...mirrorUpdates.map((m) => updateDoc(m.ref, m.payload)),
+            ...secondaryBalanceUpdates.map((m) => updateDoc(m.ref, m.payload)),
           ]);
         } catch (finalErr) {
-          const fErr = finalErr as { code?: string; message?: string } | null;
+          const fErr = finalErr as { message?: string } | null;
           const eErr = essentialErr as { message?: string } | null;
           throw new Error(
             `${fErr?.message || eErr?.message || 'Permission denied'} (auction:${auction.id}, uid:${uid})`
@@ -759,28 +754,28 @@ export async function placeAuctionComboBids(params: {
       : 0;
   const totalDeductPKR = Math.round((comboBidsFeePKR + entryFeePKR) * 100) / 100;
 
-  const walletRef = doc(db, 'userWallets', uid);
-  const mirrorRefs = [
-    doc(db, 'wallets', uid),
-    doc(db, 'users', uid),
-    doc(db, 'userAccounts', uid),
-    doc(db, 'userAccounts', `usr_${uid}`),
-    ...(authUid !== uid
+  const candidateRefs = [
+    doc(db, 'userWallets', authUid),
+    doc(db, 'wallets', authUid),
+    doc(db, 'users', authUid),
+    doc(db, 'userAccounts', authUid),
+    doc(db, 'userAccounts', `usr_${authUid}`),
+    ...(uid !== authUid
       ? [
-          doc(db, 'userWallets', authUid),
-          doc(db, 'wallets', authUid),
-          doc(db, 'users', authUid),
-          doc(db, 'userAccounts', authUid),
+          doc(db, 'userWallets', uid),
+          doc(db, 'wallets', uid),
+          doc(db, 'users', uid),
+          doc(db, 'userAccounts', uid),
+          doc(db, 'userAccounts', `usr_${uid}`),
         ]
       : []),
   ];
-  const [walletSnap, ...mirrorSnaps] = await Promise.all([
-    getDoc(walletRef),
-    ...mirrorRefs.map((ref) => getDoc(ref).catch(() => null)),
-  ]);
+  const candidateSnaps = await Promise.all(
+    candidateRefs.map((ref) => getDoc(ref).catch(() => null))
+  );
 
-  let currentBal = walletSnap.exists() ? readDocBalancePKR(walletSnap.data() as Record<string, unknown>) : 0;
-  mirrorSnaps.forEach((snap) => {
+  let currentBal = 0;
+  candidateSnaps.forEach((snap) => {
     if (snap && snap.exists()) {
       const mBal = readDocBalancePKR(snap.data() as Record<string, unknown>);
       if (mBal > currentBal) currentBal = mBal;
@@ -801,22 +796,12 @@ export async function placeAuctionComboBids(params: {
 
   const batch = writeBatch(db);
 
-  const mirrorUpdates: Array<{ ref: typeof walletRef; payload: Record<string, unknown> }> = [];
-  let walletPayload: Record<string, unknown> | null = null;
-  if (walletSnap.exists()) {
-    const wData = walletSnap.data() as Record<string, unknown>;
-    if (readDocBalancePKR(wData) >= totalDeductPKR - 0.001) {
-      walletPayload = buildDownwardBalanceUpdate(wData, totalDeductPKR, {
-        lastAuctionBidId: lastBidId,
-        updatedAt: serverTimestamp(),
-      });
-      if (walletPayload) {
-        batch.update(walletRef, walletPayload);
-      }
-    }
-  }
-
-  mirrorSnaps.forEach((snap, idx) => {
+  const balanceUpdates: Array<{
+    ref: (typeof candidateRefs)[number];
+    payload: Record<string, unknown>;
+    isSelf: boolean;
+  }> = [];
+  candidateSnaps.forEach((snap, idx) => {
     if (!snap || !snap.exists()) return;
     const docData = snap.data() as Record<string, unknown>;
     if (readDocBalancePKR(docData) >= totalDeductPKR - 0.001) {
@@ -825,11 +810,16 @@ export async function placeAuctionComboBids(params: {
         updatedAt: serverTimestamp(),
       });
       if (upd) {
-        mirrorUpdates.push({ ref: mirrorRefs[idx], payload: upd });
-        batch.update(mirrorRefs[idx], upd);
+        const ref = candidateRefs[idx];
+        const isSelf = ref.id === authUid || ref.id === `usr_${authUid}`;
+        balanceUpdates.push({ ref, payload: upd, isSelf });
+        batch.update(ref, upd);
       }
     }
   });
+  const primaryBalanceUpdate =
+    balanceUpdates.find((u) => u.isSelf) || balanceUpdates[0] || null;
+  const secondaryBalanceUpdates = balanceUpdates.filter((u) => u !== primaryBalanceUpdate);
 
   const perBidRecordedFee = Math.round((comboBidsFeePKR / 3) * 100) / 100;
   const bidPayloads = bidAmounts.map((num, idx) => ({
@@ -901,8 +891,8 @@ export async function placeAuctionComboBids(params: {
     const code = (err as { code?: string } | null)?.code || '';
     if (code === 'permission-denied') {
       const essentialBatch = writeBatch(db);
-      if (walletPayload) {
-        essentialBatch.update(walletRef, walletPayload);
+      if (primaryBalanceUpdate) {
+        essentialBatch.update(primaryBalanceUpdate.ref, primaryBalanceUpdate.payload);
       }
       bidPayloads.forEach((item) => {
         essentialBatch.set(item.bidRef, item.payload);
@@ -913,12 +903,12 @@ export async function placeAuctionComboBids(params: {
         await essentialBatch.commit();
         await Promise.allSettled([
           ...bidPayloads.map((item) => setDoc(item.bidNumberRef, item.numberPayload)),
-          ...mirrorUpdates.map((m) => updateDoc(m.ref, m.payload)),
+          ...secondaryBalanceUpdates.map((m) => updateDoc(m.ref, m.payload)),
         ]);
       } catch (essentialErr) {
         const bidOnlyBatch = writeBatch(db);
-        if (walletPayload) {
-          bidOnlyBatch.update(walletRef, walletPayload);
+        if (primaryBalanceUpdate) {
+          bidOnlyBatch.update(primaryBalanceUpdate.ref, primaryBalanceUpdate.payload);
         }
         bidPayloads.forEach((item) => {
           bidOnlyBatch.set(item.bidRef, item.payload);
@@ -929,7 +919,7 @@ export async function placeAuctionComboBids(params: {
           await Promise.allSettled([
             updateDoc(auctionRef, auctionUpdate),
             ...bidPayloads.map((item) => setDoc(item.bidNumberRef, item.numberPayload)),
-            ...mirrorUpdates.map((m) => updateDoc(m.ref, m.payload)),
+            ...secondaryBalanceUpdates.map((m) => updateDoc(m.ref, m.payload)),
           ]);
         } catch (finalErr) {
           const fErr = finalErr as { message?: string } | null;

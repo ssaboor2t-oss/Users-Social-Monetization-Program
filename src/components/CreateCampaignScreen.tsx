@@ -26,11 +26,14 @@ import {
   CAMPAIGN_TYPES,
   CampaignTypeConfig,
   ClientCampaign,
+  getCampaignDisplaySubtitle,
+  getCampaignDisplayTitle,
   getDefaultWatchDurationSeconds,
   GoldenCardDiscountBreakdown,
   GoldenCardStatus,
   isAdminGiftCampaignDisplay,
   isValidTrustpilotReviewUrl,
+  isYoutubeVideoWatchTypeId,
   LOCKED_OFFICIAL_GATEWAYS,
   MASTER_BOOST_FEE_PKR,
   MAX_MULTI_VIDEO_LINKS,
@@ -305,15 +308,33 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
       setLaunchingFree(false);
     }
   };
-  const filteredServices = useMemo(() => {
+  const consolidatedCatalog = useMemo(() => {
     const hiddenSet = new Set(hiddenServices.map((s) => s.toLowerCase()));
     const visible = CAMPAIGN_TYPES.filter(
       (t) => !hiddenSet.has(t.serviceId.toLowerCase())
     );
     const pool = visible.length > 0 ? visible : CAMPAIGN_TYPES;
-    if (selectedPlatformGroup === ServicePlatformGroup.ALL) return pool;
-    return pool.filter((t) => t.platformGroup === selectedPlatformGroup);
-  }, [selectedPlatformGroup, hiddenServices]);
+    const ytWatchOptions = pool.filter((t) => isYoutubeVideoWatchTypeId(t.id));
+    const preferredYtWatch =
+      ytWatchOptions.find((t) => t.id === selectedType.id) ||
+      ytWatchOptions.find((t) => t.id === 'YT_VIEWS_60S') ||
+      ytWatchOptions[0] ||
+      null;
+
+    let addedYtWatch = false;
+    return pool.filter((t) => {
+      if (!isYoutubeVideoWatchTypeId(t.id)) return true;
+      if (addedYtWatch) return false;
+      if (preferredYtWatch && t.id !== preferredYtWatch.id) return false;
+      addedYtWatch = true;
+      return true;
+    });
+  }, [hiddenServices, selectedType.id]);
+
+  const filteredServices = useMemo(() => {
+    if (selectedPlatformGroup === ServicePlatformGroup.ALL) return consolidatedCatalog;
+    return consolidatedCatalog.filter((t) => t.platformGroup === selectedPlatformGroup);
+  }, [consolidatedCatalog, selectedPlatformGroup]);
 
   const strikeTotal = useMemo(() => calculateStrikeThroughTotal(totalPrice), [totalPrice]);
   const isMultiLinkVideoService = supportsMultipleVideoLinks(activePlanConfig.serviceId);
@@ -348,7 +369,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
             <div className="flex flex-wrap items-center gap-1">
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-400/15 border border-emerald-400/40 text-emerald-300 text-[9px] font-extrabold">
                 <Rocket className="w-2.5 h-2.5" />
-                21 ORGANIC SERVICES
+                {consolidatedCatalog.length} ORGANIC SERVICES
               </span>
               {goldenCardStatus && goldenCardStatus.tier !== 'NONE' && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-400/15 border border-amber-300/50 text-amber-200 text-[9px] font-black">
@@ -442,7 +463,9 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                     : 'bg-[#0B1221] text-slate-300 border-white/[0.08] hover:border-emerald-400/40'
                 }`}
               >
-                {SERVICE_PLATFORM_LABELS[grp]}
+                {grp === ServicePlatformGroup.ALL
+                  ? `All (${consolidatedCatalog.length})`
+                  : SERVICE_PLATFORM_LABELS[grp]}
               </button>
             );
           })}
@@ -450,16 +473,17 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2">
           {filteredServices.map((service) => {
-            const active = selectedType.id === service.id;
+            const isYtWatchCard = isYoutubeVideoWatchTypeId(service.id);
+            const active =
+              selectedType.id === service.id ||
+              (isYtWatchCard && isYoutubeVideoWatchTypeId(selectedType.id));
             const resolved = resolvePlan(service);
             const sampleQty = resolved.minQuantity;
             const sampleBase = calculateBasePricePKR(sampleQty, resolved);
             const sampleTotal = roundPkr(sampleBase * (1 + resolved.taxPercent / 100));
             const sampleStrike = calculateStrikeThroughTotal(sampleTotal);
 
-            const isStarter200Popular = service.id === 'YT_VIEWS_60S';
-            const isLongWatchPopular = service.id === 'YT_VIEWS_120S';
-            const isPopular = isStarter200Popular || isLongWatchPopular;
+            const isPopular = isYtWatchCard;
 
             return (
               <button
@@ -479,7 +503,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
               >
                 {isPopular && (
                   <div className="absolute top-0 right-0 bg-gradient-to-r from-amber-400 via-orange-400 to-amber-300 text-[#020617] text-[8px] font-black tracking-wide px-2 py-0.5 rounded-bl-lg shadow-sm">
-                    🔥 POPULAR{isStarter200Popular ? ' • Starter' : ''}
+                    🔥 POPULAR • Starter
                   </div>
                 )}
 
@@ -496,10 +520,10 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                     </span>
                   </div>
                   <h3 className="text-sm font-bold text-white mt-1 leading-snug truncate">
-                    {sanitizeServiceLabel(service.title)}
+                    {getCampaignDisplayTitle(service)}
                   </h3>
                   <p className="text-[11px] leading-snug text-slate-400 truncate">
-                    {sanitizeServiceLabel(service.subtitle)}
+                    {getCampaignDisplaySubtitle(service)}
                   </p>
                 </div>
 
@@ -530,7 +554,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
           </p>
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-extrabold text-white">
-              Configure Order: {sanitizeServiceLabel(selectedType.title)}
+              Configure Order: {getCampaignDisplayTitle(selectedType)}
             </h3>
             <span className="text-[11px] font-mono text-emerald-400 font-bold">
               Min {activePlanConfig.minQuantity} • Max {activePlanConfig.maxQuantity.toLocaleString()}
@@ -674,6 +698,10 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
               <div className="grid grid-cols-3 gap-2">
                 {VIDEO_WATCH_DURATION_OPTIONS.map((sec) => {
                   const selected = activeWatchDuration === sec;
+                  const ytTier = isYoutubeVideoWatchTypeId(selectedType.id)
+                    ? CAMPAIGN_TYPES.find((c) => c.id === `YT_VIEWS_${sec}S`)
+                    : null;
+                  const ytTierPlan = ytTier ? resolvePlan(ytTier) : null;
                   return (
                     <button
                       key={sec}
@@ -692,6 +720,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                         }`}
                       >
                         {sec === 30 ? 'Fast Watch' : sec === 60 ? 'Standard' : 'Deep Watch'}
+                        {ytTierPlan ? ` • ${formatPkr(ytTierPlan.ratePerActionPKR)}/v` : ''}
                       </span>
                     </button>
                   );
@@ -1108,8 +1137,8 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
           totalPrice={finalPayablePkr}
           serviceTitle={
             hasGoldenDiscount
-              ? `${selectedType.title} (${discount.discountPct}% Golden Card OFF)`
-              : selectedType.title
+              ? `${getCampaignDisplayTitle(selectedType)}${showWatchDurationSelector ? ` (${activeWatchDuration}s)` : ''} (${discount.discountPct}% Golden Card OFF)`
+              : `${getCampaignDisplayTitle(selectedType)}${showWatchDurationSelector ? ` (${activeWatchDuration}s)` : ''}`
           }
           gateways={activeGateways}
           onDismiss={onClosePaymentModal}
