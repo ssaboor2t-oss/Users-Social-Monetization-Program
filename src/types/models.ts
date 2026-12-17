@@ -229,7 +229,7 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     serviceId: 'yt-combo',
     platformGroup: ServicePlatformGroup.YOUTUBE,
     title: 'YouTube Power Combo (1K Views + 1K Subs)',
-    subtitle: '1,000 Video Views + 1,000 Real Subscribers bundle',
+    subtitle: '1,000 60s Views + 1,000 Real Subscribers bundle',
     unitLabel: 'Units',
     basePricePkr: 2.00,
     defaultQuantity: 1000,
@@ -246,8 +246,8 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'TT_VIEWS_30S',
     serviceId: 'tt-views-30s',
     platformGroup: ServicePlatformGroup.TIKTOK,
-    title: 'TikTok FYP Viral Views',
-    subtitle: 'Instant FYP algorithm push • 30s / 60s / 120s watch',
+    title: 'TikTok FYP Viral Views (30s)',
+    subtitle: 'Instant FYP algorithm push with 30s watch',
     unitLabel: 'Views',
     basePricePkr: 0.10,
     defaultQuantity: 1000,
@@ -300,8 +300,8 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'IG_REELS_30S',
     serviceId: 'ig-reels-30s',
     platformGroup: ServicePlatformGroup.INSTAGRAM,
-    title: 'Instagram Reels Viral Plays',
-    subtitle: 'Explore page Reels plays • 30s / 60s / 120s watch',
+    title: 'Instagram Reels Viral Plays (30s)',
+    subtitle: 'Explore page 30s Reels plays boost',
     unitLabel: 'Plays',
     basePricePkr: 0.15,
     defaultQuantity: 1000,
@@ -354,8 +354,8 @@ export const CAMPAIGN_TYPES: CampaignTypeConfig[] = [
     id: 'FB_VIEWS_60S',
     serviceId: 'fb-views-60s',
     platformGroup: ServicePlatformGroup.FACEBOOK,
-    title: 'Facebook Video Watch',
-    subtitle: 'Facebook Watch & Reels views • 30s / 60s / 120s',
+    title: 'Facebook Video Watch (60s)',
+    subtitle: '60s Facebook Watch & Reels views',
     unitLabel: 'Views',
     basePricePkr: 0.30,
     defaultQuantity: 1000,
@@ -1170,27 +1170,7 @@ export function getDefaultWatchDurationSeconds(
   return 30;
 }
 
-export function isYoutubeVideoWatchTypeId(typeId?: string | null): boolean {
-  return (
-    typeId === 'YT_VIEWS_30S' ||
-    typeId === 'YT_VIEWS_60S' ||
-    typeId === 'YT_VIEWS_120S'
-  );
-}
 
-export function getCampaignDisplayTitle(type: Pick<CampaignTypeConfig, 'id' | 'title'>): string {
-  if (isYoutubeVideoWatchTypeId(type.id)) {
-    return 'YouTube Video Watch Views';
-  }
-  return sanitizeServiceLabel(type.title);
-}
-
-export function getCampaignDisplaySubtitle(type: Pick<CampaignTypeConfig, 'id' | 'subtitle'>): string {
-  if (isYoutubeVideoWatchTypeId(type.id)) {
-    return 'Watch retention views • choose 30s, 60s or 120s in Step 2';
-  }
-  return sanitizeServiceLabel(type.subtitle);
-}
 
 export interface DetectedUrlPlatform {
   taskCategory: TaskCategory;
@@ -1616,7 +1596,7 @@ const SERVICE_ID_ALIAS_GROUPS: readonly (readonly string[])[] = [
   ['trustpilot-reviews', 'trustpilot-review', 'tp-reviews', 'tp-review', 'trustpilot'],
 ];
 
-function normalizeRateKey(raw?: string | null): string {
+export function normalizeRateKey(raw?: string | null): string {
   return (raw || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
 }
 
@@ -2487,6 +2467,30 @@ export interface ReturnVoucherDiscountBreakdown {
   remainingVoucherAfterPKR: number;
 }
 
+export function getCampaignDisplayTitle(typeOrConfig: any): string {
+  if (!typeOrConfig) return 'Campaign';
+  if (typeof typeOrConfig === 'string') {
+    const found = CAMPAIGN_TYPES.find(c => c.id === typeOrConfig || c.serviceId === typeOrConfig);
+    if (found) return found.title;
+    return typeOrConfig;
+  }
+  return typeOrConfig.title || typeOrConfig.id || 'Campaign';
+}
+
+export function isYoutubeVideoWatchTypeId(id: string): boolean {
+  return /YT_VIEWS/i.test(id) || /yt-views/i.test(id);
+}
+
+export function getCampaignDisplaySubtitle(typeOrConfig: any): string {
+  if (!typeOrConfig) return '';
+  if (typeof typeOrConfig === 'string') {
+    const found = CAMPAIGN_TYPES.find(c => c.id === typeOrConfig || c.serviceId === typeOrConfig);
+    if (found) return found.subtitle;
+    return '';
+  }
+  return typeOrConfig.subtitle || '';
+}
+
 export function calculateReturnVoucherDiscount(
   baseAmountPKR: number,
   availableVoucherPKR: number,
@@ -2527,3 +2531,5 @@ export function calculateReturnVoucherDiscount(
     remainingVoucherAfterPKR,
   };
 }
+
+

@@ -40,6 +40,7 @@ import {
   DEFAULT_SUPPORT_INFO,
   LOCKED_OFFICIAL_GATEWAYS,
   matchLivePricingPlan,
+  normalizeRateKey,
   OfficialGateway,
   PlatformAnnouncement,
   PlatformBankDetails,
@@ -532,38 +533,70 @@ const PRICING_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour localStorage cache
 let pricingInFlightPromise: Promise<FsPricingPlan[]> | null = null;
 
 function mapRawToPricingPlan(id: string, raw: Record<string, unknown>): FsPricingPlan {
-  const earnerRewardPKR = safeNum(raw.earnerRewardPKR, 0);
+  const earnerRewardPKR = safeNum(raw.earnerRewardPKR ?? raw.userSharePKR ?? raw.earnerSharePKR, 0);
   const userRewardPKR = safeNum(raw.userRewardPKR, 0);
   const rewardPKR = safeNum(raw.rewardPKR, 0);
+  const rateVal = safeNum(
+    raw.ratePerActionPKR ??
+      raw.rate ??
+      raw.pricePKR ??
+      raw.basePricePKR ??
+      raw.price ??
+      raw.amount ??
+      raw.cost ??
+      raw.fee,
+    0
+  );
+  const basePriceVal = safeNum(
+    raw.basePricePKR ??
+      raw.ratePerActionPKR ??
+      raw.rate ??
+      raw.pricePKR ??
+      raw.price ??
+      raw.amount,
+    0
+  );
+  const clientPriceVal = safeNum(
+    raw.totalClientPricePKR ?? raw.clientPrice ?? raw.totalPrice ?? basePriceVal,
+    0
+  );
+
   const explicitEarnerShare = safeNum(
     raw.earnerRewardPKR ??
       raw.userRewardPKR ??
       raw.rewardPKR ??
       raw.userSharePKR ??
-      raw.earnerSharePKR,
+      raw.earnerSharePKR ??
+      (rateVal > 0 ? rateVal * 0.5 : 0),
     0
   );
+
   return {
     id,
     platform: safeStr(raw.platform, 'youtube'),
     name: sanitizeServiceLabel(safeStr(raw.name, id)),
-    unit: safeStr(raw.unit),
+    unit: safeStr(raw.unit, 'Views'),
     unitMultiplier: typeof raw.unitMultiplier === 'number' ? raw.unitMultiplier : undefined,
-    ratePerActionPKR: safeNum(raw.ratePerActionPKR ?? raw.rate ?? raw.pricePKR ?? raw.basePricePKR, 0),
-    basePricePKR: safeNum(raw.basePricePKR ?? raw.ratePerActionPKR ?? raw.rate, 0),
+    ratePerActionPKR: rateVal,
+    basePricePKR: basePriceVal,
     taxAmountPKR: safeNum(raw.taxAmountPKR, 0),
     taxPercent: typeof raw.taxPercent === 'number' ? raw.taxPercent : undefined,
-    totalClientPricePKR: safeNum(raw.totalClientPricePKR, 0),
-    minQuantity: safeNum(raw.minQuantity, 100),
-    maxQuantity: safeNum(raw.maxQuantity, 100000),
+    totalClientPricePKR: clientPriceVal,
+    minQuantity: safeNum(raw.minQuantity ?? raw.minCount ?? raw.min, 100),
+    maxQuantity: safeNum(raw.maxQuantity ?? raw.maxCount ?? raw.max, 100000),
     dailyLimit: safeNum(raw.dailyLimit, 0),
     dailyLimitPerUser:
       typeof raw.dailyLimitPerUser === 'number' ? raw.dailyLimitPerUser : undefined,
     userSharePKR: explicitEarnerShare,
-    earnerRewardPKR: earnerRewardPKR > 0 ? earnerRewardPKR : undefined,
+    earnerRewardPKR:
+      earnerRewardPKR > 0
+        ? earnerRewardPKR
+        : rateVal > 0
+          ? Math.round(rateVal * 0.5 * 100) / 100
+          : undefined,
     userRewardPKR: userRewardPKR > 0 ? userRewardPKR : undefined,
     rewardPKR: rewardPKR > 0 ? rewardPKR : undefined,
-    isActive: raw.isActive !== false,
+    isActive: raw.isActive !== false && raw.active !== false && raw.enabled !== false,
   };
 }
 
@@ -577,31 +610,86 @@ function extractPlansFromCollectionSnapshot(
       docId === 'live_rates' ? 2 : docId === 'main' ? 1 : 0;
     return rank(a.id) - rank(b.id);
   });
+
   for (const d of orderedDocs) {
     const raw = d.data();
-    const nestedLists = [raw.plans, raw.catalog, raw.services, raw.rates, raw.pricing];
+    if (!raw || typeof raw !== 'object') continue;
+
+    const nestedLists = [raw.plans, raw.catalog, raw.services, raw.rates, raw.pricing, raw.items];
     let parsedNested = false;
+
     for (const container of nestedLists) {
       if (Array.isArray(container)) {
         parsedNested = true;
         container.forEach((entry) => {
-          if (entry && typeof entry === 'object' && 'id' in entry) {
+          if (entry && typeof entry === 'object') {
             const rec = entry as Record<string, unknown>;
-            const sid = safeStr(rec.id);
-            if (sid) byId.set(sid, mapRawToPricingPlan(sid, rec));
+            const sid = safeStr(rec.id || rec.serviceId || rec.key || rec.name);
+            if (sid) {
+              const plan = mapRawToPricingPlan(sid, rec);
+              byId.set(sid, plan);
+              byId.set(normalizeRateKey(sid), plan);
+            }
           }
         });
       } else if (container && typeof container === 'object') {
         parsedNested = true;
         Object.entries(container as Record<string, unknown>).forEach(([sid, val]) => {
           if (val && typeof val === 'object') {
-            byId.set(sid, mapRawToPricingPlan(sid, val as Record<string, unknown>));
+            const rec = val as Record<string, unknown>;
+            const plan = mapRawToPricingPlan(sid, rec);
+            byId.set(sid, plan);
+            byId.set(normalizeRateKey(sid), plan);
           } else if (typeof val === 'number' && Number.isFinite(val)) {
-            byId.set(sid, mapRawToPricingPlan(sid, { ratePerActionPKR: val }));
+            const plan = mapRawToPricingPlan(sid, { ratePerActionPKR: val });
+            byId.set(sid, plan);
+            byId.set(normalizeRateKey(sid), plan);
           }
         });
       }
     }
+
+    // Top-level document properties as service maps
+    Object.entries(raw).forEach(([topKey, topVal]) => {
+      if (
+        ![
+          'plans',
+          'catalog',
+          'services',
+          'rates',
+          'pricing',
+          'items',
+          'bankDetails',
+          'paymentAccounts',
+          'gateways',
+          'announcement',
+          'supportInfo',
+          'featureFlags',
+        ].includes(topKey)
+      ) {
+        if (topVal && typeof topVal === 'object') {
+          const rec = topVal as Record<string, unknown>;
+          if (
+            'ratePerActionPKR' in rec ||
+            'rate' in rec ||
+            'pricePKR' in rec ||
+            'basePricePKR' in rec ||
+            'price' in rec ||
+            'amount' in rec
+          ) {
+            parsedNested = true;
+            const plan = mapRawToPricingPlan(topKey, rec);
+            byId.set(topKey, plan);
+            byId.set(normalizeRateKey(topKey), plan);
+          }
+        } else if (typeof topVal === 'number' && Number.isFinite(topVal)) {
+          parsedNested = true;
+          const plan = mapRawToPricingPlan(topKey, { ratePerActionPKR: topVal });
+          byId.set(topKey, plan);
+          byId.set(normalizeRateKey(topKey), plan);
+        }
+      }
+    });
 
     if (
       !parsedNested &&
@@ -611,11 +699,15 @@ function extractPlansFromCollectionSnapshot(
         typeof raw.earnerRewardPKR === 'number' ||
         typeof raw.userRewardPKR === 'number' ||
         typeof raw.rewardPKR === 'number' ||
-        typeof raw.rate === 'number')
+        typeof raw.rate === 'number' ||
+        typeof raw.price === 'number')
     ) {
-      byId.set(d.id, mapRawToPricingPlan(d.id, raw));
+      const plan = mapRawToPricingPlan(d.id, raw);
+      byId.set(d.id, plan);
+      byId.set(normalizeRateKey(d.id), plan);
     }
   }
+
   return Array.from(byId.values());
 }
 
