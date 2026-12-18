@@ -447,7 +447,6 @@ service cloud.firestore {
           && noSelfBalanceInflation())
         || (isSignedIn()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
-          && noPrivilegeEscalation()
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(userId);
       allow delete: if isOwnShadowDoc(userId, resource.data) && isShadowUnblockedForMerge(resource.data);
@@ -488,7 +487,6 @@ service cloud.firestore {
           && noSelfBalanceInflation())
         || (isSignedIn()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
-          && noPrivilegeEscalation()
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(accountId);
       allow delete: if isOwnShadowDoc(accountId, resource.data) && isShadowUnblockedForMerge(resource.data);
@@ -528,7 +526,6 @@ service cloud.firestore {
           && noSelfBalanceInflation())
         || (isSignedIn()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
-          && noPrivilegeEscalation()
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(uid)
         || isAuctionVoucherRefund(uid);
@@ -686,7 +683,7 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && (resource.data.status == 'ACTIVE' || resource.data.status == 'LIVE' || resource.data.status == 'APPROVED' || resource.data.status == 'active')
         && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['completedCount', 'remainingCount', 'submissionsCount', 'updatedAt']);
+            .hasOnly(['currentProgress', 'completedCount', 'remainingCount', 'submissionsCount', 'updatedAt']);
       allow delete: if false;
     }
 
@@ -711,7 +708,9 @@ service cloud.firestore {
             || request.resource.data.uid == request.auth.uid)
         && (request.resource.data.status == 'PENDING'
             || request.resource.data.status == 'PENDING_REVIEW'
-            || request.resource.data.status == 'pending')
+            || request.resource.data.status == 'PENDING_VERIFICATION'
+            || request.resource.data.status == 'pending'
+            || request.resource.data.status == 'pending_verification')
         && (!('proofImage' in request.resource.data) || safeStr(request.resource.data.proofImage, 750000))
         && (!('screenshotUrl' in request.resource.data) || safeStr(request.resource.data.screenshotUrl, 750000));
       allow update, delete: if false;

@@ -588,12 +588,7 @@ function mapRawToPricingPlan(id: string, raw: Record<string, unknown>): FsPricin
     dailyLimitPerUser:
       typeof raw.dailyLimitPerUser === 'number' ? raw.dailyLimitPerUser : undefined,
     userSharePKR: explicitEarnerShare,
-    earnerRewardPKR:
-      earnerRewardPKR > 0
-        ? earnerRewardPKR
-        : rateVal > 0
-          ? Math.round(rateVal * 0.5 * 100) / 100
-          : undefined,
+    earnerRewardPKR: earnerRewardPKR > 0 ? earnerRewardPKR : undefined,
     userRewardPKR: userRewardPKR > 0 ? userRewardPKR : undefined,
     rewardPKR: rewardPKR > 0 ? rewardPKR : undefined,
     isActive: raw.isActive !== false && raw.active !== false && raw.enabled !== false,
@@ -627,7 +622,6 @@ function extractPlansFromCollectionSnapshot(
             const sid = safeStr(rec.id || rec.serviceId || rec.key || rec.name);
             if (sid) {
               const plan = mapRawToPricingPlan(sid, rec);
-              byId.set(sid, plan);
               byId.set(normalizeRateKey(sid), plan);
             }
           }
@@ -638,54 +632,49 @@ function extractPlansFromCollectionSnapshot(
           if (val && typeof val === 'object') {
             const rec = val as Record<string, unknown>;
             const plan = mapRawToPricingPlan(sid, rec);
-            byId.set(sid, plan);
             byId.set(normalizeRateKey(sid), plan);
           } else if (typeof val === 'number' && Number.isFinite(val)) {
             const plan = mapRawToPricingPlan(sid, { ratePerActionPKR: val });
-            byId.set(sid, plan);
             byId.set(normalizeRateKey(sid), plan);
           }
         });
       }
     }
 
-    // Top-level document properties as service maps
+    // Top-level object properties that look like explicit service rate objects (never arbitrary numeric config fields)
+    const ignoredTopLevelKeys = new Set([
+      'plans',
+      'catalog',
+      'services',
+      'rates',
+      'pricing',
+      'items',
+      'bankDetails',
+      'paymentAccounts',
+      'gateways',
+      'announcement',
+      'supportInfo',
+      'featureFlags',
+      'hiddenSections',
+      'visibleSections',
+      'hiddenServices',
+      'ownerEmails',
+    ]);
     Object.entries(raw).forEach(([topKey, topVal]) => {
-      if (
-        ![
-          'plans',
-          'catalog',
-          'services',
-          'rates',
-          'pricing',
-          'items',
-          'bankDetails',
-          'paymentAccounts',
-          'gateways',
-          'announcement',
-          'supportInfo',
-          'featureFlags',
-        ].includes(topKey)
-      ) {
-        if (topVal && typeof topVal === 'object') {
-          const rec = topVal as Record<string, unknown>;
-          if (
-            'ratePerActionPKR' in rec ||
-            'rate' in rec ||
-            'pricePKR' in rec ||
-            'basePricePKR' in rec ||
-            'price' in rec ||
-            'amount' in rec
-          ) {
-            parsedNested = true;
-            const plan = mapRawToPricingPlan(topKey, rec);
-            byId.set(topKey, plan);
-            byId.set(normalizeRateKey(topKey), plan);
-          }
-        } else if (typeof topVal === 'number' && Number.isFinite(topVal)) {
+      if (ignoredTopLevelKeys.has(topKey)) return;
+      if (topVal && typeof topVal === 'object' && !Array.isArray(topVal)) {
+        const rec = topVal as Record<string, unknown>;
+        if (
+          'ratePerActionPKR' in rec ||
+          'rate' in rec ||
+          'pricePKR' in rec ||
+          'basePricePKR' in rec ||
+          'earnerRewardPKR' in rec ||
+          'userSharePKR' in rec ||
+          'price' in rec
+        ) {
           parsedNested = true;
-          const plan = mapRawToPricingPlan(topKey, { ratePerActionPKR: topVal });
-          byId.set(topKey, plan);
+          const plan = mapRawToPricingPlan(topKey, rec);
           byId.set(normalizeRateKey(topKey), plan);
         }
       }
@@ -703,7 +692,6 @@ function extractPlansFromCollectionSnapshot(
         typeof raw.price === 'number')
     ) {
       const plan = mapRawToPricingPlan(d.id, raw);
-      byId.set(d.id, plan);
       byId.set(normalizeRateKey(d.id), plan);
     }
   }
@@ -758,13 +746,51 @@ export async function fetchPricingCatalogOnce(forceRefresh = false): Promise<FsP
   const path = 'pricingCatalog';
   pricingInFlightPromise = (async () => {
     try {
-      const q = query(collection(db, path), limit(25));
-      const snapshot = await getDocs(q);
-      const plans = extractPlansFromCollectionSnapshot(snapshot.docs);
+      const [catalogRes, liveRatesRes, mainSettingsRes] = await Promise.allSettled([
+        getDocs(query(collection(db, path), limit(25))),
+        getDoc(doc(db, 'platformSettings', 'live_rates')),
+        getDoc(doc(db, 'platformSettings', 'main')),
+      ]);
+
+      const prevCache = new Map(liveRateSnapshotCache);
+      if (catalogRes.status === 'fulfilled') {
+        const extracted = extractPlansFromCollectionSnapshot(catalogRes.value.docs);
+        if (extracted.length > 0) {
+          liveRateSnapshotCache.set('pricingCatalog', extracted);
+        }
+      }
+
+      const platformDocs: { id: string; data: () => Record<string, unknown> }[] = [];
+      if (mainSettingsRes.status === 'fulfilled' && mainSettingsRes.value.exists()) {
+        platformDocs.push({
+          id: 'main',
+          data: () => mainSettingsRes.value.data() as Record<string, unknown>,
+        });
+      }
+      if (liveRatesRes.status === 'fulfilled' && liveRatesRes.value.exists()) {
+        platformDocs.push({
+          id: 'live_rates',
+          data: () => liveRatesRes.value.data() as Record<string, unknown>,
+        });
+      }
+      if (platformDocs.length > 0) {
+        const extractedPlatform = extractPlansFromCollectionSnapshot(platformDocs);
+        if (extractedPlatform.length > 0) {
+          liveRateSnapshotCache.set('platformSettings', extractedPlatform);
+        }
+      }
+
+      const plans =
+        liveRateSnapshotCache.size > 0
+          ? mergeLiveRateCollections()
+          : prevCache.size > 0
+            ? mergeLiveRateCollections()
+            : [];
+
       if (plans.length > 0) {
         savePricingCacheToStorage(plans);
       }
-      return plans;
+      return plans.length > 0 ? plans : (getPricingCacheFromStorage()?.plans ?? []);
     } catch (error) {
       if (!isPermissionDeniedError(error)) {
         handleFirestoreError(error, OperationType.LIST, path, false);
@@ -789,17 +815,23 @@ let liveRateUnsubs: Unsubscribe[] = [];
 
 function mergeLiveRateCollections(): FsPricingPlan[] {
   const merged = new Map<string, FsPricingPlan>();
-  const order = ['pricingCatalog', 'configs', 'platformSettings', 'rates'];
+  const order = ['pricingCatalog', 'configs', 'settings', 'platformSettings', 'rates'];
   for (const colName of order) {
     const items = liveRateSnapshotCache.get(colName);
     if (!items) continue;
     for (const plan of items) {
-      const prev = merged.get(plan.id);
+      const key = normalizeRateKey(plan.id);
+      const prev = merged.get(key);
       if (!prev) {
-        merged.set(plan.id, plan);
+        merged.set(key, plan);
       } else {
-        merged.set(plan.id, {
+        merged.set(key, {
           ...prev,
+          name: plan.name && plan.name !== plan.id ? plan.name : prev.name,
+          platform: plan.platform || prev.platform,
+          unit: plan.unit || prev.unit,
+          unitMultiplier:
+            plan.unitMultiplier !== undefined ? plan.unitMultiplier : prev.unitMultiplier,
           ratePerActionPKR: plan.ratePerActionPKR > 0 ? plan.ratePerActionPKR : prev.ratePerActionPKR,
           basePricePKR: plan.basePricePKR > 0 ? plan.basePricePKR : prev.basePricePKR,
           userSharePKR: plan.userSharePKR > 0 ? plan.userSharePKR : prev.userSharePKR,
@@ -1286,7 +1318,9 @@ export async function createCampaignInFirestore(
           );
         }
 
-        batch.update(walletRef, walletUpdate);
+        if (walletSnap.exists()) {
+          batch.update(walletRef, walletUpdate);
+        }
       }
 
       batch.set(docRef, payload);
@@ -1707,6 +1741,7 @@ export async function submitTaskProofAtomic(params: {
   userEmail: string;
 }): Promise<string> {
   const uid = requireVerifiedUid();
+  const authUid = auth.currentUser?.uid || uid;
   const safeHash = params.imageHash.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 128);
   if (safeHash.length < 16) throw new Error('Invalid SHA-256 screenshot hash');
 
@@ -1795,16 +1830,18 @@ export async function submitTaskProofAtomic(params: {
 
   const batch = writeBatch(db);
   batch.set(proofRef, {
-    userId: uid,
+    userId: authUid,
+    ...(uid !== authUid ? { canonicalUid: uid } : {}),
     imageHash: safeHash,
     submissionId,
     campaignId: safeCampaignId,
     createdAt: serverTimestamp(),
   });
   batch.set(subRef, {
-    userId: uid,
-    ownerUid: uid,
-    submissionKey: `${uid}_${safeCampaignId}`.slice(0, 200),
+    userId: authUid,
+    ownerUid: authUid,
+    ...(uid !== authUid ? { canonicalUid: uid } : {}),
+    submissionKey: `${authUid}_${safeCampaignId}`.slice(0, 200),
     userName: (params.userName || 'Earner').trim().slice(0, 120) || 'Earner',
     userEmail: (params.userEmail || 'earner@gmail.com').trim().slice(0, 160) || 'earner@gmail.com',
     campaignId: safeCampaignId,
@@ -5321,19 +5358,18 @@ export function observePlatformMainSettings(
       ...normalizeStringList(mainData.hiddenServices),
       ...normalizeStringList(liveRatesData.hiddenServices),
     ]);
-    const ratesObj = (liveRatesData.rates || mainData.rates || null) as Record<
-      string,
-      unknown
-    > | null;
-    if (ratesObj && typeof ratesObj === 'object') {
-      Object.entries(ratesObj).forEach(([rateId, val]) => {
-        if (val && typeof val === 'object') {
-          const rec = val as Record<string, unknown>;
-          if (rec.isHidden === true || rec.hidden === true || rec.isActive === false) {
-            hiddenServiceSet.add(rateId.trim().toLowerCase());
+    const rateMaps = [mainData.rates, liveRatesData.rates];
+    for (const rateMap of rateMaps) {
+      if (rateMap && typeof rateMap === 'object') {
+        Object.entries(rateMap as Record<string, unknown>).forEach(([rateId, val]) => {
+          if (val && typeof val === 'object') {
+            const rec = val as Record<string, unknown>;
+            if (rec.isHidden === true || rec.hidden === true || rec.isActive === false) {
+              hiddenServiceSet.add(rateId.trim().toLowerCase());
+            }
           }
-        }
-      });
+        });
+      }
     }
 
     const ownerEmails = Array.from(
@@ -5399,14 +5435,19 @@ export function observePlatformMainSettings(
     });
   };
 
+  let hasEmitted = false;
   const unsubMain = onSnapshot(
     doc(db, 'platformSettings', 'main'),
     (snap) => {
       mainData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+      hasEmitted = true;
       emitMerged();
     },
     () => {
-      onData(DEFAULT_PLATFORM_MAIN_SETTINGS);
+      if (!hasEmitted) {
+        hasEmitted = true;
+        onData(DEFAULT_PLATFORM_MAIN_SETTINGS);
+      }
     }
   );
 

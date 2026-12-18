@@ -167,7 +167,6 @@ export function useClientCampaigns(params: {
     userId,
     userName,
     userEmail,
-    deviceId,
     isFirebaseUser,
     isActiveTab = false,
     externalIsSuspended = false,
@@ -1135,7 +1134,6 @@ export function useClientCampaigns(params: {
       userId,
       userName,
       userEmail,
-      deviceId,
       markCampaignActive,
       refreshUserCampaigns,
     ]

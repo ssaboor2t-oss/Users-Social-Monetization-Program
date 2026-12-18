@@ -98,7 +98,8 @@ export async function submitWalletDeposit(params: {
   if (!currentUser?.uid) {
     throw new Error('Please sign in with your verified Google account to deposit funds.');
   }
-  const uid = resolveActiveCanonicalUid(currentUser.uid) || currentUser.uid;
+  const authUid = currentUser.uid;
+  const canonicalUid = resolveActiveCanonicalUid(authUid) || authUid;
   const amount = Math.round(Number(params.amountPKR) * 100) / 100;
   if (!Number.isFinite(amount) || amount < 50 || amount > 1000000) {
     throw new Error('Please enter a valid deposit amount between Rs. 50 and Rs. 1,000,000.');
@@ -141,7 +142,8 @@ export async function submitWalletDeposit(params: {
     rawTransactionId: rawTid.slice(0, 120),
     source: 'wallet_deposit',
     refId: depositId,
-    userId: uid,
+    userId: authUid,
+    ...(canonicalUid !== authUid ? { canonicalUid } : {}),
     userEmail: cleanEmail,
     amountPKR: amount,
     paymentMethod: cleanMethod,
@@ -149,8 +151,9 @@ export async function submitWalletDeposit(params: {
   });
 
   const depositPayload: Record<string, unknown> = {
-    userId: uid,
-    ownerUid: uid,
+    userId: authUid,
+    ownerUid: authUid,
+    ...(canonicalUid !== authUid ? { canonicalUid } : {}),
     userName: cleanName,
     userEmail: cleanEmail,
     amountPKR: amount,
@@ -181,50 +184,62 @@ export function observeUserWalletDeposits(
   uid: string,
   onData: (deposits: WalletDeposit[]) => void
 ): Unsubscribe {
-  if (!uid) {
+  const authUid = auth.currentUser?.uid || '';
+  const queryUids = Array.from(new Set([uid, authUid].filter(Boolean)));
+  if (queryUids.length === 0) {
     onData([]);
     return () => {};
   }
-  const q = query(
-    collection(db, 'walletDeposits'),
-    where('userId', '==', uid),
-    limit(25)
+
+  const byId = new Map<string, WalletDeposit>();
+  const mapDoc = (d: { id: string; data: () => Record<string, unknown> }): WalletDeposit => {
+    const raw = d.data();
+    return {
+      id: d.id,
+      userId: safeStr(raw.userId, uid || authUid),
+      ownerUid: safeStr(raw.ownerUid, uid || authUid),
+      userName: safeStr(raw.userName),
+      userEmail: safeStr(raw.userEmail),
+      amountPKR: safeNum(raw.amountPKR, 0),
+      paymentMethod: safeStr(raw.paymentMethod, 'Bank Transfer'),
+      bankName: typeof raw.bankName === 'string' ? raw.bankName : undefined,
+      transactionId: safeStr(raw.transactionId),
+      normalizedTid: typeof raw.normalizedTid === 'string' ? raw.normalizedTid : undefined,
+      senderAccountTitle:
+        typeof raw.senderAccountTitle === 'string' ? raw.senderAccountTitle : undefined,
+      senderAccountNumber:
+        typeof raw.senderAccountNumber === 'string' ? raw.senderAccountNumber : undefined,
+      screenshotUrl: typeof raw.screenshotUrl === 'string' ? raw.screenshotUrl : undefined,
+      status: normalizeDepositStatus(raw.status),
+      rejectionReason:
+        typeof raw.rejectionReason === 'string' ? raw.rejectionReason : undefined,
+      createdAtMillis: toMillis(raw.createdAt),
+    };
+  };
+
+  const emit = () => {
+    const items = Array.from(byId.values()).sort(
+      (a, b) => b.createdAtMillis - a.createdAtMillis
+    );
+    onData(items);
+  };
+
+  const unsubs = queryUids.map((qUid) =>
+    onSnapshot(
+      query(collection(db, 'walletDeposits'), where('userId', '==', qUid), limit(25)),
+      (snap) => {
+        snap.docs.forEach((d) => byId.set(d.id, mapDoc(d)));
+        emit();
+      },
+      () => {
+        emit();
+      }
+    )
   );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const items: WalletDeposit[] = snap.docs
-        .map((d) => {
-          const raw = d.data();
-          return {
-            id: d.id,
-            userId: safeStr(raw.userId, uid),
-            ownerUid: safeStr(raw.ownerUid, uid),
-            userName: safeStr(raw.userName),
-            userEmail: safeStr(raw.userEmail),
-            amountPKR: safeNum(raw.amountPKR, 0),
-            paymentMethod: safeStr(raw.paymentMethod, 'Bank Transfer'),
-            bankName: typeof raw.bankName === 'string' ? raw.bankName : undefined,
-            transactionId: safeStr(raw.transactionId),
-            normalizedTid: typeof raw.normalizedTid === 'string' ? raw.normalizedTid : undefined,
-            senderAccountTitle:
-              typeof raw.senderAccountTitle === 'string' ? raw.senderAccountTitle : undefined,
-            senderAccountNumber:
-              typeof raw.senderAccountNumber === 'string' ? raw.senderAccountNumber : undefined,
-            screenshotUrl: typeof raw.screenshotUrl === 'string' ? raw.screenshotUrl : undefined,
-            status: normalizeDepositStatus(raw.status),
-            rejectionReason:
-              typeof raw.rejectionReason === 'string' ? raw.rejectionReason : undefined,
-            createdAtMillis: toMillis(raw.createdAt),
-          };
-        })
-        .sort((a, b) => b.createdAtMillis - a.createdAtMillis);
-      onData(items);
-    },
-    () => {
-      onData([]);
-    }
-  );
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
 }
 
 /* ==================== 3-MODE LIVE AUCTIONS (auctions & auctionBids) ==================== */
@@ -949,14 +964,20 @@ export async function fetchMyAuctionWinnerClaim(
   auctionId: string,
   uid: string
 ): Promise<AuctionWinnerClaimDetails | null> {
-  if (!auctionId || !uid) return null;
-  try {
-    const snap = await getDoc(doc(db, 'auctions', auctionId, 'winnerClaims', uid));
-    if (!snap.exists()) return null;
-    return parseClaimDetails(snap.data()) || null;
-  } catch {
-    return null;
+  if (!auctionId) return null;
+  const authUid = auth.currentUser?.uid || '';
+  const candidateUids = Array.from(new Set([authUid, uid].filter(Boolean)));
+  for (const candidateUid of candidateUids) {
+    try {
+      const snap = await getDoc(doc(db, 'auctions', auctionId, 'winnerClaims', candidateUid));
+      if (snap.exists()) {
+        return parseClaimDetails(snap.data()) || null;
+      }
+    } catch {
+      // try next uid
+    }
   }
+  return null;
 }
 
 export async function submitAuctionWinnerClaim(params: {
@@ -973,7 +994,7 @@ export async function submitAuctionWinnerClaim(params: {
   if (!authUid) {
     throw new Error('Prize claim submit karne ke liye signed in hona zaroori hai.');
   }
-  const uid = resolveActiveCanonicalUid(authUid) || authUid;
+  const canonicalUid = resolveActiveCanonicalUid(authUid) || authUid;
   const cleanName = params.name.trim().slice(0, 120);
   const cleanPhone = params.phone.trim().slice(0, 40);
   const cleanAddress = params.address.trim().slice(0, 320);
@@ -987,11 +1008,12 @@ export async function submitAuctionWinnerClaim(params: {
     throw new Error('Barah-e-karam apna City aur mukammal address likhein.');
   }
 
-  // Always write to winnerClaims subcollection keyed by caller UID
+  // Always write to winnerClaims subcollection keyed by Firebase auth UID (matches isSelf rule)
   await setDoc(
-    doc(db, 'auctions', params.auctionId, 'winnerClaims', uid),
+    doc(db, 'auctions', params.auctionId, 'winnerClaims', authUid),
     {
-      uid,
+      uid: authUid,
+      ...(canonicalUid !== authUid ? { canonicalUid } : {}),
       rank: Math.max(1, Math.min(10, Math.floor(params.rank || 1))),
       prizeTitle: (params.prizeTitle || 'Auction Prize').trim().slice(0, 140),
       name: cleanName,
@@ -1016,7 +1038,7 @@ export async function submitAuctionWinnerClaim(params: {
     }).catch(() => {});
   } else if (params.isInWinnerUids) {
     await updateDoc(doc(db, 'auctions', params.auctionId), {
-      [`winnerClaims.${uid}`]: {
+      [`winnerClaims.${authUid}`]: {
         name: cleanName,
         phone: cleanPhone,
         address: cleanAddress,
@@ -1150,8 +1172,11 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
       (a, b) => a.createdAtMillis - b.createdAtMillis
     );
 
-    // 2. Synchronize any missing bids into subcollection auctions/{id}/bids so Admin panel shows them
-    const missingInSub = allBids.filter((b) => !b.inSubcollection);
+    // 2. Synchronize only caller-owned missing bids into subcollection auctions/{id}/bids
+    const callerAuthUid = auth.currentUser?.uid || '';
+    const missingInSub = callerAuthUid
+      ? allBids.filter((b) => !b.inSubcollection && b.userId === callerAuthUid)
+      : [];
     if (missingInSub.length > 0) {
       await Promise.allSettled(
         missingInSub.slice(0, 50).map((b) =>

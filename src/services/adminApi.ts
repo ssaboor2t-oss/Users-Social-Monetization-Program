@@ -8,7 +8,10 @@ import {
 } from '../firebase';
 import {
   DEFAULT_SUPPORT_INFO,
+  DEFAULT_TAX_PERCENT,
+  MASTER_BOOST_FEE_PKR,
   SupportInfo,
+  matchLivePricingPlan,
 } from '../types/models';
 import { safeNum, safeStr, sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
@@ -942,14 +945,31 @@ export async function fetchPricingQuote(
 ): Promise<PricingQuoteDto | null> {
   try {
     const plans = await fetchPricingCatalogOnce(false);
-    const plan = plans.find((p) => p.id === serviceId);
+    const plan =
+      matchLivePricingPlan(plans, serviceId) ||
+      plans.find((p) => p.id === serviceId);
     if (plan) {
-      const basePricePKR = plan.basePricePKR * quantity;
-      const taxPercent = plan.taxPercent || 0;
-      const taxAmountPKR = Math.round((basePricePKR * taxPercent) / 100);
-      const boostingFeePKR = isBoostedCampaign ? Math.round(basePricePKR * 0.2) : 0;
-      const totalClientPricePKR = basePricePKR + taxAmountPKR + boostingFeePKR;
-      const userSharePKR = plan.userSharePKR || (plan.basePricePKR * 0.5);
+      const unitMultiplier =
+        typeof plan.unitMultiplier === 'number' && plan.unitMultiplier > 0
+          ? plan.unitMultiplier
+          : 1;
+      const safeRate = plan.ratePerActionPKR > 0 ? plan.ratePerActionPKR : plan.basePricePKR;
+      const perUnitPrice = unitMultiplier > 1 ? safeRate / unitMultiplier : safeRate;
+      const basePricePKR = Math.round(perUnitPrice * quantity * 100) / 100;
+      const taxPercent =
+        typeof plan.taxPercent === 'number' && Number.isFinite(plan.taxPercent)
+          ? plan.taxPercent
+          : DEFAULT_TAX_PERCENT;
+      const taxAmountPKR = Math.round(((basePricePKR * taxPercent) / 100) * 100) / 100;
+      const boostingFeePKR = isBoostedCampaign ? MASTER_BOOST_FEE_PKR : 0;
+      const totalClientPricePKR =
+        Math.round((basePricePKR + taxAmountPKR + boostingFeePKR) * 100) / 100;
+      const userSharePKR =
+        plan.earnerRewardPKR && plan.earnerRewardPKR > 0
+          ? plan.earnerRewardPKR
+          : plan.userSharePKR && plan.userSharePKR > 0
+            ? plan.userSharePKR
+            : Math.round(perUnitPrice * 0.5 * 100) / 100;
 
       return {
         serviceId: plan.id,
@@ -1066,18 +1086,14 @@ export async function submitCampaignApi(payload: Record<string, unknown>): Promi
 /**
  * Checks Campaign Status in Firestore
  */
-export async function checkCampaignStatusApi(campaignId: string, transactionId?: string): Promise<string | null> {
+export async function checkCampaignStatusApi(campaignId: string, _transactionId?: string): Promise<string | null> {
+  void _transactionId;
   try {
     if (campaignId) {
       const snap = await getDoc(doc(db, 'campaigns', campaignId));
       if (snap.exists()) {
         return snap.data()?.status || 'pending';
       }
-    }
-    if (transactionId) {
-      const active = await fetchActiveFeedCampaignsOnce();
-      const match = active.find((c) => c.id === transactionId);
-      if (match) return match.status;
     }
   } catch {
     // Non-fatal

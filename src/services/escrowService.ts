@@ -243,11 +243,16 @@ function mapDocToDeal(id: string, raw: Record<string, unknown>): EscrowDeal {
   };
 }
 
-function requireSignedInUid(): string {
+function requireAuthUid(): string {
   const authUid = auth.currentUser?.uid;
   if (!authUid) {
     throw new Error('Please sign in with a verified cloud account to use Escrow Marketplace.');
   }
+  return authUid;
+}
+
+function requireSignedInUid(): string {
+  const authUid = requireAuthUid();
   return resolveActiveCanonicalUid(authUid) || authUid;
 }
 
@@ -672,7 +677,8 @@ export async function createEscrowDeal(params: {
   senderAccountNumber: string;
   paymentProofImage?: string;
 }): Promise<string> {
-  const buyerUid = requireSignedInUid();
+  const buyerUid = requireAuthUid();
+  const buyerCanonicalUid = requireSignedInUid();
   const authEmail = (auth.currentUser?.email || '').trim().toLowerCase();
   const cleanBuyerEmail = (params.buyerEmail || authEmail)
     .trim()
@@ -684,7 +690,7 @@ export async function createEscrowDeal(params: {
   if ((!cleanSellerEmail || !cleanSellerEmail.includes('@')) && cleanSellerUid.length < 6) {
     throw new Error('Seller ka valid Email ya User ID daalein.');
   }
-  if (cleanSellerUid && cleanSellerUid === buyerUid) {
+  if (cleanSellerUid && isActorUid(cleanSellerUid, buyerCanonicalUid)) {
     throw new Error('Self-dealing blocked: You cannot buy your own listing or start a deal with yourself.');
   }
   if (
@@ -799,19 +805,18 @@ export async function createEscrowDeal(params: {
   }
 
   if (isWalletPay) {
-    const authUid = auth.currentUser?.uid;
     const refs = [
-      doc(db, 'userWallets', buyerUid),
-      doc(db, 'wallets', buyerUid),
-      doc(db, 'users', buyerUid),
-      doc(db, 'userAccounts', buyerUid),
-      doc(db, 'userAccounts', `usr_${buyerUid}`),
-      ...(authUid && authUid !== buyerUid
+      doc(db, 'userWallets', buyerCanonicalUid),
+      doc(db, 'wallets', buyerCanonicalUid),
+      doc(db, 'users', buyerCanonicalUid),
+      doc(db, 'userAccounts', buyerCanonicalUid),
+      doc(db, 'userAccounts', `usr_${buyerCanonicalUid}`),
+      ...(buyerUid !== buyerCanonicalUid
         ? [
-            doc(db, 'userWallets', authUid),
-            doc(db, 'wallets', authUid),
-            doc(db, 'users', authUid),
-            doc(db, 'userAccounts', authUid),
+            doc(db, 'userWallets', buyerUid),
+            doc(db, 'wallets', buyerUid),
+            doc(db, 'users', buyerUid),
+            doc(db, 'userAccounts', buyerUid),
           ]
         : []),
     ];
@@ -1001,7 +1006,8 @@ export async function createSellerEscrowRequest(params: {
   sellerFeePct?: number;
   deliveryWindowHours?: number;
 }): Promise<string> {
-  const sellerUid = requireSignedInUid();
+  const sellerUid = requireAuthUid();
+  const sellerCanonicalUid = requireSignedInUid();
   const authEmail = (auth.currentUser?.email || '').trim().toLowerCase();
   const cleanSellerEmail = (params.sellerEmail || authEmail)
     .trim()
@@ -1013,7 +1019,7 @@ export async function createSellerEscrowRequest(params: {
   if ((!cleanBuyerEmail || !cleanBuyerEmail.includes('@')) && cleanBuyerUid.length < 6) {
     throw new Error('Buyer ka valid Email ya User ID daalein.');
   }
-  if (cleanBuyerUid && cleanBuyerUid === sellerUid) {
+  if (cleanBuyerUid && isActorUid(cleanBuyerUid, sellerCanonicalUid)) {
     throw new Error('Self-dealing blocked: Counterparty User ID aapki apni ID nahi ho sakti.');
   }
   if (
@@ -1141,11 +1147,12 @@ export async function payAwaitingEscrowDeal(params: {
   senderAccountNumber: string;
   paymentProofImage?: string;
 }): Promise<void> {
-  const buyerUid = requireSignedInUid();
+  const buyerUid = requireAuthUid();
+  const buyerCanonicalUid = requireSignedInUid();
   if (params.deal.status !== 'AWAITING_BUYER_PAYMENT') {
     throw new Error('Is deal ki payment pehle hi submit ya process ho chuki hai.');
   }
-  if (params.deal.sellerUid && params.deal.sellerUid === buyerUid) {
+  if (params.deal.sellerUid && isActorUid(params.deal.sellerUid, buyerCanonicalUid)) {
     throw new Error('Self-dealing blocked: Seller apni hi deal request par pay nahi kar sakta.');
   }
 
@@ -1205,19 +1212,18 @@ export async function payAwaitingEscrowDeal(params: {
   }
 
   if (isWalletPay) {
-    const authUid = auth.currentUser?.uid;
     const refs = [
-      doc(db, 'userWallets', buyerUid),
-      doc(db, 'wallets', buyerUid),
-      doc(db, 'users', buyerUid),
-      doc(db, 'userAccounts', buyerUid),
-      doc(db, 'userAccounts', `usr_${buyerUid}`),
-      ...(authUid && authUid !== buyerUid
+      doc(db, 'userWallets', buyerCanonicalUid),
+      doc(db, 'wallets', buyerCanonicalUid),
+      doc(db, 'users', buyerCanonicalUid),
+      doc(db, 'userAccounts', buyerCanonicalUid),
+      doc(db, 'userAccounts', `usr_${buyerCanonicalUid}`),
+      ...(buyerUid !== buyerCanonicalUid
         ? [
-            doc(db, 'userWallets', authUid),
-            doc(db, 'wallets', authUid),
-            doc(db, 'users', authUid),
-            doc(db, 'userAccounts', authUid),
+            doc(db, 'userWallets', buyerUid),
+            doc(db, 'wallets', buyerUid),
+            doc(db, 'users', buyerUid),
+            doc(db, 'userAccounts', buyerUid),
           ]
         : []),
     ];
@@ -1365,10 +1371,11 @@ export async function submitEscrowDeliveryProof(params: {
   courierName?: string;
   trackingId?: string;
 }): Promise<void> {
-  const uid = requireSignedInUid();
+  const uid = requireAuthUid();
+  const canonicalUid = requireSignedInUid();
   const cleanEmail = (params.sellerEmail || auth.currentUser?.email || '').trim().toLowerCase();
   const isSeller =
-    isActorUid(params.deal.sellerUid, uid) ||
+    isActorUid(params.deal.sellerUid, canonicalUid) ||
     (cleanEmail.length > 0 && params.deal.sellerEmail.toLowerCase() === cleanEmail);
   if (!isSeller) {
     throw new Error('Only the designated Seller can upload delivery proof for this deal.');
@@ -1458,8 +1465,9 @@ export async function approveAndReleaseEscrowDeal(params: {
   actorName: string;
   actorEmail: string;
 }): Promise<{ sellerCredited: boolean }> {
-  const uid = requireSignedInUid();
-  if (!isActorUid(params.deal.buyerUid, uid)) {
+  const uid = requireAuthUid();
+  const canonicalUid = requireSignedInUid();
+  if (!isActorUid(params.deal.buyerUid, canonicalUid)) {
     throw new Error('Only the Buyer can approve delivery and release escrow payment.');
   }
   if (params.deal.status !== 'ESCROW_HELD' && params.deal.status !== 'DELIVERED') {
@@ -1588,7 +1596,7 @@ export async function raiseEscrowDispute(params: {
   actorName: string;
   actorEmail: string;
 }): Promise<void> {
-  const uid = requireSignedInUid();
+  const uid = requireAuthUid();
   const cleanReason = params.reason.trim().slice(0, 600);
   if (cleanReason.length < 6) {
     throw new Error('Please describe the appeal / dispute reason (at least 6 characters).');
@@ -1712,7 +1720,7 @@ export async function sendEscrowChatMessage(params: {
   text: string;
   attachmentUrl?: string;
 }): Promise<void> {
-  const uid = requireSignedInUid();
+  const uid = requireAuthUid();
   const cleanText = params.text.trim().slice(0, 1000);
   if (!cleanText && !params.attachmentUrl) return;
 
@@ -1742,7 +1750,7 @@ export async function submitSellerReview(params: {
   buyerName: string;
   buyerEmail: string;
 }): Promise<void> {
-  const buyerUid = requireSignedInUid();
+  const buyerUid = requireAuthUid();
   const rating = Math.min(5, Math.max(1, Math.round(params.rating)));
   const cleanComment = params.comment.trim().slice(0, 500);
   const reviewRef = doc(db, 'sellerReviews', params.dealId);
@@ -2195,14 +2203,18 @@ export async function sendListingInquiryMessage(params: {
   attachmentUrl?: string;
   knownExists?: boolean;
 }): Promise<void> {
-  const uid = requireSignedInUid();
+  const uid = requireAuthUid();
+  const canonicalUid = requireSignedInUid();
   const cleanText = params.text.trim().slice(0, 1000);
   if (!cleanText && !params.attachmentUrl) return;
-  const resolvedBuyerUid = params.senderRole === 'buyer' ? params.buyerUid || uid : params.buyerUid;
+  const resolvedBuyerUid =
+    params.senderRole === 'buyer'
+      ? uid
+      : params.buyerUid;
   if (!resolvedBuyerUid) {
     throw new Error('Buyer UID missing for inquiry.');
   }
-  if (params.sellerUid === resolvedBuyerUid) {
+  if (isActorUid(params.sellerUid, canonicalUid) && params.senderRole === 'buyer') {
     throw new Error('Aap apni hi listing par pre-purchase chat nahi kar sakte.');
   }
 

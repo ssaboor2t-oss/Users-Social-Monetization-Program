@@ -2467,26 +2467,42 @@ export interface ReturnVoucherDiscountBreakdown {
   remainingVoucherAfterPKR: number;
 }
 
-export function getCampaignDisplayTitle(typeOrConfig: any): string {
-  if (!typeOrConfig) return 'Campaign';
-  if (typeof typeOrConfig === 'string') {
-    const found = CAMPAIGN_TYPES.find(c => c.id === typeOrConfig || c.serviceId === typeOrConfig);
-    if (found) return found.title;
-    return typeOrConfig;
-  }
-  return typeOrConfig.title || typeOrConfig.id || 'Campaign';
-}
-
 export function isYoutubeVideoWatchTypeId(id: string): boolean {
   return /YT_VIEWS/i.test(id) || /yt-views/i.test(id);
 }
 
-export function getCampaignDisplaySubtitle(typeOrConfig: any): string {
+export function getCampaignDisplayTitle(
+  typeOrConfig: CampaignTypeConfig | string | null | undefined
+): string {
+  if (!typeOrConfig) return 'Campaign';
+  if (typeof typeOrConfig === 'string') {
+    if (isYoutubeVideoWatchTypeId(typeOrConfig)) {
+      return 'YouTube Video Watch Views';
+    }
+    const found = CAMPAIGN_TYPES.find((c) => c.id === typeOrConfig || c.serviceId === typeOrConfig);
+    if (found) return found.title;
+    return typeOrConfig;
+  }
+  if (isYoutubeVideoWatchTypeId(typeOrConfig.id) || isYoutubeVideoWatchTypeId(typeOrConfig.serviceId)) {
+    return 'YouTube Video Watch Views';
+  }
+  return typeOrConfig.title || typeOrConfig.id || 'Campaign';
+}
+
+export function getCampaignDisplaySubtitle(
+  typeOrConfig: CampaignTypeConfig | string | null | undefined
+): string {
   if (!typeOrConfig) return '';
   if (typeof typeOrConfig === 'string') {
-    const found = CAMPAIGN_TYPES.find(c => c.id === typeOrConfig || c.serviceId === typeOrConfig);
+    if (isYoutubeVideoWatchTypeId(typeOrConfig)) {
+      return 'Choose 30s, 60s, or 120s retention watch views';
+    }
+    const found = CAMPAIGN_TYPES.find((c) => c.id === typeOrConfig || c.serviceId === typeOrConfig);
     if (found) return found.subtitle;
     return '';
+  }
+  if (isYoutubeVideoWatchTypeId(typeOrConfig.id) || isYoutubeVideoWatchTypeId(typeOrConfig.serviceId)) {
+    return 'Choose 30s, 60s, or 120s retention watch views';
   }
   return typeOrConfig.subtitle || '';
 }
