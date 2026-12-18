@@ -56,6 +56,8 @@ export function readDocBalancePKR(docData?: Record<string, unknown> | null): num
     0,
     safeNum(docData.balancePKR, 0),
     safeNum(docData.walletBalance, 0),
+    safeNum(docData.walletBalancePKR, 0),
+    safeNum(docData.availableBalancePKR, 0),
     safeNum(docData.balance, 0),
     safeNum(docData.balancePkr, 0),
     safeNum(docData.availableBalance, 0),
@@ -74,6 +76,8 @@ export function buildDownwardBalanceUpdate(
   const balanceKeys = [
     'balancePKR',
     'walletBalance',
+    'walletBalancePKR',
+    'availableBalancePKR',
     'balance',
     'balancePkr',
     'availableBalance',
@@ -1133,6 +1137,7 @@ export async function createCampaignInFirestore(
     isGiftCampaign: isFreeCampaign,
     isFreeCampaign,
     status: 'pending_approval',
+    approvalStatus: 'pending_approval',
     autoHidden: false,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1152,9 +1157,11 @@ export async function createCampaignInFirestore(
   }
   if (typeof campaign.originalTotalPKR === 'number' && campaign.originalTotalPKR >= 0) {
     payload.originalTotalPKR = campaign.originalTotalPKR;
+    payload.displayOriginalPricePKR = campaign.originalTotalPKR;
   }
   if (typeof campaign.goldenCardDiscountPct === 'number' && campaign.goldenCardDiscountPct > 0) {
     payload.goldenCardDiscountPct = campaign.goldenCardDiscountPct;
+    payload.goldenCardDiscountPercent = campaign.goldenCardDiscountPct;
   }
   if (typeof campaign.goldenCardDiscountPKR === 'number' && campaign.goldenCardDiscountPKR > 0) {
     payload.goldenCardDiscountPKR = campaign.goldenCardDiscountPKR;
@@ -1178,7 +1185,9 @@ export async function createCampaignInFirestore(
     payload.paidViaWallet = true;
   }
   if (typeof campaign.durationSeconds === 'number' && Number.isFinite(campaign.durationSeconds) && campaign.durationSeconds > 0) {
-    payload.durationSeconds = Math.round(campaign.durationSeconds);
+    const roundedDur = Math.round(campaign.durationSeconds);
+    payload.durationSeconds = roundedDur;
+    payload.watchDuration = roundedDur;
   }
 
   const rawTid = (campaign.transactionId || '').trim();
@@ -1930,6 +1939,16 @@ export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWalle
         Object.entries(countsRaw).forEach(([k, v]) => {
           dailyTaskCounts[k] = safeNum(v, 0);
         });
+        let todayCompletedTotal = 0;
+        if (raw.todayCompletedTasks && typeof raw.todayCompletedTasks === 'object' && !Array.isArray(raw.todayCompletedTasks)) {
+          Object.entries(raw.todayCompletedTasks as Record<string, unknown>).forEach(([k, v]) => {
+            const n = Math.max(0, Math.floor(safeNum(v, 0)));
+            dailyTaskCounts[k] = n;
+            todayCompletedTotal += n;
+          });
+        } else {
+          todayCompletedTotal = safeNum(raw.todayCompletedTasks, 0);
+        }
         onData({
           id: snapshot.id,
           userId: safeStr(raw.userId, ownerUid),
@@ -1949,28 +1968,40 @@ export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWalle
           approvedTasksCount: safeNum(raw.approvedTasksCount, 0),
           pendingTasksCount: safeNum(raw.pendingTasksCount, 0),
           rejectedTasksCount: safeNum(raw.rejectedTasksCount, 0),
-          todayCompletedTasks: safeNum(raw.todayCompletedTasks, 0),
+          todayCompletedTasks: todayCompletedTotal,
           todayLastActiveDate: safeStr(raw.todayLastActiveDate),
           totalReferralsCount: safeNum(raw.totalReferralsCount, 0),
-          activeReferees: safeNum(raw.activeReferees, 0),
+          activeReferees: safeNum(raw.activeReferees ?? raw.activeReferralsCount, 0),
           referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR, 0),
-          referralCommissionPKR: safeNum(raw.referralCommissionPKR, 0),
+          referralCommissionPKR: safeNum(raw.referralCommissionPKR ?? raw.referralCommissionEarnedPKR, 0),
           dailyTaskCounts,
           unfollowPenaltyCount: safeNum(raw.unfollowPenaltyCount, 0),
           penaltyFinesPKR: safeNum(raw.penaltyFinesPKR, 0),
           totalFinesDeductedPKR: safeNum(raw.totalFinesDeductedPKR, 0),
-          hasPurchasedMin200Package: Boolean(raw.hasPurchasedMin200Package),
+          hasPurchasedMin200Package: Boolean(
+            raw.hasPurchasedMin200Package ||
+              raw.trackAUnlocked ||
+              raw.isWithdrawUnlocked ||
+              raw.withdrawUnlocked
+          ),
           referredUsersCount: Math.max(
             0,
             Math.floor(safeNum(raw.referredUsersCount, safeNum(raw.totalReferralsCount, 0)))
           ),
-          referredBuyersCount: Math.max(0, Math.floor(safeNum(raw.referredBuyersCount, 0))),
+          referredBuyersCount: Math.max(
+            0,
+            Math.floor(safeNum(raw.referredBuyersCount, safeNum(raw.qualifiedReferralsCount, 0)))
+          ),
           goldenCardTier: (() => {
             const t = safeStr(raw.goldenCardTier).toUpperCase();
-            return t === 'VIP_GOLD_8' ? 'VIP_GOLD_8' : t === 'GOLD_5' ? 'GOLD_5' : 'NONE';
+            return t === 'VIP_GOLD_8' || t === 'TIER_8'
+              ? 'VIP_GOLD_8'
+              : t === 'GOLD_5' || t === 'TIER_5'
+                ? 'GOLD_5'
+                : 'NONE';
           })(),
           goldenCardDiscountPct: (() => {
-            const p = safeNum(raw.goldenCardDiscountPct, 0);
+            const p = safeNum(raw.goldenCardDiscountPct ?? raw.goldenCardDiscountPercent, 0);
             return p === 8 ? 8 : p === 5 ? 5 : 0;
           })(),
           goldenCardShoppingLimitPKR: Math.max(0, safeNum(raw.goldenCardShoppingLimitPKR, 0)),
@@ -2073,8 +2104,8 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
   const status = safeStr(raw.status).trim().toLowerCase();
   const isBlockedStatus = status === 'blocked' || status === 'suspended' || status === 'banned';
   const isActiveStatus = status === 'active';
-  const isBlockedTrue = raw.isBlocked === true;
-  const isBlockedFalse = raw.isBlocked === false;
+  const isBlockedTrue = raw.isBlocked === true || raw.blocked === true;
+  const isBlockedFalse = raw.isBlocked === false && raw.blocked !== true;
   const isBannedTrue = raw.isBanned === true;
   const isSuspendedTrue = raw.isSuspended === true;
 
@@ -3640,6 +3671,7 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
     let userRaw: Record<string, unknown> | null = null;
     let adminRoleRaw: Record<string, unknown> | null = null;
     let authAdminRoleRaw: Record<string, unknown> | null = null;
+    let emailAdminRoleRaw: Record<string, unknown> | null = null;
 
     const emitMerged = () => {
       if (!accRaw && !userRaw) {
@@ -3672,6 +3704,7 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
       const resolvedRole = pickHighestAuthorityRole(
         readActiveAdminRoleDoc(adminRoleRaw),
         readActiveAdminRoleDoc(authAdminRoleRaw),
+        readActiveAdminRoleDoc(emailAdminRoleRaw),
         safeStr(userRaw?.role),
         safeStr(accRaw?.role),
         userRaw?.isOwner === true || accRaw?.isOwner === true ? 'owner' : undefined,
@@ -3761,6 +3794,20 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
           doc(db, 'adminRoles', authUid),
           (snapshot) => {
             authAdminRoleRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {}
+        )
+      );
+    }
+
+    const authEmailLower = (auth.currentUser?.email || '').trim().toLowerCase();
+    if (authEmailLower && authEmailLower !== ownerUid && authEmailLower !== authUid) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'adminRoles', authEmailLower),
+          (snapshot) => {
+            emailAdminRoleRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
           () => {}
@@ -4054,7 +4101,7 @@ export async function bindUserReferralInviter(params: {
   };
 
   const authUid = auth.currentUser?.uid || refereeUid;
-  const referralDocId = authUid;
+  const referralDocId = authUid.replace(/^usr_/, '') || authUid;
 
   const referralDocPayload = {
     refereeUid: authUid,
@@ -4856,6 +4903,7 @@ export async function createPayoutRequestInFirestore(params: {
   const payoutRef = doc(db, 'payouts', payoutId);
 
   const withdrawalPayload = {
+    id: payoutId,
     uid: authUid,
     userId: authUid,
     ownerUid: uid,
@@ -4871,12 +4919,18 @@ export async function createPayoutRequestInFirestore(params: {
     accountTitle: cleanTitle,
     accountNumber: cleanNumber,
     status: 'pending',
+    statusUpper: 'PENDING',
+    state: 'PENDING',
+    payoutStatus: 'PENDING',
+    settled: false,
     userNotice: 'Received in 24 Hours',
+    requestedAt: serverTimestamp(),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
   const payoutPayload = {
+    id: payoutId,
     ownerUid: uid,
     uid: authUid,
     userId: authUid,
@@ -4891,7 +4945,12 @@ export async function createPayoutRequestInFirestore(params: {
     accountTitle: cleanTitle,
     accountNumber: cleanNumber,
     status: 'pending',
+    statusUpper: 'PENDING',
+    state: 'PENDING',
+    payoutStatus: 'PENDING',
+    settled: false,
     userNotice: 'Received in 24 Hours',
+    requestedAt: serverTimestamp(),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -5047,7 +5106,7 @@ export async function fetchPlatformReleaseLinksOnce(
           ? DEFAULT_RELEASE_LINKS.windowsExeUrl
           : rawExe,
         webAppUrl: safeStr(raw.webAppUrl) || DEFAULT_RELEASE_LINKS.webAppUrl,
-        version: safeStr(raw.version) || DEFAULT_RELEASE_LINKS.version,
+        version: safeStr(raw.latestVersion || raw.version) || DEFAULT_RELEASE_LINKS.version,
         buildTime: safeStr(raw.buildTime),
         forceOtaRefreshAt: forceAt,
         releaseNotes: safeStr(raw.releaseNotes) || DEFAULT_RELEASE_LINKS.releaseNotes,
@@ -5327,14 +5386,22 @@ export function observePlatformMainSettings(
       string,
       unknown
     >;
+    const mainEscrowCfg = (mainData.escrowConfig || liveRatesData.escrowConfig || {}) as Record<
+      string,
+      unknown
+    >;
     const rawEscrowEnabled =
       mainData.escrowEnabled !== undefined
         ? mainData.escrowEnabled
         : liveRatesData.escrowEnabled !== undefined
           ? liveRatesData.escrowEnabled
-          : rawFlags.escrow !== undefined
-            ? rawFlags.escrow
-            : rawFlags.escrowEnabled;
+          : mainEscrowCfg.enabled !== undefined
+            ? mainEscrowCfg.enabled
+            : rawFlags.escrowMarketplace !== undefined
+              ? rawFlags.escrowMarketplace
+              : rawFlags.escrow !== undefined
+                ? rawFlags.escrow
+                : rawFlags.escrowEnabled;
     const escrowEnabled = rawEscrowEnabled !== false;
 
     const parseFeePct = (val: unknown, fallback = 5): number => {
@@ -5343,11 +5410,19 @@ export function observePlatformMainSettings(
       return Math.round(n * 100) / 100;
     };
     const escrowBuyerFeePct = parseFeePct(
-      mainData.escrowBuyerFeePct ?? liveRatesData.escrowBuyerFeePct,
+      mainData.escrowBuyerFeePct ??
+        mainData.escrowBuyerFeePercent ??
+        liveRatesData.escrowBuyerFeePct ??
+        liveRatesData.escrowBuyerFeePercent ??
+        mainEscrowCfg.buyerFeePercent,
       5
     );
     const escrowSellerFeePct = parseFeePct(
-      mainData.escrowSellerFeePct ?? liveRatesData.escrowSellerFeePct,
+      mainData.escrowSellerFeePct ??
+        mainData.escrowSellerFeePercent ??
+        liveRatesData.escrowSellerFeePct ??
+        liveRatesData.escrowSellerFeePercent ??
+        mainEscrowCfg.sellerFeePercent,
       5
     );
 
@@ -5380,13 +5455,28 @@ export function observePlatformMainSettings(
       ...normalizeStringList(mainData.hiddenServices),
       ...normalizeStringList(liveRatesData.hiddenServices),
     ]);
+    // Admin Panel also stores `hiddenServices` as a boolean map `{ [planId]: true/false }`
+    for (const hsSource of [mainData.hiddenServices, liveRatesData.hiddenServices]) {
+      if (hsSource && typeof hsSource === 'object' && !Array.isArray(hsSource)) {
+        Object.entries(hsSource as Record<string, unknown>).forEach(([svcId, isHidden]) => {
+          if (isHidden === true) {
+            hiddenServiceSet.add(svcId.trim().toLowerCase());
+          }
+        });
+      }
+    }
     const rateMaps = [mainData.rates, liveRatesData.rates];
     for (const rateMap of rateMaps) {
       if (rateMap && typeof rateMap === 'object') {
         Object.entries(rateMap as Record<string, unknown>).forEach(([rateId, val]) => {
           if (val && typeof val === 'object') {
             const rec = val as Record<string, unknown>;
-            if (rec.isHidden === true || rec.hidden === true || rec.isActive === false) {
+            if (
+              rec.isHidden === true ||
+              rec.hidden === true ||
+              rec.visible === false ||
+              rec.isActive === false
+            ) {
               hiddenServiceSet.add(rateId.trim().toLowerCase());
             }
           }
@@ -5413,15 +5503,30 @@ export function observePlatformMainSettings(
       Number.isFinite(rawVoucherPct) && rawVoucherPct >= 0 && rawVoucherPct <= 100
         ? Math.round(rawVoucherPct)
         : 30;
-    const promo10kBonusEnabled =
-      mainData.promo10kBonusEnabled !== false && liveRatesData.promo10kBonusEnabled !== false;
+    const rawPromoEnabled =
+      mainData.promo10kEnabled !== undefined
+        ? mainData.promo10kEnabled
+        : liveRatesData.promo10kEnabled !== undefined
+          ? liveRatesData.promo10kEnabled
+          : mainData.promo10kBonusEnabled !== undefined
+            ? mainData.promo10kBonusEnabled
+            : liveRatesData.promo10kBonusEnabled;
+    const promo10kBonusEnabled = rawPromoEnabled !== false;
     const rawPromoThresh = Number(
-      mainData.promo10kThresholdPKR ?? liveRatesData.promo10kThresholdPKR ?? 10000
+      mainData.promo10kMinWithdrawalPKR ??
+        liveRatesData.promo10kMinWithdrawalPKR ??
+        mainData.promo10kThresholdPKR ??
+        liveRatesData.promo10kThresholdPKR ??
+        10000
     );
     const promo10kThresholdPKR =
       Number.isFinite(rawPromoThresh) && rawPromoThresh >= 100 ? Math.round(rawPromoThresh) : 10000;
     const rawPromoReward = Number(
-      mainData.promo10kRewardPKR ?? liveRatesData.promo10kRewardPKR ?? 500
+      mainData.promo10kBonusPKR ??
+        liveRatesData.promo10kBonusPKR ??
+        mainData.promo10kRewardPKR ??
+        liveRatesData.promo10kRewardPKR ??
+        500
     );
     const promo10kRewardPKR =
       Number.isFinite(rawPromoReward) && rawPromoReward >= 0 ? Math.round(rawPromoReward) : 500;

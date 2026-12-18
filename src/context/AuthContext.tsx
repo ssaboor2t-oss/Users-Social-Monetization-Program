@@ -316,8 +316,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let authARaw: Record<string, unknown> | null = null;
     let authWRaw: Record<string, unknown> | null = null;
     let authLwRaw: Record<string, unknown> | null = null;
+    let emailLwRaw: Record<string, unknown> | null = null;
     let adminRoleRaw: Record<string, unknown> | null = null;
     let authAdminRoleRaw: Record<string, unknown> | null = null;
+    let emailAdminRoleRaw: Record<string, unknown> | null = null;
     let hasAnySnapshot = false;
 
     const readActiveAdminRole = (rawDoc: Record<string, unknown> | null): string | null => {
@@ -336,7 +338,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const emitCanonical = () => {
       if (cancelled || !hasAnySnapshot) return;
-      if (!uRaw && !aRaw && !wRaw && !lwRaw && !authURaw && !authARaw && !authWRaw && !authLwRaw) return;
+      if (!uRaw && !aRaw && !wRaw && !lwRaw && !authURaw && !authARaw && !authWRaw && !authLwRaw && !emailLwRaw) return;
       const maxBal = Math.max(
         readDocBalancePKR(uRaw),
         readDocBalancePKR(aRaw),
@@ -345,7 +347,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         readDocBalancePKR(authURaw),
         readDocBalancePKR(authARaw),
         readDocBalancePKR(authWRaw),
-        readDocBalancePKR(authLwRaw)
+        readDocBalancePKR(authLwRaw),
+        readDocBalancePKR(emailLwRaw)
       );
 
       const stored = storage.getUser();
@@ -355,6 +358,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           aRaw?.email ||
           wRaw?.userEmail ||
           lwRaw?.userEmail ||
+          emailLwRaw?.userEmail ||
           authURaw?.email ||
           authARaw?.email ||
           authWRaw?.userEmail ||
@@ -379,6 +383,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const bestRole = pickHighestAuthorityRole(
         readActiveAdminRole(adminRoleRaw),
         readActiveAdminRole(authAdminRoleRaw),
+        readActiveAdminRole(emailAdminRoleRaw),
         safeStr(uRaw?.role),
         safeStr(aRaw?.role),
         safeStr(authURaw?.role),
@@ -520,6 +525,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             doc(db, 'adminRoles', authUid),
             (snap) => {
               authAdminRoleRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              emitCanonical();
+            },
+            () => {}
+          )
+        );
+      }
+      const authEmailLower = (auth.currentUser?.email || firebaseUser?.email || '').trim().toLowerCase();
+      if (authEmailLower && authEmailLower !== targetUid && authEmailLower !== authUid) {
+        unsubs.push(
+          onSnapshot(
+            doc(db, 'wallets', authEmailLower),
+            (snap) => {
+              hasAnySnapshot = true;
+              emailLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              emitCanonical();
+            },
+            () => {}
+          ),
+          onSnapshot(
+            doc(db, 'adminRoles', authEmailLower),
+            (snap) => {
+              emailAdminRoleRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
             () => {}

@@ -132,6 +132,7 @@ export async function submitWalletDeposit(params: {
 
   const depositId = `dep_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const depositRef = doc(db, 'walletDeposits', depositId);
+  const depositsMirrorRef = doc(db, 'deposits', depositId);
   const cleanEmail = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
   const cleanName = (params.userName || currentUser.displayName || 'Boss Member').trim().slice(0, 120);
   const cleanMethod = (params.paymentMethod || 'Bank Transfer').trim().slice(0, 80);
@@ -139,18 +140,24 @@ export async function submitWalletDeposit(params: {
   const batch = writeBatch(db);
   batch.set(tidRef, {
     tid: normalizedTid,
+    transactionId: rawTid.slice(0, 120),
+    normalizedTid,
     rawTransactionId: rawTid.slice(0, 120),
     source: 'wallet_deposit',
     refId: depositId,
+    depositId,
     userId: authUid,
     ...(canonicalUid !== authUid ? { canonicalUid } : {}),
     userEmail: cleanEmail,
     amountPKR: amount,
     paymentMethod: cleanMethod,
+    usedAt: serverTimestamp(),
     createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   });
 
   const depositPayload: Record<string, unknown> = {
+    id: depositId,
     userId: authUid,
     ownerUid: authUid,
     ...(canonicalUid !== authUid ? { canonicalUid } : {}),
@@ -161,7 +168,9 @@ export async function submitWalletDeposit(params: {
     transactionId: rawTid.slice(0, 120),
     normalizedTid,
     screenshotUrl: params.screenshotUrl,
+    proofImageUrl: params.screenshotUrl,
     status: 'PENDING',
+    settled: false,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -176,6 +185,7 @@ export async function submitWalletDeposit(params: {
   }
 
   batch.set(depositRef, depositPayload);
+  batch.set(depositsMirrorRef, depositPayload);
   await batch.commit();
   return depositId;
 }
@@ -319,7 +329,11 @@ export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): 
         const defaultFee = DEFAULT_AUCTION_BID_FEE_PKR[mode];
         const minBid = Math.max(1, Math.floor(safeNum(raw.minBidNumber, 1)));
         const maxBid = Math.max(minBid, Math.floor(safeNum(raw.maxBidNumber, 500)));
-        const endsAtMillis = raw.endsAt ? toMillis(raw.endsAt, 0) || undefined : undefined;
+        const endsAtMillis = raw.endsAt
+          ? toMillis(raw.endsAt, 0) || undefined
+          : raw.endTime
+            ? toMillis(raw.endTime, 0) || undefined
+            : undefined;
         const prizes = parsePrizeTiers(raw.prizes);
         const winners = parsePrizeTiers(raw.winners);
 
@@ -383,7 +397,13 @@ export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): 
           maxBidNumber: maxBid,
           totalBids: Math.max(
             0,
-            Math.floor(Math.max(safeNum(raw.totalBids, 0), safeNum(raw.exactBids, 0)))
+            Math.floor(
+              Math.max(
+                safeNum(raw.totalBids, 0),
+                safeNum(raw.exactBids, 0),
+                safeNum(raw.totalBidsCount, 0)
+              )
+            )
           ),
           targetBidCount:
             raw.targetBidCount !== undefined && safeNum(raw.targetBidCount, 0) > 0
@@ -395,7 +415,9 @@ export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): 
           lastBidAmount:
             typeof raw.lastBidAmount === 'number' && Number.isFinite(raw.lastBidAmount)
               ? Math.floor(raw.lastBidAmount)
-              : undefined,
+              : typeof raw.highestBidNumber === 'number' && Number.isFinite(raw.highestBidNumber)
+                ? Math.floor(raw.highestBidNumber)
+                : undefined,
           winnerName: typeof raw.winnerName === 'string' ? raw.winnerName : undefined,
           winnerId:
             typeof raw.winnerId === 'string' && raw.winnerId.trim()
@@ -620,8 +642,12 @@ export async function placeAuctionBid(params: {
     userEmail: cleanEmail,
     bidAmount,
     bidFeePKR,
+    originalBidFeePKR: bidFeePKR,
+    actualPaidFeePKR: bidFeePKR,
     entryFeePKR,
     totalChargedPKR: totalDeductPKR,
+    totalPaidPKR: totalDeductPKR,
+    isComboBid: false,
     status: 'ACTIVE',
     createdAt: serverTimestamp(),
   };
@@ -651,6 +677,7 @@ export async function placeAuctionBid(params: {
   };
   if (auction.mode !== 'REVERSE_COUNT') {
     auctionUpdate.lastBidAmount = bidAmount;
+    auctionUpdate.highestBidNumber = bidAmount;
   }
   if (
     auction.mode === 'SNIPER_2H' &&
@@ -854,9 +881,14 @@ export async function placeAuctionComboBids(params: {
       userEmail: cleanEmail,
       bidAmount: num,
       bidFeePKR: perBidRecordedFee,
+      originalBidFeePKR: baseBidFee,
+      actualPaidFeePKR: perBidRecordedFee,
       entryFeePKR: idx === 0 ? entryFeePKR : 0,
       totalChargedPKR: idx === 0 ? totalDeductPKR : 0,
+      totalPaidPKR: idx === 0 ? totalDeductPKR : 0,
       isComboPack: true,
+      isComboBid: true,
+      comboPackSize: 3,
       comboDiscountPercent: discountPercent,
       status: 'ACTIVE',
       createdAt: serverTimestamp(),
@@ -888,6 +920,7 @@ export async function placeAuctionComboBids(params: {
   };
   if (auction.mode !== 'REVERSE_COUNT') {
     auctionUpdate.lastBidAmount = bidAmounts[bidAmounts.length - 1];
+    auctionUpdate.highestBidNumber = bidAmounts[bidAmounts.length - 1];
   }
   if (
     auction.mode === 'SNIPER_2H' &&

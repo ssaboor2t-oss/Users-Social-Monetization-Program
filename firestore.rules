@@ -353,7 +353,9 @@ service cloud.firestore {
     }
 
     match /adminRoles/{roleId} {
-      allow get: if isSelf(roleId) || isAdmin();
+      allow get: if isSelf(roleId)
+        || (authEmail() != '' && roleId.lower() == authEmail())
+        || isAdmin();
       allow list: if isAdmin()
         || (isSignedIn()
             && (resource.data.get('uid', '') == request.auth.uid
@@ -804,6 +806,7 @@ service cloud.firestore {
             'endsAt',
             'updatedAt',
             'highestBidPKR',
+            'highestBidNumber',
             'currentHighestBid'
           ]))
         // 2. Verified winner submits prize delivery/claim details
@@ -967,10 +970,16 @@ service cloud.firestore {
                 && request.resource.data.deliveryTimeHours <= 720))
         && (!('deliveryTimeLabel' in request.resource.data)
             || safeStr(request.resource.data.deliveryTimeLabel, 80))
+        && (!('deliveryTime' in request.resource.data)
+            || safeStr(request.resource.data.deliveryTime, 80))
         && (!('images' in request.resource.data)
             || (request.resource.data.images is list
                 && request.resource.data.images.size() >= 1
                 && request.resource.data.images.size() <= 5))
+        && (!('proofImages' in request.resource.data)
+            || (request.resource.data.proofImages is list
+                && request.resource.data.proofImages.size() >= 1
+                && request.resource.data.proofImages.size() <= 5))
         && (!('imageUrl' in request.resource.data) || safeStr(request.resource.data.imageUrl, 250000))
         && (!('proofImageUrl' in request.resource.data) || safeStr(request.resource.data.proofImageUrl, 250000));
       allow update: if
@@ -1168,8 +1177,13 @@ service cloud.firestore {
         && (!('isPhysical' in request.resource.data) || request.resource.data.isPhysical is bool)
         && (!('buyerCity' in request.resource.data) || safeStr(request.resource.data.buyerCity, 100))
         && (!('buyerAddress' in request.resource.data) || safeStr(request.resource.data.buyerAddress, 360))
+        && (!('shippingAddress' in request.resource.data) || safeStr(request.resource.data.shippingAddress, 360))
         && (!('buyerPhone' in request.resource.data) || safeStr(request.resource.data.buyerPhone, 40))
+        && (!('receiverPhone' in request.resource.data) || safeStr(request.resource.data.receiverPhone, 40))
         && (!('paymentProofImage' in request.resource.data) || safeStr(request.resource.data.paymentProofImage, 750000))
+        && (!('paymentProofUrl' in request.resource.data) || safeStr(request.resource.data.paymentProofUrl, 750000))
+        && (!('buyerId' in request.resource.data) || request.resource.data.buyerId == '' || request.resource.data.buyerId == request.resource.data.get('buyerUid', ''))
+        && (!('sellerId' in request.resource.data) || request.resource.data.sellerId == '' || request.resource.data.sellerId == request.resource.data.get('sellerUid', ''))
         && (
           // Path A: Buyer creates and pays into Escrow
           (request.resource.data.buyerUid == request.auth.uid
@@ -1222,18 +1236,23 @@ service cloud.firestore {
           )
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'buyerUid',
+            'buyerId',
             'buyerName',
             'buyerEmail',
             'buyerCity',
             'buyerAddress',
+            'shippingAddress',
             'buyerPhone',
+            'receiverPhone',
             'paymentSource',
             'paymentMethod',
             'transactionId',
+            'paymentTid',
             'normalizedTid',
             'senderAccountTitle',
             'senderAccountNumber',
             'paymentProofImage',
+            'paymentProofUrl',
             'status',
             'orderCreatedAt',
             'deliveryDeadlineAt',
@@ -1241,13 +1260,16 @@ service cloud.firestore {
           ])
           && (!('buyerCity' in request.resource.data) || safeStr(request.resource.data.buyerCity, 100))
           && (!('buyerAddress' in request.resource.data) || safeStr(request.resource.data.buyerAddress, 360))
+          && (!('shippingAddress' in request.resource.data) || safeStr(request.resource.data.shippingAddress, 360))
           && (!('buyerPhone' in request.resource.data) || safeStr(request.resource.data.buyerPhone, 40))
-          && (!('paymentProofImage' in request.resource.data) || safeStr(request.resource.data.paymentProofImage, 750000)))
+          && (!('receiverPhone' in request.resource.data) || safeStr(request.resource.data.receiverPhone, 40))
+          && (!('paymentProofImage' in request.resource.data) || safeStr(request.resource.data.paymentProofImage, 750000))
+          && (!('paymentProofUrl' in request.resource.data) || safeStr(request.resource.data.paymentProofUrl, 750000)))
 
         // 1. Seller binds their sellerUid (and sellerEmail if blank) on a Direct Private deal
         || (isDealSeller(resource.data)
           && (!('sellerUid' in resource.data) || resource.data.sellerUid == '' || !('sellerEmail' in resource.data) || resource.data.sellerEmail == '')
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sellerUid', 'sellerEmail', 'updatedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sellerUid', 'sellerId', 'sellerEmail', 'updatedAt'])
           && request.resource.data.sellerUid == request.auth.uid)
 
         // 2. Seller submits one-time handover / courier tracking proof (ESCROW_HELD -> DELIVERED)
@@ -1258,12 +1280,16 @@ service cloud.firestore {
           && request.resource.data.sellerUid == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'sellerUid',
+            'sellerId',
             'sellerName',
             'deliveryNote',
             'deliveryProofImage',
+            'deliveryProofUrls',
             'courierName',
             'trackingId',
+            'courierTrackingId',
             'courierSlipImage',
+            'dispatchSlipUrl',
             'status',
             'deliveredAt',
             'updatedAt'
@@ -1272,7 +1298,9 @@ service cloud.firestore {
           && safeStr(request.resource.data.deliveryProofImage, 750000)
           && (!('courierName' in request.resource.data) || safeStr(request.resource.data.courierName, 100))
           && (!('trackingId' in request.resource.data) || safeStr(request.resource.data.trackingId, 120))
-          && (!('courierSlipImage' in request.resource.data) || safeStr(request.resource.data.courierSlipImage, 750000)))
+          && (!('courierTrackingId' in request.resource.data) || safeStr(request.resource.data.courierTrackingId, 120))
+          && (!('courierSlipImage' in request.resource.data) || safeStr(request.resource.data.courierSlipImage, 750000))
+          && (!('dispatchSlipUrl' in request.resource.data) || safeStr(request.resource.data.dispatchSlipUrl, 750000)))
 
         // 3. Buyer approves & releases payment (ESCROW_HELD / DELIVERED -> COMPLETED, settled once)
         || (isSignedIn()
@@ -1324,6 +1352,7 @@ service cloud.firestore {
           && request.resource.data.senderRole in ['buyer', 'seller', 'system']
           && safeStr(request.resource.data.text, 1200)
           && (!('attachmentUrl' in request.resource.data) || safeStr(request.resource.data.attachmentUrl, 750000))
+          && (!('proofUrl' in request.resource.data) || safeStr(request.resource.data.proofUrl, 750000))
           && (
             (exists(/databases/$(database)/documents/escrowDeals/$(dealId))
               && isDealParticipant(get(/databases/$(database)/documents/escrowDeals/$(dealId)).data))

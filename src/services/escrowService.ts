@@ -92,9 +92,10 @@ function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceL
   const breakdown = calculateEscrowBreakdown(asking);
   const status: MarketplaceListingStatus = normalizeListingStatus(raw.status);
   const isPhysical = Boolean(raw.isPhysical);
+  const rawStock = raw.stockQuantity ?? raw.stock ?? raw.availableStock ?? raw.quantity;
   const stockQuantity =
-    typeof raw.stockQuantity === 'number' && Number.isFinite(raw.stockQuantity)
-      ? Math.max(0, Math.floor(raw.stockQuantity))
+    typeof rawStock === 'number' && Number.isFinite(rawStock)
+      ? Math.max(0, Math.floor(rawStock))
       : status === 'SOLD'
         ? 0
         : 1;
@@ -108,7 +109,7 @@ function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceL
         : 24;
   const deliveryTimeLabel = formatEscrowDeliveryTimeLabel(
     deliveryTimeHours,
-    safeStr(raw.deliveryTimeLabel)
+    safeStr(raw.deliveryTimeLabel || raw.deliveryTime)
   );
 
   const rawProof = safeStr(raw.proofImageUrl);
@@ -118,7 +119,12 @@ function mapDocToListing(id: string, raw: Record<string, unknown>): MarketplaceL
         .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
         .map((item) => item.trim())
         .slice(0, 5)
-    : [];
+    : Array.isArray(raw.proofImages)
+      ? raw.proofImages
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim())
+          .slice(0, 5)
+      : [];
   const mergedImages =
     rawImages.length > 0
       ? rawImages
@@ -170,53 +176,78 @@ function mapDocToDeal(id: string, raw: Record<string, unknown>): EscrowDeal {
     'REFUNDED',
     'CANCELLED',
   ];
+  const normalizedStRaw =
+    stRaw === 'RELEASED'
+      ? 'COMPLETED'
+      : stRaw === 'AWAITING_PAYMENT'
+        ? 'AWAITING_BUYER_PAYMENT'
+        : stRaw;
   const status: EscrowDealStatus =
-    validStatuses.find((v) => v === stRaw) ?? 'PAYMENT_VERIFYING';
+    validStatuses.find((v) => v === normalizedStRaw) ?? 'PAYMENT_VERIFYING';
 
   const paySrcRaw = safeStr(raw.paymentSource, 'BANK_TRANSFER').toUpperCase();
   const paymentSource: EscrowPaymentSource =
     paySrcRaw === 'WALLET_BALANCE' ? 'WALLET_BALANCE' : 'BANK_TRANSFER';
 
   const roleRaw = safeStr(raw.disputeRaisedByRole).toLowerCase();
+  const rawDeliveryUrls = Array.isArray(raw.deliveryProofUrls)
+    ? raw.deliveryProofUrls.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+    : [];
 
   return {
     id,
-    dealType: safeStr(raw.dealType) === 'DIRECT_PRIVATE' ? 'DIRECT_PRIVATE' : 'LISTING',
+    dealType:
+      safeStr(raw.dealType) === 'DIRECT_PRIVATE' || safeStr(raw.dealType).toLowerCase() === 'direct'
+        ? 'DIRECT_PRIVATE'
+        : 'LISTING',
     listingId: safeStr(raw.listingId) || undefined,
     category: normalizeEscrowCategory(raw.category),
     title: safeStr(raw.title, 'Escrow Deal'),
     deliveryTerms: safeStr(raw.deliveryTerms),
-    deliveryTimeLabel: safeStr(raw.deliveryTimeLabel) || undefined,
+    deliveryTimeLabel: safeStr(raw.deliveryTimeLabel || raw.deliveryTime) || undefined,
     previewUrl: safeStr(raw.previewUrl) || undefined,
     isPhysical: Boolean(raw.isPhysical),
     buyerCity: safeStr(raw.buyerCity) || undefined,
-    buyerAddress: safeStr(raw.buyerAddress) || undefined,
-    buyerPhone: safeStr(raw.buyerPhone) || undefined,
+    buyerAddress: safeStr(raw.buyerAddress || raw.shippingAddress) || undefined,
+    buyerPhone: safeStr(raw.buyerPhone || raw.receiverPhone) || undefined,
     courierName: safeStr(raw.courierName) || undefined,
-    trackingId: safeStr(raw.trackingId) || undefined,
-    courierSlipImage: safeStr(raw.courierSlipImage) || undefined,
-    buyerUid: safeStr(raw.buyerUid),
+    trackingId: safeStr(raw.trackingId || raw.courierTrackingId) || undefined,
+    courierSlipImage: safeStr(raw.courierSlipImage || raw.dispatchSlipUrl) || undefined,
+    buyerUid: safeStr(raw.buyerUid || raw.buyerId),
     buyerName: safeStr(raw.buyerName, 'Buyer'),
     buyerEmail: safeStr(raw.buyerEmail).toLowerCase(),
-    sellerUid: safeStr(raw.sellerUid) || undefined,
+    sellerUid: safeStr(raw.sellerUid || raw.sellerId) || undefined,
     sellerName: safeStr(raw.sellerName, 'Seller'),
     sellerEmail: safeStr(raw.sellerEmail).toLowerCase(),
     askingPricePKR: asking,
-    buyerFeePct: typeof raw.buyerFeePct === 'number' ? raw.buyerFeePct : undefined,
-    sellerFeePct: typeof raw.sellerFeePct === 'number' ? raw.sellerFeePct : undefined,
+    buyerFeePct:
+      typeof raw.buyerFeePct === 'number'
+        ? raw.buyerFeePct
+        : typeof raw.buyerFeePercent === 'number'
+          ? raw.buyerFeePercent
+          : undefined,
+    sellerFeePct:
+      typeof raw.sellerFeePct === 'number'
+        ? raw.sellerFeePct
+        : typeof raw.sellerFeePercent === 'number'
+          ? raw.sellerFeePercent
+          : undefined,
     buyerFeePKR: safeNum(raw.buyerFeePKR, breakdown.buyerFeePKR),
     sellerFeePKR: safeNum(raw.sellerFeePKR, breakdown.sellerFeePKR),
-    totalBuyerPaidPKR: safeNum(raw.totalBuyerPaidPKR, breakdown.totalBuyerPaidPKR),
+    totalBuyerPaidPKR: safeNum(
+      raw.totalBuyerPaidPKR ?? raw.totalBuyerPayablePKR,
+      breakdown.totalBuyerPaidPKR
+    ),
     sellerNetPayoutPKR: safeNum(raw.sellerNetPayoutPKR, breakdown.sellerNetPayoutPKR),
     adminCommissionPKR: safeNum(raw.adminCommissionPKR, breakdown.adminCommissionPKR),
     paymentSource,
     paymentMethod: safeStr(raw.paymentMethod, 'Official Bank Transfer'),
-    transactionId: safeStr(raw.transactionId),
+    transactionId: safeStr(raw.transactionId || raw.paymentTid),
     normalizedTid: safeStr(raw.normalizedTid) || undefined,
     senderAccountTitle: safeStr(raw.senderAccountTitle),
     senderAccountNumber: safeStr(raw.senderAccountNumber),
-    paymentProofImage: safeStr(raw.paymentProofImage) || undefined,
-    deliveryProofImage: safeStr(raw.deliveryProofImage) || undefined,
+    paymentProofImage: safeStr(raw.paymentProofImage || raw.paymentProofUrl) || undefined,
+    deliveryProofImage: safeStr(raw.deliveryProofImage) || rawDeliveryUrls[0] || undefined,
     deliveryNote: safeStr(raw.deliveryNote) || undefined,
     disputeReason: safeStr(raw.disputeReason) || safeStr(raw.appealReason) || undefined,
     appealReason: safeStr(raw.appealReason) || safeStr(raw.disputeReason) || undefined,
@@ -456,8 +487,10 @@ export async function createMarketplaceListing(params: {
     stockQuantity: stockQty,
     deliveryTimeHours: deliveryHours,
     deliveryTimeLabel: deliveryLabel,
+    deliveryTime: deliveryLabel,
     description: params.description.trim().slice(0, 1500),
     images: finalImages,
+    proofImages: finalImages,
     imageUrl: primaryImage,
     proofImageUrl: primaryImage,
     status: 'pending_approval',
@@ -868,6 +901,7 @@ export async function createEscrowDeal(params: {
     title: params.title.trim().slice(0, 140),
     deliveryTerms: (params.deliveryTerms || 'Deliver exact item/account as listed.').trim().slice(0, 1200),
     buyerUid,
+    buyerId: buyerUid,
     buyerName: (params.buyerName || 'Buyer').trim().slice(0, 120),
     buyerEmail: cleanBuyerEmail,
     sellerName: (
@@ -880,17 +914,24 @@ export async function createEscrowDeal(params: {
     sellerEmail: cleanSellerEmail,
     askingPricePKR: breakdown.askingPricePKR,
     buyerFeePct: breakdown.buyerFeePct,
+    buyerFeePercent: breakdown.buyerFeePct,
     sellerFeePct: breakdown.sellerFeePct,
+    sellerFeePercent: breakdown.sellerFeePct,
     buyerFeePKR: breakdown.buyerFeePKR,
     sellerFeePKR: breakdown.sellerFeePKR,
     totalBuyerPaidPKR: breakdown.totalBuyerPaidPKR,
+    totalBuyerPayablePKR: breakdown.totalBuyerPaidPKR,
     sellerNetPayoutPKR: breakdown.sellerNetPayoutPKR,
     adminCommissionPKR: breakdown.adminCommissionPKR,
+    initiatedBy: 'buyer',
     paymentSource: params.paymentSource,
     paymentMethod: isWalletPay
       ? 'Wallet Balance (Instant Escrow)'
       : params.paymentMethod.trim().slice(0, 80),
     transactionId: isWalletPay
+      ? `WALLET-${dealId.toUpperCase()}`
+      : params.transactionId.trim().slice(0, 120),
+    paymentTid: isWalletPay
       ? `WALLET-${dealId.toUpperCase()}`
       : params.transactionId.trim().slice(0, 120),
     senderAccountTitle: isWalletPay
@@ -926,14 +967,21 @@ export async function createEscrowDeal(params: {
   if (isPhysicalItem) {
     dealPayload.buyerCity = cleanCity;
     dealPayload.buyerAddress = cleanAddress;
+    dealPayload.shippingAddress = cleanAddress;
     dealPayload.buyerPhone = cleanPhone;
+    dealPayload.receiverPhone = cleanPhone;
   }
   if (!isWalletPay && normalizedTid) dealPayload.normalizedTid = normalizedTid;
   if (params.listingId) dealPayload.listingId = params.listingId.slice(0, 128);
   if (params.previewUrl?.trim()) dealPayload.previewUrl = params.previewUrl.trim().slice(0, 1000);
-  if (cleanSellerUid) dealPayload.sellerUid = cleanSellerUid;
+  if (cleanSellerUid) {
+    dealPayload.sellerUid = cleanSellerUid;
+    dealPayload.sellerId = cleanSellerUid;
+  }
   if (params.paymentProofImage) {
-    dealPayload.paymentProofImage = params.paymentProofImage.slice(0, 700000);
+    const safePayProof = params.paymentProofImage.slice(0, 700000);
+    dealPayload.paymentProofImage = safePayProof;
+    dealPayload.paymentProofUrl = safePayProof;
   }
 
   batch.set(dealRef, dealPayload);
@@ -1058,19 +1106,25 @@ export async function createSellerEscrowRequest(params: {
     title: params.title.trim().slice(0, 140),
     deliveryTerms: (params.deliveryTerms || 'Deliver exact agreed item safely after Buyer locks payment.').trim().slice(0, 1200),
     buyerUid: cleanBuyerUid,
+    ...(cleanBuyerUid ? { buyerId: cleanBuyerUid } : {}),
     buyerName: buyerDisplayName,
     buyerEmail: cleanBuyerEmail,
     sellerUid,
+    sellerId: sellerUid,
     sellerName: (params.sellerName || cleanSellerEmail || 'Seller').trim().slice(0, 120),
     sellerEmail: cleanSellerEmail,
     askingPricePKR: breakdown.askingPricePKR,
     buyerFeePct: breakdown.buyerFeePct,
+    buyerFeePercent: breakdown.buyerFeePct,
     sellerFeePct: breakdown.sellerFeePct,
+    sellerFeePercent: breakdown.sellerFeePct,
     buyerFeePKR: breakdown.buyerFeePKR,
     sellerFeePKR: breakdown.sellerFeePKR,
     totalBuyerPaidPKR: breakdown.totalBuyerPaidPKR,
+    totalBuyerPayablePKR: breakdown.totalBuyerPaidPKR,
     sellerNetPayoutPKR: breakdown.sellerNetPayoutPKR,
     adminCommissionPKR: breakdown.adminCommissionPKR,
+    initiatedBy: 'seller',
     paymentSource: 'BANK_TRANSFER',
     paymentMethod: 'Awaiting Buyer Payment',
     transactionId: '',
@@ -1271,6 +1325,7 @@ export async function payAwaitingEscrowDeal(params: {
 
   const updatePayload: Record<string, unknown> = {
     buyerUid,
+    buyerId: buyerUid,
     buyerName: (params.buyerName || 'Buyer').trim().slice(0, 120),
     buyerEmail: cleanBuyerEmail,
     paymentSource: params.paymentSource,
@@ -1278,6 +1333,9 @@ export async function payAwaitingEscrowDeal(params: {
       ? 'Wallet Balance (Instant Escrow)'
       : params.paymentMethod.trim().slice(0, 80),
     transactionId: isWalletPay
+      ? `WALLET-${params.deal.id.toUpperCase()}`
+      : params.transactionId.trim().slice(0, 120),
+    paymentTid: isWalletPay
       ? `WALLET-${params.deal.id.toUpperCase()}`
       : params.transactionId.trim().slice(0, 120),
     senderAccountTitle: isWalletPay
@@ -1297,13 +1355,17 @@ export async function payAwaitingEscrowDeal(params: {
   if (isPhysicalItem) {
     updatePayload.buyerCity = cleanCity;
     updatePayload.buyerAddress = cleanAddress;
+    updatePayload.shippingAddress = cleanAddress;
     updatePayload.buyerPhone = cleanPhone;
+    updatePayload.receiverPhone = cleanPhone;
   }
   if (!isWalletPay && normalizedTid) {
     updatePayload.normalizedTid = normalizedTid;
   }
   if (params.paymentProofImage) {
-    updatePayload.paymentProofImage = params.paymentProofImage.slice(0, 700000);
+    const safePayProof = params.paymentProofImage.slice(0, 700000);
+    updatePayload.paymentProofImage = safePayProof;
+    updatePayload.paymentProofUrl = safePayProof;
   }
 
   batch.update(doc(db, 'escrowDeals', params.deal.id), updatePayload);
@@ -1405,9 +1467,11 @@ export async function submitEscrowDeliveryProof(params: {
 
   const updatePayload: Record<string, unknown> = {
     sellerUid: uid,
+    sellerId: uid,
     sellerName: (params.sellerName || params.deal.sellerName || 'Seller').trim().slice(0, 120),
     deliveryNote: params.deliveryNote.trim().slice(0, 1000),
     deliveryProofImage: safeImg,
+    deliveryProofUrls: [safeImg],
     status: 'DELIVERED',
     deliveredAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1415,7 +1479,9 @@ export async function submitEscrowDeliveryProof(params: {
   if (params.deal.isPhysical) {
     updatePayload.courierName = cleanCourier;
     updatePayload.trackingId = cleanTracking;
+    updatePayload.courierTrackingId = cleanTracking;
     updatePayload.courierSlipImage = safeImg;
+    updatePayload.dispatchSlipUrl = safeImg;
   }
 
   const batch = writeBatch(db);
@@ -1726,6 +1792,7 @@ export async function sendEscrowChatMessage(params: {
 
   const msgId = `msg_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const payload: Record<string, unknown> = {
+    id: msgId,
     dealId: params.dealId,
     senderUid: uid,
     senderName: (params.senderName || 'Member').trim().slice(0, 120),
@@ -1733,9 +1800,12 @@ export async function sendEscrowChatMessage(params: {
     senderRole: params.senderRole,
     text: cleanText || 'Attached proof image',
     createdAt: serverTimestamp(),
+    createdAtTimestamp: serverTimestamp(),
   };
   if (params.attachmentUrl) {
-    payload.attachmentUrl = params.attachmentUrl.slice(0, 700000);
+    const safeAtt = params.attachmentUrl.slice(0, 700000);
+    payload.attachmentUrl = safeAtt;
+    payload.proofUrl = safeAtt;
   }
 
   await setDoc(doc(db, 'escrowDeals', params.dealId, 'messages', msgId), payload);
