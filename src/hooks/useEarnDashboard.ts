@@ -66,7 +66,7 @@ export function isTaskEligibleForUser(
       }
     }
   }
-  if (task.status && task.status.toLowerCase() !== 'active') return false;
+  if (task.status && !['active', 'approved', 'live'].includes(task.status.toLowerCase())) return false;
   if (currentUid && task.creatorUid && task.creatorUid === currentUid) return false;
   if (
     currentEmail &&
@@ -951,7 +951,7 @@ export function useEarnDashboard(params: {
     const activeItems = feedItems
       .filter(
         (i) =>
-          i.status.toLowerCase() === 'active' &&
+          ['active', 'approved', 'live'].includes(i.status.toLowerCase()) &&
           !i.autoHidden &&
           i.targetUrl.trim().length > 0 &&
           (i.targetQuantity <= 0 || i.currentProgress < i.targetQuantity)

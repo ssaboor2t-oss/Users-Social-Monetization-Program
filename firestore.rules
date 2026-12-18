@@ -601,7 +601,9 @@ service cloud.firestore {
     match /withdrawals/{withdrawalId} {
       allow read, write: if isAdmin();
       allow get, list: if isSignedIn()
-        && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+        && (resource.data.userId == request.auth.uid
+            || resource.data.uid == request.auth.uid
+            || resource.data.ownerUid == request.auth.uid);
       allow create: if isSignedIn()
         && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid)
         && (request.resource.data.status == 'PENDING' || request.resource.data.status == 'pending')
@@ -613,7 +615,9 @@ service cloud.firestore {
     match /payouts/{payoutId} {
       allow read, write: if isAdmin();
       allow get, list: if isSignedIn()
-        && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+        && (resource.data.userId == request.auth.uid
+            || resource.data.uid == request.auth.uid
+            || resource.data.ownerUid == request.auth.uid);
       allow create: if isSignedIn()
         && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid)
         && (request.resource.data.status == 'PENDING' || request.resource.data.status == 'pending')
@@ -892,8 +896,12 @@ service cloud.firestore {
         allow list: if isSelf(claimUid);
         allow create, update: if isSelf(claimUid)
           && exists(/databases/$(database)/documents/auctions/$(auctionId))
-          && get(/databases/$(database)/documents/auctions/$(auctionId)).data.status == 'ENDED'
-          && request.resource.data.keys().hasOnly(['uid', 'rank', 'prizeTitle', 'name', 'phone', 'address', 'submittedAt', 'updatedAt'])
+          && get(/databases/$(database)/documents/auctions/$(auctionId)).data.status in [
+            'ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled'
+          ]
+          && request.resource.data.keys().hasOnly([
+            'uid', 'canonicalUid', 'rank', 'prizeTitle', 'name', 'phone', 'address', 'submittedAt', 'updatedAt'
+          ])
           && request.resource.data.uid == request.auth.uid
           && nonEmptyStr(request.resource.data.name, 2, 120)
           && nonEmptyStr(request.resource.data.phone, 7, 40)

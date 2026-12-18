@@ -320,14 +320,15 @@ export async function syncAdminUserPresence(payload: {
   );
   const clientPlatform = payload.platform || detectClientPlatform();
 
-  const syncCollection = async (collName: 'users' | 'userAccounts') => {
+  const syncCollection = async (collName: 'users' | 'userAccounts', docId: string) => {
     try {
-      const ref = doc(db, collName, targetId);
+      const ref = doc(db, collName, docId);
       const snap = await getDoc(ref);
       if (!snap.exists()) {
         const baseDoc: Record<string, unknown> = {
-          userId: targetId,
-          ownerUid: targetId,
+          userId: docId,
+          ownerUid: docId,
+          ...(targetId !== docId ? { canonicalUid: targetId } : {}),
           email: cleanEmail,
           name: candidateName,
           role: 'user',
@@ -343,7 +344,7 @@ export async function syncAdminUserPresence(payload: {
           updatedAt: serverTimestamp(),
         };
         if (collName === 'users') {
-          baseDoc.uid = targetId;
+          baseDoc.uid = docId;
           baseDoc.photoURL = payload.photoURL || fbUser.photoURL || '';
           baseDoc.authMethod = payload.authMethod;
         }
@@ -387,7 +388,10 @@ export async function syncAdminUserPresence(payload: {
     }
   };
 
-  await Promise.all([syncCollection('users'), syncCollection('userAccounts')]);
+  const syncIds = Array.from(new Set([fbUser.uid, targetId].filter(Boolean)));
+  await Promise.all(
+    syncIds.flatMap((docId) => [syncCollection('users', docId), syncCollection('userAccounts', docId)])
+  );
 }
 
 /**

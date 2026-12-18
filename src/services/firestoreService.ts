@@ -929,9 +929,8 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
   try {
     const q = query(
       collection(db, path),
-      where('status', '==', 'active'),
-      where('autoHidden', '==', false),
-      limit(25)
+      where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
+      limit(40)
     );
     const snapshot = await getDocs(q);
     return snapshot.docs
@@ -972,7 +971,7 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
       })
       .filter(
         (i) =>
-          i.status.toLowerCase() === 'active' &&
+          ['active', 'approved', 'live'].includes(i.status.toLowerCase()) &&
           !i.autoHidden &&
           i.targetUrl.trim().length > 0 &&
           (i.targetQuantity <= 0 || i.currentProgress < i.targetQuantity)
@@ -1358,15 +1357,16 @@ export async function verifyCampaignTaskBeforeSubmission(params: {
     if (cmpSnap.exists()) {
       const data = cmpSnap.data();
       const status = safeStr(data.status).toLowerCase();
-      const owner = safeStr(data.ownerUid || data.creatorUid);
-      const ownerEmail = safeStr(data.clientEmail || data.creatorEmail).toLowerCase();
+      const owner = safeStr(data.ownerUid || data.creatorUid || data.userId || data.promoterUid);
+      const ownerEmail = safeStr(data.clientEmail || data.creatorEmail || data.userEmail).toLowerCase();
       const completed = safeNum(data.completedCount ?? data.currentProgress, 0);
       const target = safeNum(data.targetQuantity, 0);
+      const callerAuthUid = auth.currentUser?.uid || '';
 
       if (
-        status !== 'active' ||
+        !['active', 'approved', 'live'].includes(status) ||
         Boolean(data.autoHidden) ||
-        (owner && owner === cleanUid) ||
+        (owner && (owner === cleanUid || (callerAuthUid && owner === callerAuthUid))) ||
         (cleanEmail && ownerEmail && ownerEmail === cleanEmail) ||
         (target > 0 && completed >= target)
       ) {
@@ -1386,15 +1386,16 @@ export async function verifyCampaignTaskBeforeSubmission(params: {
     if (feedSnap.exists()) {
       const data = feedSnap.data();
       const status = safeStr(data.status).toLowerCase();
-      const owner = safeStr(data.ownerUid || data.creatorUid);
-      const ownerEmail = safeStr(data.clientEmail || data.creatorEmail).toLowerCase();
+      const owner = safeStr(data.ownerUid || data.creatorUid || data.userId || data.promoterUid);
+      const ownerEmail = safeStr(data.clientEmail || data.creatorEmail || data.userEmail).toLowerCase();
       const completed = safeNum(data.completedCount ?? data.currentProgress, 0);
       const target = safeNum(data.targetQuantity, 0);
+      const callerAuthUid = auth.currentUser?.uid || '';
 
       if (
-        status !== 'active' ||
+        !['active', 'approved', 'live'].includes(status) ||
         Boolean(data.autoHidden) ||
-        (owner && owner === cleanUid) ||
+        (owner && (owner === cleanUid || (callerAuthUid && owner === callerAuthUid))) ||
         (cleanEmail && ownerEmail && ownerEmail === cleanEmail) ||
         (target > 0 && completed >= target)
       ) {
@@ -4052,9 +4053,13 @@ export async function bindUserReferralInviter(params: {
     updatedAt: serverTimestamp(),
   };
 
+  const authUid = auth.currentUser?.uid || refereeUid;
+  const referralDocId = authUid;
+
   const referralDocPayload = {
-    refereeUid,
-    referredUid: refereeUid,
+    refereeUid: authUid,
+    referredUid: authUid,
+    ...(refereeUid !== authUid ? { canonicalUid: refereeUid } : {}),
     refereeName: safeRefereeName,
     referredName: safeRefereeName,
     referredEmail: safeRefereeEmail,
@@ -4070,41 +4075,49 @@ export async function bindUserReferralInviter(params: {
     updatedAt: serverTimestamp(),
   };
 
+  // Check which referrer docs exist so we only update existing docs (avoids batch rollback / cross-user create denials)
+  const [refUserSnap, refAccSnap, refWalletSnap] = await Promise.all([
+    getDoc(doc(db, 'users', referrerUid)).catch(() => null),
+    getDoc(doc(db, 'userAccounts', referrerUid)).catch(() => null),
+    getDoc(doc(db, 'userWallets', referrerUid)).catch(() => null),
+  ]);
+
   try {
     const batch = writeBatch(db);
 
-    batch.set(doc(db, 'users', refereeUid), refereeBindingFields, { merge: true });
-    batch.set(doc(db, 'userAccounts', refereeUid), refereeBindingFields, { merge: true });
-    batch.set(doc(db, 'userWallets', refereeUid), refereeBindingFields, { merge: true });
-    batch.set(doc(db, 'referrals', refereeUid), referralDocPayload, { merge: true });
+    batch.set(doc(db, 'users', authUid), refereeBindingFields, { merge: true });
+    batch.set(doc(db, 'userAccounts', authUid), refereeBindingFields, { merge: true });
+    batch.set(doc(db, 'userWallets', authUid), refereeBindingFields, { merge: true });
+    if (refereeUid !== authUid) {
+      batch.set(doc(db, 'users', refereeUid), refereeBindingFields, { merge: true });
+      batch.set(doc(db, 'userAccounts', refereeUid), refereeBindingFields, { merge: true });
+      batch.set(doc(db, 'userWallets', refereeUid), refereeBindingFields, { merge: true });
+    }
+    batch.set(doc(db, 'referrals', referralDocId), referralDocPayload, { merge: true });
 
-    batch.set(
-      doc(db, 'users', referrerUid),
-      {
+    if (refUserSnap?.exists()) {
+      batch.update(doc(db, 'users', referrerUid), {
         referralCount: increment(1),
         referredUsersCount: increment(1),
         totalReferralsCount: increment(1),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-
-    batch.set(
-      doc(db, 'userAccounts', referrerUid),
-      {
+      });
+    }
+    if (refAccSnap?.exists()) {
+      batch.update(doc(db, 'userAccounts', referrerUid), {
         referralCount: increment(1),
         referredUsersCount: increment(1),
         totalReferralsCount: increment(1),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-
-    batch.update(doc(db, 'userWallets', referrerUid), {
-      totalReferralsCount: increment(1),
-      referredUsersCount: increment(1),
-      updatedAt: serverTimestamp(),
-    });
+      });
+    }
+    if (refWalletSnap?.exists()) {
+      batch.update(doc(db, 'userWallets', referrerUid), {
+        totalReferralsCount: increment(1),
+        referredUsersCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+    }
 
     await batch.commit();
     storage.clearPendingReferralCode();
@@ -4113,30 +4126,39 @@ export async function bindUserReferralInviter(params: {
     console.warn('Batch referral bind notice, falling back to resilient sets:', batchErr);
     try {
       await Promise.allSettled([
-        setDoc(doc(db, 'users', refereeUid), refereeBindingFields, { merge: true }),
-        setDoc(doc(db, 'userAccounts', refereeUid), refereeBindingFields, { merge: true }),
-        setDoc(doc(db, 'userWallets', refereeUid), refereeBindingFields, { merge: true }),
-        setDoc(doc(db, 'referrals', refereeUid), referralDocPayload, { merge: true }),
-        setDoc(
-          doc(db, 'users', referrerUid),
-          {
-            referralCount: increment(1),
-            referredUsersCount: increment(1),
-            totalReferralsCount: increment(1),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        ),
-        setDoc(
-          doc(db, 'userAccounts', referrerUid),
-          {
-            referralCount: increment(1),
-            referredUsersCount: increment(1),
-            totalReferralsCount: increment(1),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        ),
+        setDoc(doc(db, 'users', authUid), refereeBindingFields, { merge: true }),
+        setDoc(doc(db, 'userAccounts', authUid), refereeBindingFields, { merge: true }),
+        setDoc(doc(db, 'userWallets', authUid), refereeBindingFields, { merge: true }),
+        setDoc(doc(db, 'referrals', referralDocId), referralDocPayload, { merge: true }),
+        ...(refUserSnap?.exists()
+          ? [
+              updateDoc(doc(db, 'users', referrerUid), {
+                referralCount: increment(1),
+                referredUsersCount: increment(1),
+                totalReferralsCount: increment(1),
+                updatedAt: serverTimestamp(),
+              }),
+            ]
+          : []),
+        ...(refAccSnap?.exists()
+          ? [
+              updateDoc(doc(db, 'userAccounts', referrerUid), {
+                referralCount: increment(1),
+                referredUsersCount: increment(1),
+                totalReferralsCount: increment(1),
+                updatedAt: serverTimestamp(),
+              }),
+            ]
+          : []),
+        ...(refWalletSnap?.exists()
+          ? [
+              updateDoc(doc(db, 'userWallets', referrerUid), {
+                totalReferralsCount: increment(1),
+                referredUsersCount: increment(1),
+                updatedAt: serverTimestamp(),
+              }),
+            ]
+          : []),
       ]);
       storage.clearPendingReferralCode();
       return { success: true, referrerCode, message: 'Referral link applied.' };
