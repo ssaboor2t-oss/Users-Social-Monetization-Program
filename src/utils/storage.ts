@@ -769,15 +769,21 @@ export function hasShownSecurityPrompt(uid: string): boolean {
 
 export function mapEmailToUid(email: string, uid: string): void {
   const clean = email.trim().toLowerCase();
-  if (!clean || !uid) return;
-  writeItem(`email_uid_map_${clean}`, uid);
+  const cleanUid = (uid || '').trim();
+  if (!clean || !cleanUid || cleanUid.includes('@')) return;
+  writeItem(`email_uid_map_${clean}`, cleanUid);
   writeItem('last_registered_email', clean);
 }
 
 export function findUidByEmail(email: string): string | null {
   const clean = email.trim().toLowerCase();
   if (!clean) return null;
-  return readItem(`email_uid_map_${clean}`);
+  const cached = readItem(`email_uid_map_${clean}`);
+  if (cached && cached.includes('@')) {
+    removeItem(`email_uid_map_${clean}`);
+    return null;
+  }
+  return cached;
 }
 
 export function getLastRegisteredEmail(): string {
@@ -796,7 +802,7 @@ export function saveUserKycProfile(uid: string, profile: KycProfile): void {
       email: normalizedEmail,
     })
   );
-  if (normalizedEmail) {
+  if (normalizedEmail && uid && !uid.includes('@')) {
     writeItem(`email_uid_map_${normalizedEmail}`, uid);
     writeItem('last_registered_email', normalizedEmail);
   }
@@ -885,8 +891,9 @@ export function saveLastSavedGoogleAccount(account: {
   email: string;
   photoUrl?: string;
 }): void {
+  const cleanUid = (account.uid || '').trim();
   const payload: SavedGoogleAccount = {
-    uid: account.uid,
+    uid: cleanUid.includes('@') ? '' : cleanUid,
     name: account.name || 'Verified User',
     email: (account.email || '').trim().toLowerCase(),
     photoUrl: account.photoUrl,
@@ -895,7 +902,9 @@ export function saveLastSavedGoogleAccount(account: {
   writeItem('boss_saved_google_account_v1', JSON.stringify(payload));
   if (payload.email) {
     writeItem('last_registered_email', payload.email);
-    mapEmailToUid(payload.email, payload.uid);
+    if (payload.uid) {
+      mapEmailToUid(payload.email, payload.uid);
+    }
   }
 }
 

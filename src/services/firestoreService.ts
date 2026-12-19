@@ -50,18 +50,29 @@ import {
   sanitizeServiceLabel,
 } from '../types/models';
 
+function parseBalanceValue(val: unknown): number {
+  if (typeof val === 'number') return Number.isFinite(val) ? Math.max(0, val) : 0;
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/rs\.?|pkr|,/gi, '').trim();
+    if (!cleaned) return 0;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+  }
+  return 0;
+}
+
 export function readDocBalancePKR(docData?: Record<string, unknown> | null): number {
   if (!docData) return 0;
   return Math.max(
     0,
-    safeNum(docData.balancePKR, 0),
-    safeNum(docData.walletBalance, 0),
-    safeNum(docData.walletBalancePKR, 0),
-    safeNum(docData.availableBalancePKR, 0),
-    safeNum(docData.balance, 0),
-    safeNum(docData.balancePkr, 0),
-    safeNum(docData.availableBalance, 0),
-    safeNum(docData.currentBalance, 0)
+    parseBalanceValue(docData.balancePKR),
+    parseBalanceValue(docData.walletBalance),
+    parseBalanceValue(docData.walletBalancePKR),
+    parseBalanceValue(docData.availableBalancePKR),
+    parseBalanceValue(docData.balance),
+    parseBalanceValue(docData.balancePkr),
+    parseBalanceValue(docData.availableBalance),
+    parseBalanceValue(docData.currentBalance)
   );
 }
 
@@ -308,21 +319,30 @@ const CANONICAL_SESSION_STORAGE_KEY = 'boss_social_canonical_session_map_v1';
 let activeCanonicalUidState: string | null = null;
 let activeLinkedUidsSet = new Set<string>();
 
+function isValidCanonicalUidStr(val?: string | null): val is string {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return Boolean(trimmed) && !trimmed.includes('@') && /^[a-zA-Z0-9_:-]{3,160}$/.test(trimmed);
+}
+
 function hydrateCanonicalSessionMapping(): void {
-  if (activeCanonicalUidState) return;
+  if (activeCanonicalUidState && isValidCanonicalUidStr(activeCanonicalUidState)) return;
+  activeCanonicalUidState = null;
   try {
     const raw = window.localStorage.getItem(CANONICAL_SESSION_STORAGE_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw) as { canonicalUid?: unknown; linkedUids?: unknown };
-    if (typeof parsed.canonicalUid === 'string' && parsed.canonicalUid.trim()) {
+    if (typeof parsed.canonicalUid === 'string' && isValidCanonicalUidStr(parsed.canonicalUid)) {
       activeCanonicalUidState = parsed.canonicalUid.trim();
       const set = new Set<string>([activeCanonicalUidState]);
       if (Array.isArray(parsed.linkedUids)) {
         for (const item of parsed.linkedUids) {
-          if (typeof item === 'string' && item.trim()) set.add(item.trim());
+          if (typeof item === 'string' && isValidCanonicalUidStr(item)) set.add(item.trim());
         }
       }
       activeLinkedUidsSet = set;
+    } else {
+      window.localStorage.removeItem(CANONICAL_SESSION_STORAGE_KEY);
     }
   } catch {
     // ignore storage read issues
@@ -334,13 +354,13 @@ export function setCanonicalSessionMapping(
   linkedUids: readonly string[] = []
 ): void {
   const cleanCanon = canonicalUid.trim();
-  if (!cleanCanon) return;
+  if (!isValidCanonicalUidStr(cleanCanon)) return;
   activeCanonicalUidState = cleanCanon;
   const nextSet = new Set<string>([cleanCanon]);
   if (auth.currentUser?.uid) nextSet.add(auth.currentUser.uid);
   for (const id of linkedUids) {
     const trimmed = typeof id === 'string' ? id.trim() : '';
-    if (trimmed) nextSet.add(trimmed);
+    if (isValidCanonicalUidStr(trimmed)) nextSet.add(trimmed);
   }
   activeLinkedUidsSet = nextSet;
   try {
@@ -366,12 +386,13 @@ export function clearCanonicalSessionMapping(): void {
 export function resolveActiveCanonicalUid(fallbackUid?: string | null): string {
   hydrateCanonicalSessionMapping();
   const fbUid = auth.currentUser?.uid || '';
-  if (activeCanonicalUidState) {
+  if (activeCanonicalUidState && isValidCanonicalUidStr(activeCanonicalUidState)) {
     if (!fbUid || activeLinkedUidsSet.has(fbUid)) {
       return activeCanonicalUidState;
     }
   }
-  return (fallbackUid || fbUid || '').trim();
+  const safeFallback = isValidCanonicalUidStr(fallbackUid) ? fallbackUid.trim() : '';
+  return (safeFallback || fbUid || '').trim();
 }
 
 export function getActiveLinkedUids(): string[] {
@@ -2111,95 +2132,203 @@ export async function fetchUserTaskSubmissionsOnce(
   }
 }
 
-export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWallet | null) => void): Unsubscribe {
+export function observeUserWallet(
+  ownerUid: string,
+  onData: (wallet: FsUserWallet | null) => void,
+  ownerEmail?: string | null
+): Unsubscribe {
   return createVisibilityAwareObserver(() => {
     const path = `userWallets/${ownerUid}`;
-    return onSnapshot(
-      doc(db, 'userWallets', ownerUid),
-      (snapshot) => {
-        if (!snapshot.exists()) {
+    const authUid = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
+    const emailLower = (ownerEmail || auth.currentUser?.email || '').trim().toLowerCase();
+
+    let primaryRaw: Record<string, unknown> | null = null;
+    let legacyRaw: Record<string, unknown> | null = null;
+    let emailLegacyRaw: Record<string, unknown> | null = null;
+    let authPrimaryRaw: Record<string, unknown> | null = null;
+    let authLegacyRaw: Record<string, unknown> | null = null;
+    let hasReceivedPrimary = false;
+
+    const emitMerged = () => {
+      const baseRaw = primaryRaw || authPrimaryRaw || legacyRaw || authLegacyRaw || emailLegacyRaw;
+      if (!baseRaw) {
+        if (hasReceivedPrimary) {
           onData(null);
-          return;
         }
-        const raw = snapshot.data();
-        const countsRaw = (raw.dailyTaskCounts || {}) as Record<string, unknown>;
-        const dailyTaskCounts: Record<string, number> = {};
-        Object.entries(countsRaw).forEach(([k, v]) => {
-          dailyTaskCounts[k] = safeNum(v, 0);
-        });
-        let todayCompletedTotal = 0;
-        if (raw.todayCompletedTasks && typeof raw.todayCompletedTasks === 'object' && !Array.isArray(raw.todayCompletedTasks)) {
-          Object.entries(raw.todayCompletedTasks as Record<string, unknown>).forEach(([k, v]) => {
-            const n = Math.max(0, Math.floor(safeNum(v, 0)));
-            dailyTaskCounts[k] = n;
-            todayCompletedTotal += n;
-          });
-        } else {
-          todayCompletedTotal = safeNum(raw.todayCompletedTasks, 0);
-        }
-        onData({
-          id: snapshot.id,
-          userId: safeStr(raw.userId, ownerUid),
-          ownerUid: safeStr(raw.ownerUid, ownerUid),
-          userName: safeStr(raw.userName),
-          userEmail: safeStr(raw.userEmail),
-          address: safeStr(raw.address),
-          phoneNumber: safeStr(raw.phoneNumber),
-          cnic: safeStr(raw.cnic),
-          deviceId: safeStr(raw.deviceId),
-          referralCode: safeStr(raw.referralCode),
-          referredByCode: typeof raw.referredByCode === 'string' ? raw.referredByCode : undefined,
-          referredByUid: typeof raw.referredByUid === 'string' ? raw.referredByUid : undefined,
-          balancePKR: readDocBalancePKR(raw as Record<string, unknown>),
-          pendingEarningsPKR: safeNum(raw.pendingEarningsPKR, 0),
-          totalEarnedPKR: safeNum(raw.totalEarnedPKR, 0),
-          approvedTasksCount: safeNum(raw.approvedTasksCount, 0),
-          pendingTasksCount: safeNum(raw.pendingTasksCount, 0),
-          rejectedTasksCount: safeNum(raw.rejectedTasksCount, 0),
-          todayCompletedTasks: todayCompletedTotal,
-          todayLastActiveDate: safeStr(raw.todayLastActiveDate),
-          totalReferralsCount: safeNum(raw.totalReferralsCount, 0),
-          activeReferees: safeNum(raw.activeReferees ?? raw.activeReferralsCount, 0),
-          referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR, 0),
-          referralCommissionPKR: safeNum(raw.referralCommissionPKR ?? raw.referralCommissionEarnedPKR, 0),
-          dailyTaskCounts,
-          unfollowPenaltyCount: safeNum(raw.unfollowPenaltyCount, 0),
-          penaltyFinesPKR: safeNum(raw.penaltyFinesPKR, 0),
-          totalFinesDeductedPKR: safeNum(raw.totalFinesDeductedPKR, 0),
-          hasPurchasedMin200Package: evaluateWithdrawUnlockFromDoc(raw as Record<string, unknown>) === true,
-          withdrawUnlocked: evaluateWithdrawUnlockFromDoc(raw as Record<string, unknown>),
-          referredUsersCount: Math.max(
-            0,
-            Math.floor(safeNum(raw.referredUsersCount, safeNum(raw.totalReferralsCount, 0)))
-          ),
-          referredBuyersCount: Math.max(
-            0,
-            Math.floor(safeNum(raw.referredBuyersCount, safeNum(raw.qualifiedReferralsCount, 0)))
-          ),
-          goldenCardTier: (() => {
-            const t = safeStr(raw.goldenCardTier).toUpperCase();
-            return t === 'VIP_GOLD_8' || t === 'TIER_8'
-              ? 'VIP_GOLD_8'
-              : t === 'GOLD_5' || t === 'TIER_5'
-                ? 'GOLD_5'
-                : 'NONE';
-          })(),
-          goldenCardDiscountPct: (() => {
-            const p = safeNum(raw.goldenCardDiscountPct ?? raw.goldenCardDiscountPercent, 0);
-            return p === 8 ? 8 : p === 5 ? 5 : 0;
-          })(),
-          goldenCardShoppingLimitPKR: Math.max(0, safeNum(raw.goldenCardShoppingLimitPKR, 0)),
-          goldenCardUsedShoppingPKR: Math.max(0, safeNum(raw.goldenCardUsedShoppingPKR, 0)),
-          returnVoucherBalancePKR: Math.max(0, safeNum(raw.returnVoucherBalancePKR, 0)),
-          promo10kBonusClaimed: Boolean(raw.promo10kBonusClaimed),
-        });
-      },
-      (error) => {
-        if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
-          handleFirestoreError(error, OperationType.GET, path, false);
-        }
+        return;
       }
+      const raw = primaryRaw || authPrimaryRaw || baseRaw;
+      const countsRaw = (raw.dailyTaskCounts || {}) as Record<string, unknown>;
+      const dailyTaskCounts: Record<string, number> = {};
+      Object.entries(countsRaw).forEach(([k, v]) => {
+        dailyTaskCounts[k] = safeNum(v, 0);
+      });
+      let todayCompletedTotal = 0;
+      if (raw.todayCompletedTasks && typeof raw.todayCompletedTasks === 'object' && !Array.isArray(raw.todayCompletedTasks)) {
+        Object.entries(raw.todayCompletedTasks as Record<string, unknown>).forEach(([k, v]) => {
+          const n = Math.max(0, Math.floor(safeNum(v, 0)));
+          dailyTaskCounts[k] = n;
+          todayCompletedTotal += n;
+        });
+      } else {
+        todayCompletedTotal = safeNum(raw.todayCompletedTasks, 0);
+      }
+
+      const mergedBalancePKR = Math.max(
+        0,
+        readDocBalancePKR(primaryRaw),
+        readDocBalancePKR(legacyRaw),
+        readDocBalancePKR(emailLegacyRaw),
+        readDocBalancePKR(authPrimaryRaw),
+        readDocBalancePKR(authLegacyRaw)
+      );
+
+      const primaryUnlock = evaluateWithdrawUnlockFromDoc(primaryRaw);
+      const secondaryUnlock =
+        evaluateWithdrawUnlockFromDoc(legacyRaw) ??
+        evaluateWithdrawUnlockFromDoc(emailLegacyRaw) ??
+        evaluateWithdrawUnlockFromDoc(authPrimaryRaw);
+      const resolvedUnlock = primaryUnlock !== undefined ? primaryUnlock : secondaryUnlock;
+
+      onData({
+        id: ownerUid,
+        userId: safeStr(raw.userId, ownerUid),
+        ownerUid: safeStr(raw.ownerUid, ownerUid),
+        userName: safeStr(raw.userName),
+        userEmail: safeStr(raw.userEmail || raw.email || emailLower),
+        address: safeStr(raw.address),
+        phoneNumber: safeStr(raw.phoneNumber),
+        cnic: safeStr(raw.cnic),
+        deviceId: safeStr(raw.deviceId),
+        referralCode: safeStr(raw.referralCode),
+        referredByCode: typeof raw.referredByCode === 'string' ? raw.referredByCode : undefined,
+        referredByUid: typeof raw.referredByUid === 'string' ? raw.referredByUid : undefined,
+        balancePKR: mergedBalancePKR,
+        pendingEarningsPKR: Math.max(
+          0,
+          safeNum(primaryRaw?.pendingEarningsPKR, 0),
+          safeNum(legacyRaw?.pendingEarningsPKR, 0),
+          safeNum(emailLegacyRaw?.pendingEarningsPKR, 0)
+        ),
+        totalEarnedPKR: Math.max(
+          0,
+          safeNum(primaryRaw?.totalEarnedPKR, 0),
+          safeNum(legacyRaw?.totalEarnedPKR, 0),
+          safeNum(emailLegacyRaw?.totalEarnedPKR, 0)
+        ),
+        approvedTasksCount: Math.max(
+          0,
+          safeNum(primaryRaw?.approvedTasksCount, 0),
+          safeNum(legacyRaw?.approvedTasksCount, 0)
+        ),
+        pendingTasksCount: safeNum(raw.pendingTasksCount, 0),
+        rejectedTasksCount: safeNum(raw.rejectedTasksCount, 0),
+        todayCompletedTasks: todayCompletedTotal,
+        todayLastActiveDate: safeStr(raw.todayLastActiveDate),
+        totalReferralsCount: safeNum(raw.totalReferralsCount, 0),
+        activeReferees: safeNum(raw.activeReferees ?? raw.activeReferralsCount, 0),
+        referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR, 0),
+        referralCommissionPKR: safeNum(raw.referralCommissionPKR ?? raw.referralCommissionEarnedPKR, 0),
+        dailyTaskCounts,
+        unfollowPenaltyCount: safeNum(raw.unfollowPenaltyCount, 0),
+        penaltyFinesPKR: safeNum(raw.penaltyFinesPKR, 0),
+        totalFinesDeductedPKR: safeNum(raw.totalFinesDeductedPKR, 0),
+        hasPurchasedMin200Package: resolvedUnlock === true,
+        withdrawUnlocked: resolvedUnlock,
+        referredUsersCount: Math.max(
+          0,
+          Math.floor(safeNum(raw.referredUsersCount, safeNum(raw.totalReferralsCount, 0)))
+        ),
+        referredBuyersCount: Math.max(
+          0,
+          Math.floor(safeNum(raw.referredBuyersCount, safeNum(raw.qualifiedReferralsCount, 0)))
+        ),
+        goldenCardTier: (() => {
+          const t = safeStr(raw.goldenCardTier).toUpperCase();
+          return t === 'VIP_GOLD_8' || t === 'TIER_8'
+            ? 'VIP_GOLD_8'
+            : t === 'GOLD_5' || t === 'TIER_5'
+              ? 'GOLD_5'
+              : 'NONE';
+        })(),
+        goldenCardDiscountPct: (() => {
+          const p = safeNum(raw.goldenCardDiscountPct ?? raw.goldenCardDiscountPercent, 0);
+          return p === 8 ? 8 : p === 5 ? 5 : 0;
+        })(),
+        goldenCardShoppingLimitPKR: Math.max(0, safeNum(raw.goldenCardShoppingLimitPKR, 0)),
+        goldenCardUsedShoppingPKR: Math.max(0, safeNum(raw.goldenCardUsedShoppingPKR, 0)),
+        returnVoucherBalancePKR: Math.max(
+          0,
+          safeNum(primaryRaw?.returnVoucherBalancePKR, 0),
+          safeNum(legacyRaw?.returnVoucherBalancePKR, 0),
+          safeNum(emailLegacyRaw?.returnVoucherBalancePKR, 0)
+        ),
+        promo10kBonusClaimed: Boolean(raw.promo10kBonusClaimed),
+      });
+    };
+
+    const unsubs: Unsubscribe[] = [];
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'userWallets', ownerUid),
+        (snapshot) => {
+          hasReceivedPrimary = true;
+          primaryRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+          emitMerged();
+        },
+        (error) => {
+          if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
+            handleFirestoreError(error, OperationType.GET, path, false);
+          }
+        }
+      )
     );
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'wallets', ownerUid),
+        (snapshot) => {
+          legacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+          emitMerged();
+        },
+        () => {}
+      )
+    );
+    if (emailLower && emailLower !== ownerUid) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'wallets', emailLower),
+          (snapshot) => {
+            emailLegacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {}
+        )
+      );
+    }
+    if (authUid && authUid !== ownerUid) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'userWallets', authUid),
+          (snapshot) => {
+            authPrimaryRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {}
+        ),
+        onSnapshot(
+          doc(db, 'wallets', authUid),
+          (snapshot) => {
+            authLegacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {}
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
   });
 }
 
@@ -2605,7 +2734,8 @@ export async function resolveHighestValueCanonicalAccount(params: {
   const addId = (val?: unknown) => {
     if (typeof val === 'string') {
       const trimmed = val.trim();
-      if (trimmed && /^[a-zA-Z0-9_:@.-]{3,160}$/.test(trimmed)) {
+      // Never treat email-keyed mirror IDs (e.g. wallets/{emailLower}, adminRoles/{emailLower}) as a canonical UID!
+      if (isValidCanonicalUidStr(trimmed)) {
         discoveredIds.add(trimmed);
       }
     }
@@ -2647,6 +2777,11 @@ export async function resolveHighestValueCanonicalAccount(params: {
     return entry;
   };
 
+  const emailMirrorDocs: {
+    walletData: Record<string, unknown> | null;
+    adminRoleData: Record<string, unknown> | null;
+  } = { walletData: null, adminRoleData: null };
+
   // 1. Run Firestore queries by normalized email, phone variants, and linkedUids when authenticated
   if (auth.currentUser) {
     const queryTasks: Array<Promise<void>> = [];
@@ -2658,14 +2793,21 @@ export async function resolveHighestValueCanonicalAccount(params: {
         getDocs(q)
           .then((snap) => {
             snap.docs.forEach((d) => {
-              addId(d.id);
               const data = d.data() as Record<string, unknown>;
               addId(data.canonicalUid);
               addId(data.ownerUid);
               addId(data.userId);
+              addId(data.uid);
               if (Array.isArray(data.linkedUids)) {
                 data.linkedUids.forEach((lid) => addId(lid));
               }
+              if (d.id.includes('@')) {
+                if (colName === 'wallets' && !emailMirrorDocs.walletData) {
+                  emailMirrorDocs.walletData = data;
+                }
+                return;
+              }
+              addId(d.id);
               const bucket = ensureBucket(d.id);
               if (colName === 'users') bucket.userSnap = d as unknown as DocumentSnapshot<DocumentData>;
               else if (colName === 'userAccounts') bucket.accSnap = d as unknown as DocumentSnapshot<DocumentData>;
@@ -2682,6 +2824,31 @@ export async function resolveHighestValueCanonicalAccount(params: {
     if (cleanEmail) {
       const emailCandidates =
         rawInputEmail && rawInputEmail !== cleanEmail ? [cleanEmail, rawInputEmail] : [cleanEmail];
+      queryTasks.push(
+        getDoc(doc(db, 'wallets', cleanEmail))
+          .then((snap) => {
+            if (snap.exists()) {
+              const d = snap.data() as Record<string, unknown>;
+              emailMirrorDocs.walletData = d;
+              addId(d.canonicalUid);
+              addId(d.ownerUid);
+              addId(d.userId);
+              addId(d.uid);
+            }
+          })
+          .catch(() => {}),
+        getDoc(doc(db, 'adminRoles', cleanEmail))
+          .then((snap) => {
+            if (snap.exists()) {
+              const d = snap.data() as Record<string, unknown>;
+              emailMirrorDocs.adminRoleData = d;
+              addId(d.uid);
+              addId(d.userId);
+              addId(d.ownerUid);
+            }
+          })
+          .catch(() => {})
+      );
       for (const em of emailCandidates) {
         runCollectionQuery(
           'users',
@@ -2716,12 +2883,20 @@ export async function resolveHighestValueCanonicalAccount(params: {
           query(collection(db, 'userWallets'), where('email', '==', em), limit(10))
         );
         runCollectionQuery(
+          'userWallets',
+          query(collection(db, 'userWallets'), where('emailLower', '==', cleanEmail), limit(10))
+        );
+        runCollectionQuery(
           'wallets',
           query(collection(db, 'wallets'), where('userEmail', '==', em), limit(10))
         );
         runCollectionQuery(
           'wallets',
           query(collection(db, 'wallets'), where('email', '==', em), limit(10))
+        );
+        runCollectionQuery(
+          'wallets',
+          query(collection(db, 'wallets'), where('emailLower', '==', cleanEmail), limit(10))
         );
       }
     }
@@ -2799,7 +2974,7 @@ export async function resolveHighestValueCanonicalAccount(params: {
     const uRefUid = safeStr(bucket.userSnap?.data()?.canonicalUid).trim();
     const aRefUid = safeStr(bucket.accSnap?.data()?.canonicalUid).trim();
     for (const refUid of [uRefUid, aRefUid]) {
-      if (refUid && !candidateDocsMap.has(refUid)) {
+      if (isValidCanonicalUidStr(refUid) && !candidateDocsMap.has(refUid)) {
         extraCanonicalTargets.push(refUid);
       }
     }
@@ -3032,15 +3207,27 @@ export async function resolveHighestValueCanonicalAccount(params: {
   if (rawAuthUid) allLinkedSet.add(rawAuthUid);
   if (emailShadowUid) allLinkedSet.add(emailShadowUid);
 
-  const bestBalancePKR = Math.max(0, ...scored.map((s) => s.bal));
-  const bestVoucherPKR = Math.max(0, ...scored.map((s) => s.voucher));
+  const emailMirrorBalancePKR = readDocBalancePKR(emailMirrorDocs.walletData);
+  const emailMirrorVoucherPKR = Math.max(
+    0,
+    safeNum(emailMirrorDocs.walletData?.returnVoucherBalancePKR, 0)
+  );
+  const emailMirrorRole = readActiveAdminRoleDoc(emailMirrorDocs.adminRoleData);
+
+  const bestBalancePKR = Math.max(0, emailMirrorBalancePKR, ...scored.map((s) => s.bal));
+  const bestVoucherPKR = Math.max(0, emailMirrorVoucherPKR, ...scored.map((s) => s.voucher));
   const bestPhone =
     scored.find((s) => s.phone)?.phone || (params.phone || '').trim().slice(0, 30);
   const bestEmail =
     scored.find((s) => s.email)?.email || cleanEmail || 'user@gmail.com';
   const bestName = resolveBestRealUserName(
-    scored.map((s) => s.name),
+    [...scored.map((s) => s.name), emailMirrorDocs.walletData?.userName, emailMirrorDocs.adminRoleData?.name],
     bestEmail
+  );
+  const bestRole = pickHighestAuthorityRole(
+    emailMirrorRole,
+    winner?.role,
+    ...scored.map((s) => s.role)
   );
 
   return {
@@ -3052,7 +3239,7 @@ export async function resolveHighestValueCanonicalAccount(params: {
     bestName,
     bestPhone,
     bestEmail,
-    role: winner?.role || 'user',
+    role: bestRole || 'user',
     isBlocked: blockRes.isBlocked,
   };
 }
@@ -3932,22 +4119,27 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
     if (!isCloudUserVerified(ownerUid)) {
       return () => {};
     }
+    const authUid = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
+    const authEmailLower = (auth.currentUser?.email || '').trim().toLowerCase();
+
     let accRaw: Record<string, unknown> | null = null;
     let userRaw: Record<string, unknown> | null = null;
+    let authAccRaw: Record<string, unknown> | null = null;
+    let authUserRaw: Record<string, unknown> | null = null;
     let adminRoleRaw: Record<string, unknown> | null = null;
     let authAdminRoleRaw: Record<string, unknown> | null = null;
     let emailAdminRoleRaw: Record<string, unknown> | null = null;
 
     const emitMerged = () => {
-      if (!accRaw && !userRaw) {
+      if (!accRaw && !userRaw && !authAccRaw && !authUserRaw) {
         onData(null);
         return;
       }
-      const primary = userRaw || accRaw || {};
-      const secondary = accRaw || userRaw || {};
+      const primary = userRaw || accRaw || authUserRaw || authAccRaw || {};
+      const secondary = accRaw || userRaw || authAccRaw || authUserRaw || {};
       const blockResolution = resolveAccountSuspensionState({
-        userDoc: userRaw,
-        accountDoc: accRaw,
+        userDoc: userRaw || authUserRaw,
+        accountDoc: accRaw || authAccRaw,
       });
       const resolvedEmail = safeStr(
         primary.email || secondary.email || auth.currentUser?.email
@@ -3959,19 +4151,28 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
         resolvedEmail
       );
       const freeEnabled =
-        Boolean(userRaw?.freeMonetizationEnabled) || Boolean(accRaw?.freeMonetizationEnabled);
+        Boolean(userRaw?.freeMonetizationEnabled) ||
+        Boolean(accRaw?.freeMonetizationEnabled) ||
+        Boolean(authUserRaw?.freeMonetizationEnabled) ||
+        Boolean(authAccRaw?.freeMonetizationEnabled);
       const rawLimit =
         typeof userRaw?.freePackageLimit === 'number'
           ? userRaw.freePackageLimit
           : typeof accRaw?.freePackageLimit === 'number'
             ? accRaw.freePackageLimit
-            : undefined;
+            : typeof authUserRaw?.freePackageLimit === 'number'
+              ? authUserRaw.freePackageLimit
+              : typeof authAccRaw?.freePackageLimit === 'number'
+                ? authAccRaw.freePackageLimit
+                : undefined;
       const resolvedRole = pickHighestAuthorityRole(
         readActiveAdminRoleDoc(adminRoleRaw),
         readActiveAdminRoleDoc(authAdminRoleRaw),
         readActiveAdminRoleDoc(emailAdminRoleRaw),
         safeStr(userRaw?.role),
         safeStr(accRaw?.role),
+        safeStr(authUserRaw?.role),
+        safeStr(authAccRaw?.role),
         userRaw?.isOwner === true || accRaw?.isOwner === true ? 'owner' : undefined,
         userRaw?.isAdmin === true || accRaw?.isAdmin === true ? 'admin' : undefined
       );
@@ -3989,17 +4190,26 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
         balancePKR: Math.max(
           0,
           readDocBalancePKR(userRaw),
-          readDocBalancePKR(accRaw)
+          readDocBalancePKR(accRaw),
+          readDocBalancePKR(authUserRaw),
+          readDocBalancePKR(authAccRaw)
         ),
         freeMonetizationEnabled: freeEnabled,
         freePackageLimit: rawLimit,
         totalSpentPKR: Math.max(
           0,
-          safeNum(userRaw?.totalSpentPKR, safeNum(accRaw?.totalSpentPKR, 0))
+          safeNum(userRaw?.totalSpentPKR, 0),
+          safeNum(accRaw?.totalSpentPKR, 0),
+          safeNum(authUserRaw?.totalSpentPKR, 0),
+          safeNum(authAccRaw?.totalSpentPKR, 0)
         ),
-        isBuyer: Boolean(userRaw?.isBuyer) || Boolean(accRaw?.isBuyer),
-        hasPurchasedMin200Package: resolveCombinedWithdrawUnlock(userRaw, accRaw),
-        withdrawUnlocked: resolveCombinedWithdrawUnlock(userRaw, accRaw),
+        isBuyer:
+          Boolean(userRaw?.isBuyer) ||
+          Boolean(accRaw?.isBuyer) ||
+          Boolean(authUserRaw?.isBuyer) ||
+          Boolean(authAccRaw?.isBuyer),
+        hasPurchasedMin200Package: resolveCombinedWithdrawUnlock(userRaw || authUserRaw, accRaw || authAccRaw),
+        withdrawUnlocked: resolveCombinedWithdrawUnlock(userRaw || authUserRaw, accRaw || authAccRaw),
         lastLoginAt: safeStr(primary.lastLoginAt || secondary.lastLoginAt),
       });
     };
@@ -4054,9 +4264,24 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
       )
     );
 
-    const authUid = auth.currentUser?.uid;
     if (authUid && authUid !== ownerUid) {
       unsubs.push(
+        onSnapshot(
+          doc(db, 'users', authUid),
+          (snapshot) => {
+            authUserRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {}
+        ),
+        onSnapshot(
+          doc(db, 'userAccounts', authUid),
+          (snapshot) => {
+            authAccRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {}
+        ),
         onSnapshot(
           doc(db, 'adminRoles', authUid),
           (snapshot) => {
@@ -4068,7 +4293,6 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
       );
     }
 
-    const authEmailLower = (auth.currentUser?.email || '').trim().toLowerCase();
     if (authEmailLower && authEmailLower !== ownerUid && authEmailLower !== authUid) {
       unsubs.push(
         onSnapshot(

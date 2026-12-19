@@ -27,7 +27,7 @@ import {
 import { APP_VERSION } from './version';
 import { checkForOtaUpdate, initOtaAutoUpdater } from './services/otaService';
 import { formatPkr } from './utils/crypto';
-import { computeUserRoleBadge, isStaffRole } from './utils/userRoleBadge';
+import { computeUserRoleBadge, isStaffRole, pickHighestAuthorityRole } from './utils/userRoleBadge';
 import * as storage from './utils/storage';
 import * as adminApi from './services/adminApi';
 import * as fsService from './services/firestoreService';
@@ -184,12 +184,15 @@ export const App: React.FC = () => {
     return saved && saved.authType === AuthType.GOOGLE ? saved : null;
   });
 
+  const sanitizeAppUid = (u?: string | null): string | null =>
+    u && !u.startsWith('guest_') && !u.includes('@') ? u : null;
+
   const initialUid =
-    firebaseUser?.uid ||
-    backendSession?.ownerUid ||
-    backendSession?.userId ||
+    sanitizeAppUid(firebaseUser?.uid) ||
+    sanitizeAppUid(backendSession?.ownerUid) ||
+    sanitizeAppUid(backendSession?.userId) ||
     guestProfile?.userId ||
-    cachedGoogleUser?.userId ||
+    sanitizeAppUid(cachedGoogleUser?.userId) ||
     null;
 
   const [isSessionUnlocked, setIsSessionUnlocked] = useState<boolean>(() => Boolean(initialUid));
@@ -300,10 +303,13 @@ export const App: React.FC = () => {
   }, [backendSession?.token, firebaseUser, isAuthLoading]);
 
   const activeSession: ActiveSession | null = useMemo(() => {
+    const cleanUid = (u?: string | null): string | null =>
+      u && !u.startsWith('guest_') && !u.includes('@') ? u : null;
+
     if (firebaseUser) {
       const uid =
-        resolvedCanonicalUid ||
-        fsService.resolveActiveCanonicalUid(firebaseUser.uid) ||
+        cleanUid(resolvedCanonicalUid) ||
+        cleanUid(fsService.resolveActiveCanonicalUid(firebaseUser.uid)) ||
         firebaseUser.uid;
       const savedKyc =
         storage.getUserKycProfile(uid) ||
@@ -338,8 +344,15 @@ export const App: React.FC = () => {
         ? storage.findUidByEmail(backendSession.email)
         : null;
       const rawCandidateUid =
-        canonMatch?.uid || canonicalMappedUid || backendSession.ownerUid || backendSession.userId;
-      const uid = fsService.resolveActiveCanonicalUid(rawCandidateUid) || rawCandidateUid;
+        cleanUid(canonMatch?.uid) ||
+        cleanUid(canonicalMappedUid) ||
+        cleanUid(backendSession.ownerUid) ||
+        cleanUid(backendSession.userId) ||
+        cleanUid(auth.currentUser?.uid) ||
+        backendSession.ownerUid ||
+        backendSession.userId;
+      const uid =
+        cleanUid(fsService.resolveActiveCanonicalUid(rawCandidateUid)) || rawCandidateUid;
       const savedKyc = storage.getUserKycProfile(uid);
       return {
         uid,
@@ -366,9 +379,17 @@ export const App: React.FC = () => {
       };
     }
     if ((isAuthLoading || isSessionUnlocked) && cachedGoogleUser && !cachedGoogleUser.userId.startsWith('guest_')) {
-      const uid =
-        fsService.resolveActiveCanonicalUid(cachedGoogleUser.userId) ||
+      const mappedByEmail = cachedGoogleUser.identifier
+        ? storage.findUidByEmail(cachedGoogleUser.identifier)
+        : null;
+      const rawCachedUid =
+        cleanUid(cachedGoogleUser.userId) ||
+        cleanUid(mappedByEmail) ||
+        cleanUid(canonicalUser?.uid) ||
+        cleanUid(auth.currentUser?.uid) ||
         cachedGoogleUser.userId;
+      const uid =
+        cleanUid(fsService.resolveActiveCanonicalUid(rawCachedUid)) || rawCachedUid;
       const savedKyc = storage.getUserKycProfile(uid);
       const canonMatch = canonicalUser && canonicalUser.uid === uid ? canonicalUser : null;
       return {
@@ -727,7 +748,7 @@ export const App: React.FC = () => {
           deviceId={deviceId}
           blockedNotice={adminBlockedNotice}
           releaseLinks={releaseLinks}
-          onGoogleFirebaseSuccess={({ uid, name, email, kycData }) => {
+          onGoogleFirebaseSuccess={({ uid, name, email, kycData, balancePKR, role }) => {
             setAdminBlockedNotice(null);
             if (email) storage.mapEmailToUid(email, uid);
             storage.saveLastSavedGoogleAccount({ uid, name, email });
@@ -735,15 +756,22 @@ export const App: React.FC = () => {
               uid,
               Array.from(new Set([uid, ...(auth.currentUser?.uid ? [auth.currentUser.uid] : [])]))
             );
-            setCanonicalUser({
-              uid,
-              name,
-              email,
-              walletBalance: canonicalUser?.uid === uid ? canonicalUser.walletBalance : 0,
-              balancePKR: canonicalUser?.uid === uid ? canonicalUser.balancePKR : 0,
-              isVerified: true,
-              role: canonicalUser?.uid === uid ? canonicalUser.role : 'user',
-              referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
+            setCanonicalUser((prev) => {
+              const preservedBal =
+                prev?.uid === uid
+                  ? Math.max(prev.balancePKR || 0, prev.walletBalance || 0)
+                  : 0;
+              const mergedBal = Math.max(preservedBal, balancePKR ?? 0);
+              return {
+                uid,
+                name,
+                email,
+                walletBalance: mergedBal,
+                balancePKR: mergedBal,
+                isVerified: true,
+                role: pickHighestAuthorityRole(prev?.uid === uid ? prev.role : undefined, role),
+                referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
+              };
             });
             if (kycData) {
               setPendingKycData(kycData);

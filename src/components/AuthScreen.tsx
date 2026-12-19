@@ -24,6 +24,8 @@ interface AuthScreenProps {
     name: string;
     email: string;
     kycData?: KycRegistrationData | null;
+    balancePKR?: number;
+    role?: string;
   }) => void;
   blockedNotice?: string | null;
   releaseLinks?: ReleaseLinksConfig;
@@ -87,11 +89,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const result = await signInWithGooglePopup(loginHint);
       const fbUser = result.user;
       const resolvedEmail = (fbUser.email || '').trim().toLowerCase();
-      const previousShadowUid =
+      const rawShadowUid =
         (priorSession?.ownerUid && priorSession.ownerUid !== fbUser.uid
           ? priorSession.ownerUid
           : null) ||
         (resolvedEmail ? storage.findUidByEmail(resolvedEmail) : null);
+      const previousShadowUid =
+        rawShadowUid && !rawShadowUid.includes('@') ? rawShadowUid : null;
 
       const hintName = resolveBestRealUserName(
         [
@@ -204,6 +208,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         uid: canonicalUid,
         name: finalName,
         email: finalEmail,
+        balancePKR: mergeRes.walletBalancePKR || 0,
+        role: mergeRes.role || 'user',
       });
     } catch (err) {
       setIsSigningIn(false);

@@ -126,12 +126,14 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<string
     const deviceId = storage.getOrCreateDeviceId();
     const platform = getRuntimePlatform();
     const priorSession = storage.getBackendAuthSession();
-    const previousShadowUid =
+    const rawShadowUid =
       priorSession?.ownerUid && priorSession.ownerUid !== uid
         ? priorSession.ownerUid
         : priorSession?.userId && priorSession.userId !== uid
           ? priorSession.userId
           : null;
+    const previousShadowUid =
+      rawShadowUid && !rawShadowUid.includes('@') ? rawShadowUid : null;
 
     try {
       const mergeRes = await syncAndMergeCanonicalUserAccount({
@@ -172,11 +174,13 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<string
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [resolvedCanonicalUid, setResolvedCanonicalUid] = useState<string | null>(() => {
-    return resolveActiveCanonicalUid() || storage.getBackendAuthSession()?.userId || null;
+    const backendUid = storage.getBackendAuthSession()?.userId;
+    const cand = resolveActiveCanonicalUid() || (backendUid && !backendUid.includes('@') ? backendUid : null);
+    return cand && !cand.includes('@') ? cand : null;
   });
   const [canonicalUser, setCanonicalUser] = useState<CanonicalUserAccount | null>(() => {
     const stored = storage.getUser();
-    if (stored) {
+    if (stored && stored.userId && !stored.userId.includes('@')) {
       return {
         uid: stored.userId,
         name: stored.name,
@@ -211,8 +215,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       let resolvedUid = params.uid || currentFb?.uid || '';
       if (currentFb && currentFb.emailVerified) {
         resolvedUid = await syncFirebaseUserToFirestore(currentFb);
-        if (resolvedUid) setResolvedCanonicalUid(resolvedUid);
-      } else if (params.uid && !params.uid.startsWith('guest_')) {
+        if (resolvedUid && !resolvedUid.includes('@')) setResolvedCanonicalUid(resolvedUid);
+      } else if (params.uid && !params.uid.startsWith('guest_') && !params.uid.includes('@')) {
         setResolvedCanonicalUid(params.uid);
       }
       const deviceId = storage.getOrCreateDeviceId();
@@ -268,13 +272,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               if (active) setResolvedCanonicalUid(canonical || verified.uid);
             });
           } else {
-            const canonical = resolveActiveCanonicalUid();
+            const sanitizeUid = (candidate?: string | null): string | null =>
+              candidate && !candidate.startsWith('guest_') && !candidate.includes('@')
+                ? candidate
+                : null;
+            const canonical = sanitizeUid(resolveActiveCanonicalUid());
             const stored = storage.getBackendAuthSession();
             const storedUser = storage.getUser();
             const fallbackUid =
               canonical ||
-              stored?.userId ||
-              (storedUser?.userId && !storedUser.userId.startsWith('guest_') ? storedUser.userId : null) ||
+              sanitizeUid(stored?.ownerUid) ||
+              sanitizeUid(stored?.userId) ||
+              sanitizeUid(storedUser?.userId) ||
               null;
             if (fallbackUid) {
               setResolvedCanonicalUid(fallbackUid);
@@ -294,11 +303,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
+  const sanitizeTargetUid = (candidate?: string | null): string | null =>
+    candidate && !candidate.startsWith('guest_') && !candidate.includes('@') ? candidate : null;
+
   const targetCanonicalUid =
-    resolvedCanonicalUid ||
-    (firebaseUser?.uid ? resolveActiveCanonicalUid(firebaseUser.uid) : null) ||
-    firebaseUser?.uid ||
-    (canonicalUser?.uid && !canonicalUser.uid.startsWith('guest_') ? canonicalUser.uid : null);
+    sanitizeTargetUid(resolvedCanonicalUid) ||
+    sanitizeTargetUid(firebaseUser?.uid ? resolveActiveCanonicalUid(firebaseUser.uid) : null) ||
+    sanitizeTargetUid(firebaseUser?.uid) ||
+    sanitizeTargetUid(canonicalUser?.uid);
 
   // Live canonical account listener across users/{uid}, userAccounts/{uid}, userWallets/{uid}, and adminRoles/{uid}
   // Computes active walletBalance in memory without client-side balance writes or upward-only session latching
@@ -531,7 +543,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           )
         );
       }
-      const authEmailLower = (auth.currentUser?.email || firebaseUser?.email || '').trim().toLowerCase();
+      const authEmailLower = (
+        auth.currentUser?.email ||
+        firebaseUser?.email ||
+        storage.getBackendAuthSession()?.email ||
+        storage.getUser()?.identifier ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
       if (authEmailLower && authEmailLower !== targetUid && authEmailLower !== authUid) {
         unsubs.push(
           onSnapshot(

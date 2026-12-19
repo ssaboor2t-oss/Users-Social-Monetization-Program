@@ -1248,42 +1248,81 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
   wallet?: UserWalletDto;
   referral?: ReferralInfoDto;
 } | null> {
-  const canonicalUserId = resolveActiveCanonicalUid(userId) || userId;
+  const rawCanonical = resolveActiveCanonicalUid(userId) || userId;
+  const canonicalUserId =
+    rawCanonical && !rawCanonical.includes('@')
+      ? rawCanonical
+      : auth.currentUser && !auth.currentUser.isAnonymous
+        ? auth.currentUser.uid
+        : '';
   if (!canonicalUserId) return null;
   try {
     if (!auth.currentUser) {
       await ensureFirebaseAuth().catch(() => null);
     }
 
-    const fetchBundleForUid = async (targetUid: string) => {
-      const [wRes, lwRes, uRes, aRes] = await Promise.allSettled([
+    const storedUser = storage.getUser();
+    const initialEmailHint = (
+      auth.currentUser?.email ||
+      storedUser?.identifier ||
+      storage.getBackendAuthSession()?.email ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+
+    const fetchBundleForUid = async (targetUid: string, emailHint?: string) => {
+      const authUid =
+        auth.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser.uid : null;
+      const cleanHint = (emailHint || initialEmailHint || '').trim().toLowerCase();
+      const [wRes, lwRes, uRes, aRes, authWRes, authLwRes, emailLwRes] = await Promise.allSettled([
         getDoc(doc(db, 'userWallets', targetUid)),
         getDoc(doc(db, 'wallets', targetUid)),
         getDoc(doc(db, 'users', targetUid)),
         getDoc(doc(db, 'userAccounts', targetUid)),
+        authUid && authUid !== targetUid ? getDoc(doc(db, 'userWallets', authUid)) : Promise.resolve(null),
+        authUid && authUid !== targetUid ? getDoc(doc(db, 'wallets', authUid)) : Promise.resolve(null),
+        cleanHint && cleanHint !== targetUid ? getDoc(doc(db, 'wallets', cleanHint)) : Promise.resolve(null),
       ]);
-      const wData = wRes.status === 'fulfilled' && wRes.value.exists() ? wRes.value.data() : null;
-      const lwData = lwRes.status === 'fulfilled' && lwRes.value.exists() ? lwRes.value.data() : null;
-      const uData = uRes.status === 'fulfilled' && uRes.value.exists() ? uRes.value.data() : null;
-      const aData = aRes.status === 'fulfilled' && aRes.value.exists() ? aRes.value.data() : null;
+      const readData = (
+        res: PromiseSettledResult<Awaited<ReturnType<typeof getDoc>> | null>
+      ): Record<string, unknown> | null =>
+        res.status === 'fulfilled' && res.value && res.value.exists()
+          ? (res.value.data() as Record<string, unknown>)
+          : null;
+
+      const wData = readData(wRes);
+      const lwData = readData(lwRes);
+      const uData = readData(uRes);
+      const aData = readData(aRes);
+      const authWData = readData(authWRes);
+      const authLwData = readData(authLwRes);
+      const emailLwData = readData(emailLwRes);
+
       const maxBal = Math.max(
         0,
-        readDocBalancePKR(wData as Record<string, unknown>),
-        readDocBalancePKR(lwData as Record<string, unknown>),
-        readDocBalancePKR(uData as Record<string, unknown>),
-        readDocBalancePKR(aData as Record<string, unknown>)
+        readDocBalancePKR(wData),
+        readDocBalancePKR(lwData),
+        readDocBalancePKR(uData),
+        readDocBalancePKR(aData),
+        readDocBalancePKR(authWData),
+        readDocBalancePKR(authLwData),
+        readDocBalancePKR(emailLwData)
       );
-      return { uid: targetUid, wData, lwData, uData, aData, maxBal };
+      return { uid: targetUid, wData, lwData, uData, aData, authWData, emailLwData, maxBal };
     };
 
-    let bundle = await fetchBundleForUid(canonicalUserId);
+    let bundle = await fetchBundleForUid(canonicalUserId, initialEmailHint);
 
     if (bundle.maxBal <= 0 || (!bundle.wData && !bundle.uData && !bundle.aData)) {
-      const storedUser = storage.getUser();
       const rawEmail =
-        bundle.wData?.userEmail || bundle.uData?.email || bundle.aData?.email;
+        bundle.wData?.userEmail ||
+        bundle.uData?.email ||
+        bundle.aData?.email ||
+        bundle.lwData?.userEmail ||
+        bundle.emailLwData?.userEmail;
       const cleanEmail = String(
-        rawEmail || storedUser?.identifier || storage.getLastRegisteredEmail() || ''
+        rawEmail || initialEmailHint || storage.getLastRegisteredEmail() || ''
       )
         .trim()
         .toLowerCase();
@@ -1293,9 +1332,14 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
             email: cleanEmail,
           }).catch(() => null)
         : null;
-      const altUid = resolution?.canonicalUid || (cleanEmail ? storage.findUidByEmail(cleanEmail) : null);
+      const mappedAlt = cleanEmail ? storage.findUidByEmail(cleanEmail) : null;
+      const altUid =
+        (resolution?.canonicalUid && !resolution.canonicalUid.includes('@')
+          ? resolution.canonicalUid
+          : null) ||
+        (mappedAlt && !mappedAlt.includes('@') ? mappedAlt : null);
       if (altUid && altUid !== bundle.uid) {
-        const altBundle = await fetchBundleForUid(altUid);
+        const altBundle = await fetchBundleForUid(altUid, cleanEmail);
         if (
           altBundle.maxBal > bundle.maxBal ||
           (!bundle.wData && !bundle.uData && !bundle.aData && (altBundle.wData || altBundle.uData || altBundle.aData))
@@ -1305,16 +1349,21 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
       }
     }
 
-    const { wData, lwData, uData, aData, maxBal, uid: effectiveUid } = bundle;
-    if (wData || lwData || uData || aData) {
-      const data = wData || lwData || {};
+    const { wData, lwData, uData, aData, authWData, emailLwData, maxBal, uid: effectiveUid } = bundle;
+    if (wData || lwData || uData || aData || authWData || emailLwData) {
+      const data: Record<string, unknown> = wData || authWData || lwData || emailLwData || {};
       const resolvedEmail = safeStr(
-        wData?.userEmail || uData?.email || aData?.email || lwData?.userEmail
+        wData?.userEmail ||
+          uData?.email ||
+          aData?.email ||
+          lwData?.userEmail ||
+          emailLwData?.userEmail ||
+          authWData?.userEmail
       )
         .trim()
         .toLowerCase();
       const resolvedName = resolveBestRealUserName(
-        [wData?.userName, uData?.name, aData?.name, lwData?.userName],
+        [wData?.userName, uData?.name, aData?.name, lwData?.userName, emailLwData?.userName],
         resolvedEmail
       );
       const wallet: UserWalletDto = {
@@ -1330,7 +1379,8 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
         approvedTasksCount: safeNum(data.approvedTasksCount, 0),
         pendingTasksCount: safeNum(data.pendingTasksCount, 0),
         rejectedTasksCount: safeNum(data.rejectedTasksCount, 0),
-        todayCompletedTasks: data.todayCompletedTasks || 0,
+        todayCompletedTasks:
+          (data.todayCompletedTasks as number | Record<string, unknown> | undefined) || 0,
         todayLastActiveDate: safeStr(data.todayLastActiveDate),
         referralCode: safeStr(data.referralCode) || `BOSS-${effectiveUid.slice(-6).toUpperCase()}`,
         totalReferralsCount: safeNum(data.totalReferralsCount, 0),

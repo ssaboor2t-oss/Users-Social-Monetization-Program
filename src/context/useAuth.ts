@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, type Dispatch, type SetStateAction } from 'react';
 import { User as FirebaseUser, UserCredential } from 'firebase/auth';
 
 export type LoginAuthMethod =
@@ -29,7 +29,7 @@ export interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
   resolvedCanonicalUid: string | null;
   canonicalUser: CanonicalUserAccount | null;
-  setCanonicalUser: (user: CanonicalUserAccount | null) => void;
+  setCanonicalUser: Dispatch<SetStateAction<CanonicalUserAccount | null>>;
   ensureAnonymousAuth: () => Promise<FirebaseUser | null>;
   isAuthLoading: boolean;
   authRedirectError: string | null;

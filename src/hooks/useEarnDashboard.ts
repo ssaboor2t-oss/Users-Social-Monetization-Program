@@ -1456,22 +1456,24 @@ export function useEarnDashboard(params: {
     );
 
     unsubs.push(
-      fsService.observeUserWallet(userId, (fsWallet) => {
-        if (!fsWallet) {
-          walletDocBalRef.current = 0;
-          walletWithdrawFlagRef.current = undefined;
-          const liveUnlocked = computeLiveWithdrawUnlocked();
-          setWalletState((current) => ({
-            ...current,
-            hasPurchasedMin200Package: liveUnlocked,
-            isDepositVerified: liveUnlocked,
-            balancePkr: Math.max(
-              accountDocBalRef.current,
-              canonicalBalanceRef.current
-            ),
-          }));
-          return;
-        }
+      fsService.observeUserWallet(
+        userId,
+        (fsWallet) => {
+          if (!fsWallet) {
+            walletDocBalRef.current = 0;
+            walletWithdrawFlagRef.current = undefined;
+            const liveUnlocked = computeLiveWithdrawUnlocked();
+            setWalletState((current) => ({
+              ...current,
+              hasPurchasedMin200Package: liveUnlocked,
+              isDepositVerified: liveUnlocked,
+              balancePkr: Math.max(
+                accountDocBalRef.current,
+                canonicalBalanceRef.current
+              ),
+            }));
+            return;
+          }
         walletDocBalRef.current = Math.max(0, fsWallet.balancePKR);
         walletWithdrawFlagRef.current = fsWallet.withdrawUnlocked;
         const todayDate = currentPktDateString();
@@ -1539,7 +1541,9 @@ export function useEarnDashboard(params: {
             },
           };
         });
-      })
+        },
+        userEmail
+      )
     );
 
     if (isFirebaseUser) {
