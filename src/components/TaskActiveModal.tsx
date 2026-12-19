@@ -44,7 +44,6 @@ import {
   openExternalCampaignUrl,
 } from '../utils/externalLinks';
 import {
-  extractYouTubeVideoId,
   getSuggestedReviewForTask,
   isTodayRetentionAlreadyChecked,
   loadRetentionProgress,
@@ -55,83 +54,6 @@ import {
   validateScreenshotTimestamp,
   verifyTaskScreenshotWithOcr,
 } from '../utils/taskVerification';
-
-interface YouTubePlayerInstance {
-  getCurrentTime: () => number;
-  getPlayerState: () => number;
-  seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
-  destroy: () => void;
-}
-
-interface YouTubeApiGlobal {
-  Player: new (
-    element: HTMLElement | string,
-    config: {
-      videoId: string;
-      width?: string | number;
-      height?: string | number;
-      playerVars?: Record<string, string | number>;
-      events?: {
-        onReady?: (ev: { target: YouTubePlayerInstance }) => void;
-        onStateChange?: (ev: { data: number; target: YouTubePlayerInstance }) => void;
-        onError?: (ev: { data: number }) => void;
-      };
-    }
-  ) => YouTubePlayerInstance;
-}
-
-declare global {
-  interface Window {
-    YT?: YouTubeApiGlobal;
-    onYouTubeIframeAPIReady?: () => void;
-  }
-}
-
-let ytApiLoadPromise: Promise<YouTubeApiGlobal> | null = null;
-
-function loadYouTubeIframeApi(): Promise<YouTubeApiGlobal> {
-  if (typeof window === 'undefined') {
-    return Promise.reject(new Error('Window unavailable'));
-  }
-  if (window.YT?.Player) {
-    return Promise.resolve(window.YT);
-  }
-  if (ytApiLoadPromise) return ytApiLoadPromise;
-
-  ytApiLoadPromise = new Promise<YouTubeApiGlobal>((resolve, reject) => {
-    const prevReady = window.onYouTubeIframeAPIReady;
-    const timeoutId = window.setTimeout(() => {
-      ytApiLoadPromise = null;
-      reject(new Error('YouTube Player API timeout'));
-    }, 10000);
-
-    window.onYouTubeIframeAPIReady = () => {
-      window.clearTimeout(timeoutId);
-      if (typeof prevReady === 'function') prevReady();
-      if (window.YT?.Player) {
-        resolve(window.YT);
-      } else {
-        ytApiLoadPromise = null;
-        reject(new Error('YouTube Player missing'));
-      }
-    };
-
-    if (!document.getElementById('boss-yt-iframe-api')) {
-      const tag = document.createElement('script');
-      tag.id = 'boss-yt-iframe-api';
-      tag.src = 'https://www.youtube.com/iframe_api';
-      tag.async = true;
-      tag.onerror = () => {
-        window.clearTimeout(timeoutId);
-        ytApiLoadPromise = null;
-        reject(new Error('Failed to load YouTube IFrame API'));
-      };
-      document.head.appendChild(tag);
-    }
-  });
-
-  return ytApiLoadPromise;
-}
 
 export interface LivePricingRateEntry {
   id: string;
@@ -269,13 +191,6 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     () => normalizeExternalUrl(task?.targetUrl) || (task?.targetUrl || '').trim(),
     [task?.targetUrl]
   );
-  const ytVideoId = useMemo(
-    () =>
-      isVideoTask && task.category === TaskCategory.YOUTUBE_VIDEO
-        ? extractYouTubeVideoId(normalizedTargetUrl)
-        : null,
-    [isVideoTask, task.category, normalizedTargetUrl]
-  );
   const platformMeta = useMemo(
     () => detectPlatformLaunchMeta(task?.targetUrl, task?.category, task?.platform),
     [task?.targetUrl, task?.category, task?.platform]
@@ -325,17 +240,6 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   const accumulatedMsRef = useRef<number>(savedTaskDraft?.accumulatedMs || 0);
   const startedAtRef = useRef<number | null>(savedTaskDraft?.startedAt ?? null);
   const taskStartedAtRef = useRef<number | null>(savedTaskDraft?.taskStartedAt ?? null);
-
-  // Embedded YouTube Player refs
-  const ytContainerRef = useRef<HTMLDivElement | null>(null);
-  const ytPlayerRef = useRef<YouTubePlayerInstance | null>(null);
-  const ytWatchedSecRef = useRef<number>(0);
-  const ytStateRef = useRef<number>(-1);
-  const [ytEmbedFailed, setYtEmbedFailed] = useState(false);
-  const [ytPlayerReady, setYtPlayerReady] = useState(false);
-  const [ytIsPlaying, setYtIsPlaying] = useState(false);
-  const [ytWatchedSeconds, setYtWatchedSeconds] = useState(0);
-  const useEmbeddedYt = Boolean(ytVideoId && !ytEmbedFailed);
 
   const [isTimerRunning, setIsTimerRunning] = useState(Boolean(savedTaskDraft?.isTimerRunning));
   const [remainingSeconds, setRemainingSeconds] = useState(() => {
@@ -403,7 +307,6 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   }, []);
 
   const syncRemainingFromClock = useCallback(() => {
-    if (useEmbeddedYt) return;
     if (!(isVideoTask || isSearchCtrTask)) {
       setRemainingSeconds(0);
       return;
@@ -420,10 +323,9 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
       startedAtRef.current = null;
       setIsTimerRunning(false);
     }
-  }, [useEmbeddedYt, isVideoTask, isSearchCtrTask, totalWatchMs]);
+  }, [isVideoTask, isSearchCtrTask, totalWatchMs]);
 
   const startOrResumeTimer = useCallback(() => {
-    if (useEmbeddedYt) return;
     if (!(isVideoTask || isSearchCtrTask)) return;
     if (accumulatedMsRef.current >= totalWatchMs) {
       setRemainingSeconds(0);
@@ -435,7 +337,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     }
     setIsTimerRunning(true);
     syncRemainingFromClock();
-  }, [useEmbeddedYt, isVideoTask, isSearchCtrTask, totalWatchMs, syncRemainingFromClock]);
+  }, [isVideoTask, isSearchCtrTask, totalWatchMs, syncRemainingFromClock]);
 
   const pauseTimer = useCallback(() => {
     if (startedAtRef.current !== null) {
@@ -448,121 +350,6 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     setIsTimerRunning(false);
     syncRemainingFromClock();
   }, [totalWatchMs, syncRemainingFromClock]);
-
-  // Embedded YouTube IFrame Player with anti-seek guard & visibility check
-  useEffect(() => {
-    if (isTaskInvalid || !useEmbeddedYt || !ytVideoId) return;
-    let cancelled = false;
-    let tickId: number | null = null;
-    let lastTickMs = Date.now();
-
-    ytWatchedSecRef.current = 0;
-    ytStateRef.current = -1;
-    setYtWatchedSeconds(0);
-    setYtPlayerReady(false);
-    setYtIsPlaying(false);
-    setRemainingSeconds(totalWatchSeconds);
-
-    void loadYouTubeIframeApi()
-      .then((YT) => {
-        if (cancelled || !ytContainerRef.current) return;
-        ytContainerRef.current.innerHTML = '';
-        const mountDiv = document.createElement('div');
-        ytContainerRef.current.appendChild(mountDiv);
-
-        ytPlayerRef.current = new YT.Player(mountDiv, {
-          videoId: ytVideoId,
-          width: '100%',
-          height: '100%',
-          playerVars: {
-            playsinline: 1,
-            rel: 0,
-            modestbranding: 1,
-            disablekb: 1,
-            origin: window.location.origin,
-          },
-          events: {
-            onReady: () => {
-              if (!cancelled) setYtPlayerReady(true);
-            },
-            onStateChange: (ev) => {
-              if (cancelled) return;
-              ytStateRef.current = ev.data;
-              const playingNow = ev.data === 1;
-              setYtIsPlaying(playingNow);
-              if (playingNow) {
-                lastTickMs = Date.now();
-                onMarkExternalLinkOpened();
-                markTaskStartedTimestamp();
-              }
-            },
-            onError: () => {
-              if (!cancelled) {
-                setYtEmbedFailed(true);
-                setAntiFraudWarning(
-                  'Is video par YouTube embed disabled hai — upar green button se YouTube App mein khol kar poora time dekhein.'
-                );
-              }
-            },
-          },
-        });
-
-        tickId = window.setInterval(() => {
-          const player = ytPlayerRef.current;
-          if (!player || cancelled) return;
-          const now = Date.now();
-          const dtSec = Math.min(0.6, Math.max(0, (now - lastTickMs) / 1000));
-          lastTickMs = now;
-
-          const isVisible = document.visibilityState === 'visible';
-          const isPlayingNow = ytStateRef.current === 1;
-
-          // Anti-seek guard: snap back if user drags scrubber ahead of watched progress
-          try {
-            const currentPos = player.getCurrentTime();
-            if (Number.isFinite(currentPos) && currentPos > ytWatchedSecRef.current + 2.5) {
-              player.seekTo(ytWatchedSecRef.current, true);
-              setAntiFraudWarning(
-                '⏩ Video aage skip karna block hai! Poora time bina skip kiye dekhein.'
-              );
-              return;
-            }
-          } catch {
-            // ignore player getter error during teardown
-          }
-
-          if (isPlayingNow && isVisible && ytWatchedSecRef.current < totalWatchSeconds) {
-            ytWatchedSecRef.current = Math.min(totalWatchSeconds, ytWatchedSecRef.current + dtSec);
-            const wholeWatched = Math.floor(ytWatchedSecRef.current);
-            setYtWatchedSeconds(wholeWatched);
-            setRemainingSeconds(Math.max(0, Math.ceil(totalWatchSeconds - ytWatchedSecRef.current)));
-          }
-        }, 250);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setYtEmbedFailed(true);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-      if (tickId !== null) window.clearInterval(tickId);
-      try {
-        ytPlayerRef.current?.destroy();
-      } catch {
-        // ignore destroy errors
-      }
-      ytPlayerRef.current = null;
-    };
-  }, [
-    isTaskInvalid,
-    useEmbeddedYt,
-    ytVideoId,
-    totalWatchSeconds,
-    onMarkExternalLinkOpened,
-    markTaskStartedTimestamp,
-  ]);
 
   // Multi-day App Install / 15 Testers retention 60s daily clock ticker
   useEffect(() => {
@@ -601,7 +388,6 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
     accumulatedMsRef.current = 0;
     startedAtRef.current = null;
     taskStartedAtRef.current = null;
-    setYtEmbedFailed(false);
     setIsTimerRunning(false);
     setRemainingSeconds(isVideoTask || isSearchCtrTask ? Math.max(1, task.durationSeconds || (isSearchCtrTask ? 60 : 30)) : 0);
     setAntiFraudWarning(null);
@@ -628,7 +414,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
 
   // Wall-clock sync loop for external video/website tasks
   useEffect(() => {
-    if (isTaskInvalid || useEmbeddedYt || !(isVideoTask || isSearchCtrTask) || !isTimerRunning) {
+    if (isTaskInvalid || !(isVideoTask || isSearchCtrTask) || !isTimerRunning) {
       return;
     }
     syncRemainingFromClock();
@@ -646,7 +432,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
       window.removeEventListener('focus', handleReturnToApp);
       window.removeEventListener('pageshow', handleReturnToApp);
     };
-  }, [isTaskInvalid, useEmbeddedYt, isVideoTask, isSearchCtrTask, isTimerRunning, syncRemainingFromClock]);
+  }, [isTaskInvalid, isVideoTask, isSearchCtrTask, isTimerRunning, syncRemainingFromClock]);
 
   const handleOpenInRealApp = async () => {
     onClearVerificationError();
@@ -750,8 +536,8 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
       return;
     }
 
-    // 2. End-screenshot timestamp validation for external Video Watch, Search CTR & Reviews
-    if (requiresEndScreenshotTimestamp && !useEmbeddedYt) {
+    // 2. End-screenshot timestamp validation for external Video Watch (YT/TT/IG/FB), Search CTR & Reviews
+    if (requiresEndScreenshotTimestamp) {
       const requiredSec = isReviewTask ? 30 : totalWatchSeconds;
       const tsCheck = validateScreenshotTimestamp({
         file,
@@ -809,14 +595,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
 
   const watchedProgressPercent =
     isVideoTask || isSearchCtrTask
-      ? Math.min(
-          100,
-          Math.round(
-            useEmbeddedYt
-              ? (ytWatchedSeconds / totalWatchSeconds) * 100
-              : ((totalWatchSeconds - remainingSeconds) / totalWatchSeconds) * 100
-          )
-        )
+      ? Math.min(100, Math.round(((totalWatchSeconds - remainingSeconds) / totalWatchSeconds) * 100))
       : 100;
 
   const isWatchCompleted =
@@ -826,7 +605,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
   const alreadyCheckedToday = isTodayRetentionAlreadyChecked(retentionProgress);
 
   const canVerify =
-    (hasLaunchedExternalLink || (useEmbeddedYt && isWatchCompleted)) &&
+    hasLaunchedExternalLink &&
     Boolean(proofHash) &&
     Boolean(ocrVerdict) &&
     !analyzingOcr &&
@@ -887,7 +666,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
 
           <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-amber-400/25 bg-amber-500/[0.07] p-2 text-[10px]">
             <div className="rounded-lg bg-black/25 px-2 py-1.5">
-              <span className="font-extrabold text-amber-300">1. {useEmbeddedYt ? 'Watch Here' : 'Open App'}</span>
+              <span className="font-extrabold text-amber-300">1. Open App</span>
               <p className="text-slate-200 leading-tight mt-0.5">
                 {isVideoTask || isSearchCtrTask
                   ? `${totalWatchSeconds}s poora dekhein`
@@ -908,46 +687,6 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
             <p className="text-[11px] text-slate-300 leading-snug">{task.description}</p>
           )}
 
-          {/* Embedded YouTube Player (Anti-Seek + Visibility Guard) */}
-          {useEmbeddedYt && (
-            <div className="rounded-xl bg-[#020617] border border-emerald-500/45 overflow-hidden space-y-2 p-2.5">
-              <div className="flex items-center justify-between gap-2 px-1">
-                <span className="text-[11px] font-extrabold text-emerald-300">
-                  🎬 In-App YouTube Watch (Skip Blocked)
-                </span>
-                <span
-                  className={`text-xs font-mono font-extrabold tabular-nums ${
-                    remainingSeconds === 0 ? 'text-emerald-400' : 'text-amber-300'
-                  }`}
-                >
-                  {remainingSeconds === 0 ? 'Completed ✓' : formatSecondsMmSs(remainingSeconds)}
-                </span>
-              </div>
-              <div className="relative w-full aspect-video rounded-lg overflow-hidden bg-black">
-                <div ref={ytContainerRef} className="w-full h-full" />
-                {!ytPlayerReady && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/70 text-xs text-slate-300 gap-2">
-                    <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-                    Loading YouTube player...
-                  </div>
-                )}
-              </div>
-              <div className="h-2 w-full rounded-full bg-[#1E293B] overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-emerald-500 to-emerald-300 transition-all duration-300"
-                  style={{ width: `${watchedProgressPercent}%` }}
-                />
-              </div>
-              <p className="text-[10px] text-slate-300 px-1">
-                {remainingSeconds === 0
-                  ? '✅ Watchtime mukammal! Ab END mein screenshot le kar upload karein.'
-                  : ytIsPlaying
-                    ? '🟢 Playing & visible — forward skip karne par timer wapas snap ho jayega.'
-                    : '▶️ Play button dabayein — timer sirf video play aur screen visible hone par count hoga.'}
-              </p>
-            </div>
-          )}
-
           {/* Step 1: Direct Real-App Task Card */}
           <div className="rounded-xl bg-[#020617] border border-emerald-500/40 p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -961,7 +700,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-xs font-extrabold text-white">
-                      Step 1: {useEmbeddedYt ? 'Open in YouTube App (Backup)' : `Open in ${platformMeta.appLabel}`}
+                      Step 1: Open in {platformMeta.appLabel}
                     </span>
                     <span
                       className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded border ${platformMeta.accentClass}`}
@@ -1047,7 +786,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
           )}
 
           {/* Step 2: Background-Safe Real-Clock Timer (External Video Watch / Search CTR Website) */}
-          {!useEmbeddedYt && (isVideoTask || isSearchCtrTask) && (
+          {(isVideoTask || isSearchCtrTask) && (
             <div className="rounded-xl bg-[#1E293B] border border-[#334155] p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold text-white inline-flex items-center gap-1.5">
@@ -1310,7 +1049,7 @@ export const TaskActiveModal: React.FC<TaskActiveModalProps> = ({
                 : !isRetentionComplete
                   ? `Complete Day ${retentionProgress.daysCompleted}/${retentionDaysRequired}`
                   : (isVideoTask || isSearchCtrTask) && remainingSeconds > 0
-                    ? useEmbeddedYt || hasLaunchedExternalLink
+                    ? hasLaunchedExternalLink
                       ? `Wait ${formatSecondsMmSs(remainingSeconds)} to Claim`
                       : `Open ${platformMeta.name} First`
                     : `Verify & Claim ${formatPkr(displayRewardPkr)}`}
