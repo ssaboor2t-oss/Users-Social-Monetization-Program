@@ -34,7 +34,7 @@ export interface AuthContextValue {
   isAuthLoading: boolean;
   authRedirectError: string | null;
   clearAuthRedirectError: () => void;
-  signInWithGooglePopup: () => Promise<UserCredential>;
+  signInWithGooglePopup: (loginHint?: string) => Promise<UserCredential>;
   signOutFirebase: () => Promise<void>;
   syncUserSessionPresence: (params: {
     uid?: string;

@@ -77,14 +77,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     clearAuthRedirectError();
   }, [authRedirectError, clearAuthRedirectError]);
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (loginHint?: string) => {
     setErrorMessage(null);
     setInfoMessage(null);
     setIsSigningIn(true);
     setBusyLabel('Connecting with Google...');
     try {
       const priorSession = storage.getBackendAuthSession();
-      const result = await signInWithGooglePopup();
+      const result = await signInWithGooglePopup(loginHint);
       const fbUser = result.user;
       const resolvedEmail = (fbUser.email || '').trim().toLowerCase();
       const previousShadowUid =
@@ -248,9 +248,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         )}
 
-        {/* Saved Google Account Card if returning */}
+        {/* Saved Google Account Card if returning — tap to sign right back in */}
         {(displayLockedEmail || displayLockedName) && (
-          <div className="rounded-xl bg-[#1E293B] border border-emerald-400/40 px-3.5 py-3 flex items-center justify-between gap-2.5 shadow-md">
+          <button
+            type="button"
+            disabled={isSigningIn}
+            onClick={() => void handleGoogleSignIn(displayLockedEmail || undefined)}
+            className="w-full text-left rounded-xl bg-[#1E293B] hover:bg-[#253349] active:scale-[0.99] disabled:opacity-60 border border-emerald-400/50 hover:border-emerald-400 px-3.5 py-3 flex items-center justify-between gap-2.5 shadow-md transition cursor-pointer"
+          >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-emerald-400/15 border border-emerald-400/40 flex items-center justify-center text-emerald-300 font-extrabold text-xs shrink-0">
                 {(displayLockedName || 'B').charAt(0).toUpperCase()}
@@ -262,10 +267,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <p className="text-[11px] text-slate-400 truncate">{displayLockedEmail}</p>
               </div>
             </div>
-            <span className="text-[10px] font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-400/30 px-2 py-0.5 rounded-full shrink-0">
-              Saved Account
+            <span className="text-[10px] font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-400/40 px-2.5 py-1 rounded-full shrink-0">
+              {isSigningIn ? 'Signing in...' : 'Tap to Login'}
             </span>
-          </div>
+          </button>
         )}
 
         {/* Invited by Referral Link Badge */}

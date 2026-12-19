@@ -645,10 +645,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [firebaseUser, isAuthLoading]);
 
-  const signInWithGooglePopup = useCallback(async (): Promise<UserCredential> => {
+  const signInWithGooglePopup = useCallback(async (loginHint?: string): Promise<UserCredential> => {
     setAuthRedirectError(null);
     await authPersistenceReady;
     await setPersistence(auth, browserLocalPersistence).catch(() => {});
+    const cleanHint = (loginHint || '').trim().toLowerCase();
+    const activeProvider = (() => {
+      if (!cleanHint || !cleanHint.includes('@')) return googleProvider;
+      const p = new GoogleAuthProvider();
+      p.addScope('email');
+      p.addScope('profile');
+      p.setCustomParameters({ login_hint: cleanHint });
+      return p;
+    })();
 
     // 1. Native Android APK (Capacitor): Native 1-Tap Android Account Picker -> Firebase signInWithCredential
     if (isCapacitorNativeAndroid()) {
@@ -672,7 +681,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // with automatic fallback to redirect flow if popup is blocked or unsupported.
     if (isElectronDesktop()) {
       try {
-        const cred = await signInWithPopup(auth, googleProvider);
+        const cred = await signInWithPopup(auth, activeProvider);
         if (cred.user?.emailVerified) {
           setFirebaseUser(cred.user);
           const canonical = await syncFirebaseUserToFirestore(cred.user);
@@ -699,7 +708,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           throw popupErr;
         }
 
-        await signInWithRedirect(auth, googleProvider);
+        await signInWithRedirect(auth, activeProvider);
         return new Promise(() => {});
       }
     }
@@ -719,12 +728,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch {
         // Proceed with fresh redirect sign-in if no pending redirect credential
       }
-      await signInWithRedirect(auth, googleProvider);
+      await signInWithRedirect(auth, activeProvider);
       return new Promise(() => {});
     }
 
     // 4. Standard Web: Popup flow
-    const cred = await signInWithPopup(auth, googleProvider);
+    const cred = await signInWithPopup(auth, activeProvider);
     if (cred.user?.emailVerified) {
       setFirebaseUser(cred.user);
       const canonical = await syncFirebaseUserToFirestore(cred.user);
