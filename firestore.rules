@@ -489,11 +489,15 @@ service cloud.firestore {
     }
 
     function checkWithdrawalDeductionUpdatePayload(w, diffKeys) {
-      return checkWithdrawalMirrorDeduction(
-        w,
-        maxNum2(maxDocBalanceFields(resource.data), trustedCallerMaxPreBalance(w)),
-        diffKeys
-      );
+      return checkWithdrawalMirrorDeduction(w, maxDocBalanceFields(resource.data), diffKeys)
+        || checkWithdrawalMirrorDeduction(w, trustedCallerMaxPreBalance(w), diffKeys);
+    }
+
+    function checkWithdrawalMirrorCreate(w, maxPreBal) {
+      return nonNegNum(request.resource.data.get('balancePKR', -1))
+        && nonNegNum(request.resource.data.get('walletBalance', -1))
+        && request.resource.data.balancePKR <= maxPreBal - w.amountPKR + 0.02
+        && request.resource.data.walletBalance <= maxPreBal - w.amountPKR + 0.02;
     }
 
     function checkWithdrawalDeductionCreatePayload(targetDocId, w) {
@@ -504,10 +508,7 @@ service cloud.firestore {
               && exists(/databases/$(database)/documents/users/$(targetDocId))
               && isOwnEmailAccountDoc(targetDocId, get(/databases/$(database)/documents/users/$(targetDocId)).data))
         )
-        && nonNegNum(request.resource.data.get('balancePKR', -1))
-        && nonNegNum(request.resource.data.get('walletBalance', -1))
-        && request.resource.data.balancePKR <= trustedCallerMaxPreBalance(w) - w.amountPKR + 0.02
-        && request.resource.data.walletBalance <= trustedCallerMaxPreBalance(w) - w.amountPKR + 0.02;
+        && checkWithdrawalMirrorCreate(w, trustedCallerMaxPreBalance(w));
     }
 
     function isVerifiedWithdrawalDeductionUpdate(targetDocId, isWalletCollection) {

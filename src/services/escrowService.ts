@@ -25,11 +25,11 @@ import {
 } from '../firebase';
 import { safeNum, safeStr } from '../utils/crypto';
 import {
-  buildDownwardBalanceUpdate,
+  buildSyncDownwardBalanceUpdate,
   getActiveLinkedUids,
   isCloudUserVerified,
-  readDocBalancePKR,
   resolveActiveCanonicalUid,
+  resolveAuthoritativeBalanceFromDocs,
 } from './firestoreService';
 import {
   AppNotification,
@@ -873,12 +873,15 @@ export async function createEscrowDeal(params: {
   }
 
   if (isWalletPay) {
-    const refs = [
+    const candidateRefs = [
       doc(db, 'userWallets', buyerCanonicalUid),
       doc(db, 'wallets', buyerCanonicalUid),
       doc(db, 'users', buyerCanonicalUid),
       doc(db, 'userAccounts', buyerCanonicalUid),
       doc(db, 'userAccounts', `usr_${buyerCanonicalUid}`),
+      ...(cleanBuyerEmail && cleanBuyerEmail !== buyerCanonicalUid
+        ? [doc(db, 'wallets', cleanBuyerEmail)]
+        : []),
       ...(buyerUid !== buyerCanonicalUid
         ? [
             doc(db, 'userWallets', buyerUid),
@@ -888,43 +891,40 @@ export async function createEscrowDeal(params: {
           ]
         : []),
     ];
+    const seenPaths = new Set<string>();
+    const refs = candidateRefs.filter((r) => {
+      if (seenPaths.has(r.path)) return false;
+      seenPaths.add(r.path);
+      return true;
+    });
     const snaps = await Promise.allSettled(refs.map((ref) => getDoc(ref)));
 
-    let maxBal = 0;
-    let found = false;
+    const existingDocsData: Record<string, unknown>[] = [];
     snaps.forEach((s) => {
       if (s.status === 'fulfilled' && s.value.exists()) {
-        const docData = s.value.data() as Record<string, unknown>;
-        const b = readDocBalancePKR(docData);
-        if (
-          b > 0 ||
-          typeof docData?.balancePKR === 'number' ||
-          typeof docData?.walletBalance === 'number' ||
-          typeof docData?.balance === 'number'
-        ) {
-          found = true;
-          if (b > maxBal) maxBal = b;
-        }
+        existingDocsData.push(s.value.data() as Record<string, unknown>);
       }
     });
 
-    if (!found || maxBal + 0.01 < breakdown.totalBuyerPaidPKR) {
+    const maxBal = resolveAuthoritativeBalanceFromDocs(existingDocsData).balancePKR;
+
+    if (existingDocsData.length === 0 || maxBal + 0.01 < breakdown.totalBuyerPaidPKR) {
       throw new Error(
         `Insufficient wallet balance. Need Rs. ${breakdown.totalBuyerPaidPKR.toFixed(2)} (includes 5% buyer escrow fee).`
       );
     }
 
+    const nextBal = Math.max(0, Math.round((maxBal - breakdown.totalBuyerPaidPKR) * 100) / 100);
+
     snaps.forEach((s, idx) => {
       if (s.status === 'fulfilled' && s.value.exists()) {
         const docData = s.value.data() as Record<string, unknown>;
-        if (readDocBalancePKR(docData) + 0.01 >= breakdown.totalBuyerPaidPKR) {
-          const upd = buildDownwardBalanceUpdate(docData, breakdown.totalBuyerPaidPKR, {
-            lastEscrowDealId: dealId,
-            updatedAt: serverTimestamp(),
-          });
-          if (upd) {
-            batch.update(refs[idx], upd);
-          }
+        const upd = buildSyncDownwardBalanceUpdate(docData, nextBal, {
+          lastEscrowDealId: dealId,
+          updatedAt: serverTimestamp(),
+        });
+        if (upd) {
+          batch.update(refs[idx], upd);
         }
       }
     });
@@ -1301,12 +1301,15 @@ export async function payAwaitingEscrowDeal(params: {
   }
 
   if (isWalletPay) {
-    const refs = [
+    const candidateRefs = [
       doc(db, 'userWallets', buyerCanonicalUid),
       doc(db, 'wallets', buyerCanonicalUid),
       doc(db, 'users', buyerCanonicalUid),
       doc(db, 'userAccounts', buyerCanonicalUid),
       doc(db, 'userAccounts', `usr_${buyerCanonicalUid}`),
+      ...(cleanBuyerEmail && cleanBuyerEmail !== buyerCanonicalUid
+        ? [doc(db, 'wallets', cleanBuyerEmail)]
+        : []),
       ...(buyerUid !== buyerCanonicalUid
         ? [
             doc(db, 'userWallets', buyerUid),
@@ -1316,43 +1319,40 @@ export async function payAwaitingEscrowDeal(params: {
           ]
         : []),
     ];
+    const seenPaths = new Set<string>();
+    const refs = candidateRefs.filter((r) => {
+      if (seenPaths.has(r.path)) return false;
+      seenPaths.add(r.path);
+      return true;
+    });
     const snaps = await Promise.allSettled(refs.map((ref) => getDoc(ref)));
 
-    let maxBal = 0;
-    let found = false;
+    const existingDocsData: Record<string, unknown>[] = [];
     snaps.forEach((s) => {
       if (s.status === 'fulfilled' && s.value.exists()) {
-        const docData = s.value.data() as Record<string, unknown>;
-        const b = readDocBalancePKR(docData);
-        if (
-          b > 0 ||
-          typeof docData?.balancePKR === 'number' ||
-          typeof docData?.walletBalance === 'number' ||
-          typeof docData?.balance === 'number'
-        ) {
-          found = true;
-          if (b > maxBal) maxBal = b;
-        }
+        existingDocsData.push(s.value.data() as Record<string, unknown>);
       }
     });
 
-    if (!found || maxBal + 0.01 < totalPayable) {
+    const maxBal = resolveAuthoritativeBalanceFromDocs(existingDocsData).balancePKR;
+
+    if (existingDocsData.length === 0 || maxBal + 0.01 < totalPayable) {
       throw new Error(
         `Insufficient wallet balance. Need Rs. ${totalPayable.toFixed(2)}.`
       );
     }
 
+    const nextBal = Math.max(0, Math.round((maxBal - totalPayable) * 100) / 100);
+
     snaps.forEach((s, idx) => {
       if (s.status === 'fulfilled' && s.value.exists()) {
         const docData = s.value.data() as Record<string, unknown>;
-        if (readDocBalancePKR(docData) + 0.01 >= totalPayable) {
-          const upd = buildDownwardBalanceUpdate(docData, totalPayable, {
-            lastEscrowDealId: params.deal.id,
-            updatedAt: serverTimestamp(),
-          });
-          if (upd) {
-            batch.update(refs[idx], upd);
-          }
+        const upd = buildSyncDownwardBalanceUpdate(docData, nextBal, {
+          lastEscrowDealId: params.deal.id,
+          updatedAt: serverTimestamp(),
+        });
+        if (upd) {
+          batch.update(refs[idx], upd);
         }
       }
     });

@@ -649,8 +649,8 @@ export const App: React.FC = () => {
     clearToast: clearEarnToast,
   } = earn;
   useEffect(() => {
-    syncWithClientCampaigns(promote.campaigns);
-  }, [promote.campaigns, syncWithClientCampaigns]);
+    syncWithClientCampaigns(promote.campaigns, userWalletDeposits);
+  }, [promote.campaigns, userWalletDeposits, syncWithClientCampaigns]);
 
   // Surface hook toasts through unified toast banner
   useEffect(() => {

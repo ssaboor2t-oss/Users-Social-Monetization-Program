@@ -68,15 +68,19 @@ export const WithdrawalModal: React.FC<WithdrawalModalProps> = ({
     isPromoActive && Number.isFinite(parsedAmt) && parsedAmt >= promo10kThresholdPKR;
 
   const handleSubmit = async () => {
-    const amount = parseFloat(amountInput);
-    if (Number.isNaN(amount) || amount < MASTER_MIN_WITHDRAWAL_PKR) {
+    if (submitting) return;
+    const rawAmount = parseFloat(amountInput);
+    const amount = Math.round(rawAmount * 100) / 100;
+    const maxAllowed = Math.round(availableBalance * 100) / 100;
+    if (Number.isNaN(rawAmount) || amount < MASTER_MIN_WITHDRAWAL_PKR) {
       setErrorText('Minimum withdrawal Rs. 100 PKR hai.');
       return;
     }
-    if (amount > availableBalance) {
+    if (amount > maxAllowed + 0.001) {
       setErrorText('Wallet mein kaafi balance nahi hai.');
       return;
     }
+    const finalAmount = Math.min(amount, maxAllowed);
     if (!accountNumber.trim() || accountNumber.trim().length < (isBankSelected ? 8 : 4)) {
       setErrorText(
         isBankSelected
@@ -92,7 +96,7 @@ export const WithdrawalModal: React.FC<WithdrawalModalProps> = ({
     setSubmitting(true);
     try {
       await onConfirmWithdrawal(
-        amount,
+        finalAmount,
         selectedMethod,
         accountNumber,
         accountTitle,

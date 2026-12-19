@@ -62,6 +62,39 @@ function parseBalanceValue(val: unknown): number {
   return 0;
 }
 
+export function parseDocUpdatedMs(raw?: Record<string, unknown> | null): number {
+  if (!raw) return 0;
+  const updatedRaw = raw.updatedAt as
+    | { toMillis?: () => number; seconds?: number }
+    | string
+    | number
+    | undefined;
+  if (updatedRaw && typeof updatedRaw === 'object') {
+    if (typeof updatedRaw.toMillis === 'function') return updatedRaw.toMillis();
+    if (typeof updatedRaw.seconds === 'number') return updatedRaw.seconds * 1000;
+  } else if (typeof updatedRaw === 'string') {
+    const parsed = Date.parse(updatedRaw);
+    if (Number.isFinite(parsed)) return parsed;
+  } else if (typeof updatedRaw === 'number' && Number.isFinite(updatedRaw)) {
+    return updatedRaw;
+  }
+  return 0;
+}
+
+export function parseAnyTimestampMs(val: unknown): number {
+  if (val && typeof val === 'object') {
+    const obj = val as { toMillis?: () => number; seconds?: number };
+    if (typeof obj.toMillis === 'function') return obj.toMillis();
+    if (typeof obj.seconds === 'number') return obj.seconds * 1000;
+  } else if (typeof val === 'string') {
+    const parsed = Date.parse(val);
+    if (Number.isFinite(parsed)) return parsed;
+  } else if (typeof val === 'number' && Number.isFinite(val)) {
+    return val;
+  }
+  return 0;
+}
+
 export function readDocBalancePKR(docData?: Record<string, unknown> | null): number {
   if (!docData) return 0;
   return Math.max(
@@ -75,6 +108,82 @@ export function readDocBalancePKR(docData?: Record<string, unknown> | null): num
     parseBalanceValue(docData.availableBalance),
     parseBalanceValue(docData.currentBalance)
   );
+}
+
+/**
+ * Returns a reliable balance/unlock modification timestamp for a user/wallet doc.
+ * Filters out freshly auto-created 0-balance docs and routine login/presence pings
+ * (`lastLoginAt`/`lastActiveAt` written alongside `updatedAt`) so Admin adjustments
+ * (both upward and downward) and real spends always win over stale mirrors.
+ */
+export function getTrustedBalanceUpdateMs(raw?: Record<string, unknown> | null): number {
+  if (!raw) return 0;
+  const explicitBalMs = parseAnyTimestampMs(
+    raw.balanceUpdatedAt ??
+      raw.walletUpdatedAt ??
+      raw.lastBalanceUpdateAt ??
+      raw.adminAdjustedAt ??
+      raw.adminUpdatedAt
+  );
+  if (explicitBalMs > 0) return explicitBalMs;
+
+  const updatedMs = parseDocUpdatedMs(raw);
+  if (updatedMs <= 0) return 0;
+
+  const hasTxMarker = Boolean(
+    raw.lastWithdrawalId ||
+      raw.lastAutoTaskSubmissionId ||
+      raw.lastCampaignId ||
+      raw.lastEscrowDealId ||
+      raw.lastAuctionBidId ||
+      raw.lastVoucherAuctionId ||
+      raw.mergedFromShadowUid
+  );
+  if (hasTxMarker) return updatedMs;
+
+  const bal = readDocBalancePKR(raw);
+  const createdMs = parseAnyTimestampMs(raw.createdAt);
+  if (bal <= 0 && createdMs > 0 && Math.abs(updatedMs - createdMs) <= 3000) {
+    return 0;
+  }
+
+  const lastLoginMs = parseAnyTimestampMs(raw.lastLoginAt);
+  const lastActiveMs = parseAnyTimestampMs(raw.lastActiveAt);
+  const latestPresenceMs = Math.max(lastLoginMs, lastActiveMs);
+  if (latestPresenceMs > 0 && Math.abs(updatedMs - latestPresenceMs) <= 3000) {
+    return 0;
+  }
+
+  return updatedMs;
+}
+
+export function resolveAuthoritativeBalanceFromDocs(
+  docs: Array<Record<string, unknown> | null | undefined>
+): { balancePKR: number; updatedMs: number } {
+  const entries = docs
+    .filter((d): d is Record<string, unknown> => Boolean(d))
+    .map((d) => ({
+      bal: readDocBalancePKR(d),
+      ts: getTrustedBalanceUpdateMs(d),
+    }));
+
+  if (entries.length === 0) {
+    return { balancePKR: 0, updatedMs: 0 };
+  }
+
+  const maxTs = Math.max(...entries.map((e) => e.ts));
+  if (maxTs > 0) {
+    const latestCohort = entries.filter((e) => e.ts >= maxTs - 800);
+    return {
+      balancePKR: Math.max(0, ...latestCohort.map((e) => e.bal)),
+      updatedMs: maxTs,
+    };
+  }
+
+  return {
+    balancePKR: Math.max(0, ...entries.map((e) => e.bal)),
+    updatedMs: 0,
+  };
 }
 
 export function buildDownwardBalanceUpdate(
@@ -120,6 +229,37 @@ export function buildDownwardBalanceUpdate(
   }
 
   return hasDeduction ? upd : null;
+}
+
+export function buildSyncDownwardBalanceUpdate(
+  docData: Record<string, unknown> | undefined | null,
+  targetNextBalance: number,
+  extraFields: Record<string, unknown> = {}
+): Record<string, unknown> | null {
+  if (!docData) return null;
+  const safeTarget = Math.max(0, Math.round(targetNextBalance * 100) / 100);
+  const upd: Record<string, unknown> = { ...extraFields };
+  let hasChange = false;
+  const balanceKeys = [
+    'balancePKR',
+    'walletBalance',
+    'walletBalancePKR',
+    'availableBalancePKR',
+    'balance',
+    'balancePkr',
+    'availableBalance',
+    'currentBalance',
+  ] as const;
+
+  for (const key of balanceKeys) {
+    const rawVal = docData[key];
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > safeTarget) {
+      upd[key] = safeTarget;
+      hasChange = true;
+    }
+  }
+
+  return hasChange ? upd : null;
 }
 
 function readActiveAdminRoleDoc(docData?: Record<string, unknown> | null): string | null {
@@ -236,12 +376,14 @@ export interface FsUserAccount {
   emailVerified: boolean;
   isSuspended: boolean;
   balancePKR?: number;
+  balanceUpdatedMs?: number;
   freeMonetizationEnabled?: boolean;
   freePackageLimit?: number;
   totalSpentPKR?: number;
   isBuyer?: boolean;
   hasPurchasedMin200Package?: boolean;
   withdrawUnlocked?: boolean;
+  unlockUpdatedMs?: number;
   lastLoginAt: string;
 }
 
@@ -259,6 +401,7 @@ export interface FsUserWallet {
   referredByCode?: string;
   referredByUid?: string;
   balancePKR: number;
+  balanceUpdatedMs?: number;
   pendingEarningsPKR: number;
   totalEarnedPKR: number;
   approvedTasksCount: number;
@@ -276,6 +419,7 @@ export interface FsUserWallet {
   totalFinesDeductedPKR: number;
   hasPurchasedMin200Package: boolean;
   withdrawUnlocked?: boolean;
+  unlockUpdatedMs?: number;
   referredUsersCount: number;
   referredBuyersCount: number;
   goldenCardTier: 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
@@ -1278,11 +1422,13 @@ export async function createCampaignInFirestore(
         if (isWalletPayment) {
           const deductAmount = Math.round(campaign.totalPayablePKR * 100) / 100;
           const authMirrorUid = auth.currentUser?.uid;
-          const mirrorRefs = [
+          const cleanClientEmail = (campaign.clientEmail || auth.currentUser?.email || '').trim().toLowerCase();
+          const candidateMirrorRefs = [
             doc(db, 'wallets', uid),
             doc(db, 'users', uid),
             doc(db, 'userAccounts', uid),
             doc(db, 'userAccounts', `usr_${uid}`),
+            ...(cleanClientEmail && cleanClientEmail !== uid ? [doc(db, 'wallets', cleanClientEmail)] : []),
             ...(authMirrorUid && authMirrorUid !== uid
               ? [
                   doc(db, 'userWallets', authMirrorUid),
@@ -1292,17 +1438,24 @@ export async function createCampaignInFirestore(
                 ]
               : []),
           ];
+          const seenPaths = new Set<string>([walletRef.path]);
+          const mirrorRefs = candidateMirrorRefs.filter((r) => {
+            if (seenPaths.has(r.path)) return false;
+            seenPaths.add(r.path);
+            return true;
+          });
           const mirrorSnaps = await Promise.all(
             mirrorRefs.map((ref) => getDoc(ref).catch(() => null))
           );
 
-          let maxAvailable = readDocBalancePKR(walletData as Record<string, unknown>);
-          mirrorSnaps.forEach((snap) => {
-            if (snap && snap.exists()) {
-              const mBal = readDocBalancePKR(snap.data() as Record<string, unknown>);
-              if (mBal > maxAvailable) maxAvailable = mBal;
-            }
-          });
+          const existingMirrorDatas = mirrorSnaps
+            .map((s) => (s && s.exists() ? (s.data() as Record<string, unknown>) : null))
+            .filter((d): d is Record<string, unknown> => Boolean(d));
+          const authoritative = resolveAuthoritativeBalanceFromDocs([
+            walletSnap.exists() ? (walletData as Record<string, unknown>) : null,
+            ...existingMirrorDatas,
+          ]);
+          const maxAvailable = authoritative.balancePKR;
 
           if (maxAvailable + 0.001 < deductAmount) {
             throw new Error(
@@ -1310,9 +1463,11 @@ export async function createCampaignInFirestore(
             );
           }
 
-          const primaryWalletUpd = buildDownwardBalanceUpdate(
+          const nextBalance = Math.max(0, Math.round((maxAvailable - deductAmount) * 100) / 100);
+
+          const primaryWalletUpd = buildSyncDownwardBalanceUpdate(
             walletData as Record<string, unknown>,
-            deductAmount,
+            nextBalance,
             {}
           );
           if (primaryWalletUpd) {
@@ -1322,14 +1477,12 @@ export async function createCampaignInFirestore(
           mirrorSnaps.forEach((snap, idx) => {
             if (!snap || !snap.exists()) return;
             const docData = snap.data() as Record<string, unknown>;
-            if (readDocBalancePKR(docData) >= deductAmount - 0.001) {
-              const upd = buildDownwardBalanceUpdate(docData, deductAmount, {
-                lastCampaignId: safeDocId,
-                updatedAt: serverTimestamp(),
-              });
-              if (upd) {
-                batch.update(mirrorRefs[idx], upd);
-              }
+            const upd = buildSyncDownwardBalanceUpdate(docData, nextBalance, {
+              lastCampaignId: safeDocId,
+              updatedAt: serverTimestamp(),
+            });
+            if (upd) {
+              batch.update(mirrorRefs[idx], upd);
             }
           });
         }
@@ -2175,21 +2328,36 @@ export function observeUserWallet(
         todayCompletedTotal = safeNum(raw.todayCompletedTasks, 0);
       }
 
-      const mergedBalancePKR = Math.max(
-        0,
-        readDocBalancePKR(primaryRaw),
-        readDocBalancePKR(legacyRaw),
-        readDocBalancePKR(emailLegacyRaw),
-        readDocBalancePKR(authPrimaryRaw),
-        readDocBalancePKR(authLegacyRaw)
-      );
+      const { balancePKR: mergedBalancePKR, updatedMs: balanceUpdatedMs } =
+        resolveAuthoritativeBalanceFromDocs([
+          primaryRaw,
+          authPrimaryRaw,
+          legacyRaw,
+          authLegacyRaw,
+          emailLegacyRaw,
+        ]);
 
-      const primaryUnlock = evaluateWithdrawUnlockFromDoc(primaryRaw);
-      const secondaryUnlock =
-        evaluateWithdrawUnlockFromDoc(legacyRaw) ??
-        evaluateWithdrawUnlockFromDoc(emailLegacyRaw) ??
-        evaluateWithdrawUnlockFromDoc(authPrimaryRaw);
-      const resolvedUnlock = primaryUnlock !== undefined ? primaryUnlock : secondaryUnlock;
+      const walletFlagCandidates = [primaryRaw, authPrimaryRaw, legacyRaw, emailLegacyRaw, authLegacyRaw]
+        .map((d) => ({
+          flag: evaluateWithdrawUnlockFromDoc(d),
+          ts: getTrustedBalanceUpdateMs(d),
+        }))
+        .filter((x) => x.flag !== undefined);
+
+      let resolvedUnlock: boolean | undefined = undefined;
+      let unlockUpdatedMs = 0;
+      if (walletFlagCandidates.length > 0) {
+        const maxFlagTs = Math.max(...walletFlagCandidates.map((x) => x.ts));
+        unlockUpdatedMs = maxFlagTs;
+        if (maxFlagTs > 0) {
+          const newestCohort = walletFlagCandidates.filter((x) => x.ts >= maxFlagTs - 800);
+          if (newestCohort.some((x) => x.flag === false)) resolvedUnlock = false;
+          else if (newestCohort.some((x) => x.flag === true)) resolvedUnlock = true;
+        } else {
+          if (walletFlagCandidates.some((x) => x.flag === false)) resolvedUnlock = false;
+          else if (walletFlagCandidates.some((x) => x.flag === true)) resolvedUnlock = true;
+        }
+      }
 
       onData({
         id: ownerUid,
@@ -2205,6 +2373,7 @@ export function observeUserWallet(
         referredByCode: typeof raw.referredByCode === 'string' ? raw.referredByCode : undefined,
         referredByUid: typeof raw.referredByUid === 'string' ? raw.referredByUid : undefined,
         balancePKR: mergedBalancePKR,
+        balanceUpdatedMs,
         pendingEarningsPKR: Math.max(
           0,
           safeNum(primaryRaw?.pendingEarningsPKR, 0),
@@ -2236,6 +2405,7 @@ export function observeUserWallet(
         totalFinesDeductedPKR: safeNum(raw.totalFinesDeductedPKR, 0),
         hasPurchasedMin200Package: resolvedUnlock === true,
         withdrawUnlocked: resolvedUnlock,
+        unlockUpdatedMs,
         referredUsersCount: Math.max(
           0,
           Math.floor(safeNum(raw.referredUsersCount, safeNum(raw.totalReferralsCount, 0)))
@@ -2385,39 +2555,6 @@ interface DocBlockSignal {
   updatedMs: number;
 }
 
-function parseDocUpdatedMs(raw?: Record<string, unknown> | null): number {
-  if (!raw) return 0;
-  const updatedRaw = raw.updatedAt as
-    | { toMillis?: () => number; seconds?: number }
-    | string
-    | number
-    | undefined;
-  if (updatedRaw && typeof updatedRaw === 'object') {
-    if (typeof updatedRaw.toMillis === 'function') return updatedRaw.toMillis();
-    if (typeof updatedRaw.seconds === 'number') return updatedRaw.seconds * 1000;
-  } else if (typeof updatedRaw === 'string') {
-    const parsed = Date.parse(updatedRaw);
-    if (Number.isFinite(parsed)) return parsed;
-  } else if (typeof updatedRaw === 'number' && Number.isFinite(updatedRaw)) {
-    return updatedRaw;
-  }
-  return 0;
-}
-
-function parseAnyTimestampMs(val: unknown): number {
-  if (val && typeof val === 'object') {
-    const obj = val as { toMillis?: () => number; seconds?: number };
-    if (typeof obj.toMillis === 'function') return obj.toMillis();
-    if (typeof obj.seconds === 'number') return obj.seconds * 1000;
-  } else if (typeof val === 'string') {
-    const parsed = Date.parse(val);
-    if (Number.isFinite(parsed)) return parsed;
-  } else if (typeof val === 'number' && Number.isFinite(val)) {
-    return val;
-  }
-  return 0;
-}
-
 function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal {
   if (!raw) {
     return {
@@ -2472,13 +2609,7 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
 
 export function evaluateWithdrawUnlockFromDoc(raw?: Record<string, unknown> | null): boolean | undefined {
   if (!raw) return undefined;
-  const hasAnyFlag =
-    raw.withdrawUnlocked !== undefined ||
-    raw.isWithdrawUnlocked !== undefined ||
-    raw.trackAUnlocked !== undefined ||
-    raw.hasPurchasedMin200Package !== undefined;
-  if (!hasAnyFlag) return undefined;
-  // Respect explicit Admin uncheck (`false`) even if another legacy field still reads true
+  // Explicit Admin uncheck (`false`) takes highest precedence even if a legacy boolean still reads true
   if (
     raw.withdrawUnlocked === false ||
     raw.isWithdrawUnlocked === false ||
@@ -2494,7 +2625,8 @@ export function evaluateWithdrawUnlockFromDoc(raw?: Record<string, unknown> | nu
   ) {
     return true;
   }
-  return false;
+  // Ignore default initial `hasPurchasedMin200Package: false` on wallets when no explicit Admin unlock/lock flag is set
+  return undefined;
 }
 
 export function resolveCombinedWithdrawUnlock(
@@ -2506,13 +2638,13 @@ export function resolveCombinedWithdrawUnlock(
   if (uFlag === undefined && aFlag === undefined) return undefined;
   if (uFlag !== undefined && aFlag === undefined) return uFlag;
   if (uFlag === undefined && aFlag !== undefined) return aFlag;
-  const uMs = parseDocUpdatedMs(userDoc);
-  const aMs = parseDocUpdatedMs(accDoc);
   if (uFlag === false && aFlag === false) return false;
   if (uFlag === true && aFlag === true) return true;
-  // On conflict, prefer newest timestamp; on tie, respect explicit lock (false)
-  if (uMs > aMs) return uFlag;
-  if (aMs > uMs) return aFlag;
+  const uMs = getTrustedBalanceUpdateMs(userDoc) || parseDocUpdatedMs(userDoc);
+  const aMs = getTrustedBalanceUpdateMs(accDoc) || parseDocUpdatedMs(accDoc);
+  // On conflict, prefer newest non-login update; on tie, respect explicit lock (false)
+  if (uMs > aMs + 800) return uFlag;
+  if (aMs > uMs + 800) return aFlag;
   return false;
 }
 
@@ -3616,6 +3748,7 @@ export async function syncAndMergeCanonicalUserAccount(
     .trim()
     .slice(0, 1000);
 
+  const canonResolvedBal = resolveAuthoritativeBalanceFromDocs([canonWallet, canonUser, canonAcc]);
   const canonWalletBal = readDocBalancePKR(canonWallet);
   const canonUserBal = readDocBalancePKR(canonUser);
   const canonAccBal = readDocBalancePKR(canonAcc);
@@ -3627,7 +3760,7 @@ export async function syncAndMergeCanonicalUserAccount(
       email: safeEmail,
       name: bestName,
       phone: bestPhone,
-      walletBalancePKR: Math.max(canonWalletBal, canonUserBal, resolution.bestBalancePKR),
+      walletBalancePKR: canonResolvedBal.balancePKR || resolution.bestBalancePKR,
       isBlocked: true,
       mergedShadowCount: 0,
       linkedUids: allLinkedUids,
@@ -3663,7 +3796,7 @@ export async function syncAndMergeCanonicalUserAccount(
       email: safeEmail,
       name: bestName,
       phone: bestPhone,
-      walletBalancePKR: Math.max(canonWalletBal, canonUserBal, canonAccBal, resolution.bestBalancePKR),
+      walletBalancePKR: canonResolvedBal.balancePKR || resolution.bestBalancePKR,
       isBlocked: false,
       mergedShadowCount: 0,
       linkedUids: allLinkedUids,
@@ -3700,7 +3833,12 @@ export async function syncAndMergeCanonicalUserAccount(
   const nextCanonUserBal = Math.round((canonUserBal + transferBalancePKR) * 100) / 100;
   const nextCanonAccBal = Math.round((canonAccBal + transferBalancePKR) * 100) / 100;
   const nextCanonVoucherBal = Math.round((canonVoucherBal + transferVoucherPKR) * 100) / 100;
-  const effectiveCanonBal = Math.max(nextCanonWalletBal, nextCanonUserBal, nextCanonAccBal, resolution.bestBalancePKR, transferBalancePKR);
+  const effectiveCanonBal =
+    transferBalancePKR > 0
+      ? Math.max(nextCanonWalletBal, nextCanonUserBal, nextCanonAccBal, transferBalancePKR)
+      : canonResolvedBal.updatedMs > 0
+        ? canonResolvedBal.balancePKR
+        : Math.max(canonResolvedBal.balancePKR, resolution.bestBalancePKR);
 
   const emailPrefix = safeEmail.includes('@') ? safeEmail.split('@')[0]?.toLowerCase() || '' : '';
   const shouldUpgradeName = (existingRaw?: unknown): boolean => {
@@ -3770,7 +3908,6 @@ export async function syncAndMergeCanonicalUserAccount(
       emailVerified: true,
       lastLoginAt: serverTimestamp(),
       lastActiveAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     };
     if (!safeStr(canonUser.referralCode).trim()) {
       userPatch.referralCode = defaultReferralCode;
@@ -3806,6 +3943,7 @@ export async function syncAndMergeCanonicalUserAccount(
     }
     if (transferShadowId && transferBalancePKR > 0) {
       userPatch.mergedFromShadowUid = transferShadowId;
+      userPatch.updatedAt = serverTimestamp();
     }
     batch.update(userRef, userPatch);
   }
@@ -3857,7 +3995,6 @@ export async function syncAndMergeCanonicalUserAccount(
       emailVerified: true,
       lastLoginAt,
       lastActiveAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     };
     if (!safeStr(canonAcc.referralCode).trim()) {
       accPatch.referralCode = defaultReferralCode;
@@ -3890,6 +4027,7 @@ export async function syncAndMergeCanonicalUserAccount(
     }
     if (transferShadowId && transferBalancePKR > 0) {
       accPatch.mergedFromShadowUid = transferShadowId;
+      accPatch.updatedAt = serverTimestamp();
     }
     batch.update(accRef, accPatch);
   }
@@ -4177,6 +4315,17 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
         userRaw?.isOwner === true || accRaw?.isOwner === true ? 'owner' : undefined,
         userRaw?.isAdmin === true || accRaw?.isAdmin === true ? 'admin' : undefined
       );
+      const { balancePKR: resolvedBalancePKR, updatedMs: balanceUpdatedMs } =
+        resolveAuthoritativeBalanceFromDocs([userRaw, accRaw, authUserRaw, authAccRaw]);
+      const resolvedUnlock = resolveCombinedWithdrawUnlock(
+        userRaw || authUserRaw,
+        accRaw || authAccRaw
+      );
+      const unlockUpdatedMs = Math.max(
+        getTrustedBalanceUpdateMs(userRaw || authUserRaw),
+        getTrustedBalanceUpdateMs(accRaw || authAccRaw)
+      );
+
       onData({
         id: ownerUid,
         ownerUid: safeStr(primary.ownerUid || secondary.ownerUid, ownerUid),
@@ -4188,13 +4337,8 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
         authProvider: safeStr(primary.authProvider || secondary.authProvider, 'google'),
         emailVerified: Boolean(primary.emailVerified || secondary.emailVerified),
         isSuspended: blockResolution.isBlocked,
-        balancePKR: Math.max(
-          0,
-          readDocBalancePKR(userRaw),
-          readDocBalancePKR(accRaw),
-          readDocBalancePKR(authUserRaw),
-          readDocBalancePKR(authAccRaw)
-        ),
+        balancePKR: resolvedBalancePKR,
+        balanceUpdatedMs,
         freeMonetizationEnabled: freeEnabled,
         freePackageLimit: rawLimit,
         totalSpentPKR: Math.max(
@@ -4209,8 +4353,9 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
           Boolean(accRaw?.isBuyer) ||
           Boolean(authUserRaw?.isBuyer) ||
           Boolean(authAccRaw?.isBuyer),
-        hasPurchasedMin200Package: resolveCombinedWithdrawUnlock(userRaw || authUserRaw, accRaw || authAccRaw),
-        withdrawUnlocked: resolveCombinedWithdrawUnlock(userRaw || authUserRaw, accRaw || authAccRaw),
+        hasPurchasedMin200Package: resolvedUnlock,
+        withdrawUnlocked: resolvedUnlock,
+        unlockUpdatedMs,
         lastLoginAt: safeStr(primary.lastLoginAt || secondary.lastLoginAt),
       });
     };
@@ -5124,6 +5269,37 @@ export async function updateUserKycProfileInFirestore(params: {
   }
 }
 
+function payoutStatusRank(status: string): number {
+  const s = (status || '').toLowerCase().trim();
+  if (
+    s === 'paid' ||
+    s === 'completed' ||
+    s === 'approved' ||
+    s === 'rejected' ||
+    s === 'cancelled' ||
+    s === 'declined' ||
+    s === 'failed'
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+function pickBestPayoutStatus(raw: Record<string, unknown>): string {
+  const candidates = [raw.status, raw.payoutStatus, raw.state, raw.statusUpper]
+    .map((v) => safeStr(v).trim())
+    .filter(Boolean);
+  if (candidates.length === 0) return 'Pending';
+  const terminal = candidates.find((c) => payoutStatusRank(c) >= 2);
+  return terminal || candidates[0];
+}
+
+function getPayoutSortSeconds(p: FsPayout): number {
+  if (p.createdAt?.seconds) return p.createdAt.seconds;
+  if (p.updatedAt?.seconds) return p.updatedAt.seconds;
+  return Math.floor(Date.now() / 1000) + 5;
+}
+
 function mapRawPayoutDoc(id: string, raw: Record<string, unknown>): FsPayout {
   const rawReason = safeStr(
     raw.rejectionReason || raw.rejectReason || raw.reason || raw.adminNote || ''
@@ -5138,20 +5314,12 @@ function mapRawPayoutDoc(id: string, raw: Record<string, unknown>): FsPayout {
     paymentMethod: safeStr(raw.paymentMethod || raw.method),
     accountTitle: safeStr(raw.accountTitle),
     accountNumber: safeStr(raw.accountNumber),
-    status: safeStr(raw.status, 'Pending'),
+    status: pickBestPayoutStatus(raw),
     userNotice: typeof raw.userNotice === 'string' ? raw.userNotice : undefined,
     rejectionReason: rawReason || undefined,
     createdAt: (raw.createdAt as Timestamp | null) ?? null,
     updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
   };
-}
-
-function payoutStatusRank(status: string): number {
-  const s = (status || '').toLowerCase().trim();
-  if (s === 'paid' || s === 'completed' || s === 'approved' || s === 'rejected' || s === 'cancelled') {
-    return 2;
-  }
-  return 1;
 }
 
 function mergePayoutRecord(byId: Map<string, FsPayout>, candidate: FsPayout): void {
@@ -5208,7 +5376,7 @@ export async function fetchUserPayoutsOnce(
   });
 
   return Array.from(byId.values()).sort(
-    (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
+    (a, b) => getPayoutSortSeconds(b) - getPayoutSortSeconds(a)
   );
 }
 
@@ -5233,7 +5401,7 @@ export function observeUserWithdrawals(
       bucket.forEach((rec) => mergePayoutRecord(combined, rec));
     });
     const sorted = Array.from(combined.values()).sort(
-      (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
+      (a, b) => getPayoutSortSeconds(b) - getPayoutSortSeconds(a)
     );
     onData(sorted);
   };
@@ -5414,7 +5582,7 @@ export async function createPayoutRequestInFirestore(params: {
       const snaps = await Promise.all(allBalanceRefs.map((ref) => transaction.get(ref)));
 
       let foundAnyBalanceDoc = false;
-      let currentBalance = 0;
+      const existingDocsData: Record<string, unknown>[] = [];
       const snapByPath = new Map<string, (typeof snaps)[number]>();
 
       allBalanceRefs.forEach((ref, idx) => {
@@ -5435,10 +5603,12 @@ export async function createPayoutRequestInFirestore(params: {
             typeof docData?.currentBalance === 'number'
           ) {
             foundAnyBalanceDoc = true;
-            if (bal > currentBalance) currentBalance = bal;
+            existingDocsData.push(docData);
           }
         }
       });
+
+      const currentBalance = resolveAuthoritativeBalanceFromDocs(existingDocsData).balancePKR;
 
       if (!foundAnyBalanceDoc || currentBalance + 0.001 < safeAmount) {
         throw new Error(

@@ -18,9 +18,9 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, authPersistenceReady, db, ensureFirebaseAuth, googleProvider } from '../firebase';
 import {
   clearCanonicalSessionMapping,
-  readDocBalancePKR,
   resetUserAccountsPermissionCache,
   resolveActiveCanonicalUid,
+  resolveAuthoritativeBalanceFromDocs,
   resolveBestRealUserName,
   setCanonicalSessionMapping,
   syncAndMergeCanonicalUserAccount,
@@ -351,17 +351,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const emitCanonical = () => {
       if (cancelled || !hasAnySnapshot) return;
       if (!uRaw && !aRaw && !wRaw && !lwRaw && !authURaw && !authARaw && !authWRaw && !authLwRaw && !emailLwRaw) return;
-      const maxBal = Math.max(
-        readDocBalancePKR(uRaw),
-        readDocBalancePKR(aRaw),
-        readDocBalancePKR(wRaw),
-        readDocBalancePKR(lwRaw),
-        readDocBalancePKR(authURaw),
-        readDocBalancePKR(authARaw),
-        readDocBalancePKR(authWRaw),
-        readDocBalancePKR(authLwRaw),
-        readDocBalancePKR(emailLwRaw)
-      );
+      const { balancePKR: maxBal } = resolveAuthoritativeBalanceFromDocs([
+        uRaw,
+        aRaw,
+        wRaw,
+        lwRaw,
+        authURaw,
+        authARaw,
+        authWRaw,
+        authLwRaw,
+        emailLwRaw,
+      ]);
 
       const stored = storage.getUser();
       const backendSess = storage.getBackendAuthSession();

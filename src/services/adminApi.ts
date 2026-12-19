@@ -24,11 +24,12 @@ import {
   fetchActiveFeedCampaignsOnce,
   fetchPricingCatalogOnce,
   fetchUserPayoutsOnce,
+  getTrustedBalanceUpdateMs,
   isCloudUserVerified,
   isPlaceholderUserName,
   logOtpCodeToFirestore,
-  readDocBalancePKR,
   resolveActiveCanonicalUid,
+  resolveAuthoritativeBalanceFromDocs,
   resolveBestRealUserName,
   resolveCombinedWithdrawUnlock,
   resolveHighestValueCanonicalAccount,
@@ -1299,16 +1300,15 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
       const authLwData = readData(authLwRes);
       const emailLwData = readData(emailLwRes);
 
-      const maxBal = Math.max(
-        0,
-        readDocBalancePKR(wData),
-        readDocBalancePKR(lwData),
-        readDocBalancePKR(uData),
-        readDocBalancePKR(aData),
-        readDocBalancePKR(authWData),
-        readDocBalancePKR(authLwData),
-        readDocBalancePKR(emailLwData)
-      );
+      const { balancePKR: maxBal } = resolveAuthoritativeBalanceFromDocs([
+        wData,
+        lwData,
+        uData,
+        aData,
+        authWData,
+        authLwData,
+        emailLwData,
+      ]);
       return { uid: targetUid, wData, lwData, uData, aData, authWData, emailLwData, maxBal };
     };
 
@@ -1393,8 +1393,18 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
             (uData as Record<string, unknown> | undefined) || undefined,
             (aData as Record<string, unknown> | undefined) || undefined
           );
-          if (wFlag === false || accFlag === false) return false;
-          return Boolean(wFlag === true || accFlag === true);
+          if (wFlag === undefined && accFlag === undefined) return false;
+          if (wFlag === undefined) return accFlag === true;
+          if (accFlag === undefined) return wFlag === true;
+          if (wFlag === accFlag) return wFlag === true;
+          const wTs = getTrustedBalanceUpdateMs(data);
+          const accTs = Math.max(
+            getTrustedBalanceUpdateMs((uData as Record<string, unknown> | undefined) || undefined),
+            getTrustedBalanceUpdateMs((aData as Record<string, unknown> | undefined) || undefined)
+          );
+          if (accTs > wTs + 800) return accFlag === true;
+          if (wTs > accTs + 800) return wFlag === true;
+          return false;
         })(),
       };
       return { wallet };

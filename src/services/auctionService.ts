@@ -33,9 +33,10 @@ import {
 } from '../types/models';
 import { safeNum, safeStr } from '../utils/crypto';
 import {
-  buildDownwardBalanceUpdate,
+  buildSyncDownwardBalanceUpdate,
   readDocBalancePKR,
   resolveActiveCanonicalUid,
+  resolveAuthoritativeBalanceFromDocs,
 } from './firestoreService';
 
 function toMillis(val: unknown, fallback = Date.now()): number {
@@ -560,12 +561,16 @@ export async function placeAuctionBid(params: {
       : 0;
   const totalDeductPKR = Math.round((bidFeePKR + entryFeePKR) * 100) / 100;
 
-  const candidateRefs = [
+  const cleanEmailLower = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
+  const rawCandidateRefs = [
     doc(db, 'userWallets', authUid),
     doc(db, 'wallets', authUid),
     doc(db, 'users', authUid),
     doc(db, 'userAccounts', authUid),
     doc(db, 'userAccounts', `usr_${authUid}`),
+    ...(cleanEmailLower && cleanEmailLower !== authUid && cleanEmailLower !== uid
+      ? [doc(db, 'wallets', cleanEmailLower)]
+      : []),
     ...(uid !== authUid
       ? [
           doc(db, 'userWallets', uid),
@@ -576,23 +581,28 @@ export async function placeAuctionBid(params: {
         ]
       : []),
   ];
+  const seenBidRefPaths = new Set<string>();
+  const candidateRefs = rawCandidateRefs.filter((r) => {
+    if (seenBidRefPaths.has(r.path)) return false;
+    seenBidRefPaths.add(r.path);
+    return true;
+  });
   const candidateSnaps = await Promise.all(
     candidateRefs.map((ref) => getDoc(ref).catch(() => null))
   );
 
-  let currentBal = 0;
-  candidateSnaps.forEach((snap) => {
-    if (snap && snap.exists()) {
-      const mBal = readDocBalancePKR(snap.data() as Record<string, unknown>);
-      if (mBal > currentBal) currentBal = mBal;
-    }
-  });
+  const existingBidMirrorDocs = candidateSnaps
+    .map((snap) => (snap && snap.exists() ? (snap.data() as Record<string, unknown>) : null))
+    .filter((d): d is Record<string, unknown> => Boolean(d));
+  const currentBal = resolveAuthoritativeBalanceFromDocs(existingBidMirrorDocs).balancePKR;
+
   if (currentBal + 0.001 < totalDeductPKR) {
     throw new Error(
       `INSUFFICIENT_BALANCE: Available Rs. ${currentBal.toFixed(0)}, Required Rs. ${totalDeductPKR.toFixed(0)}.`
     );
   }
 
+  const nextBidBal = Math.max(0, Math.round((currentBal - totalDeductPKR) * 100) / 100);
   const bidId = `bid_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const bidRef = doc(db, 'auctionBids', bidId);
   const subcollectionBidRef = doc(db, 'auctions', auction.id, 'bids', bidId);
@@ -600,7 +610,7 @@ export async function placeAuctionBid(params: {
   const auctionRef = doc(db, 'auctions', auction.id);
 
   const cleanName = (params.userName || currentUser.displayName || 'Boss Member').trim().slice(0, 120);
-  const cleanEmail = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
+  const cleanEmail = cleanEmailLower;
 
   const batch = writeBatch(db);
 
@@ -613,8 +623,8 @@ export async function placeAuctionBid(params: {
   candidateSnaps.forEach((snap, idx) => {
     if (!snap || !snap.exists()) return;
     const docData = snap.data() as Record<string, unknown>;
-    if (readDocBalancePKR(docData) >= totalDeductPKR - 0.001) {
-      const upd = buildDownwardBalanceUpdate(docData, totalDeductPKR, {
+    if (readDocBalancePKR(docData) > nextBidBal) {
+      const upd = buildSyncDownwardBalanceUpdate(docData, nextBidBal, {
         lastAuctionBidId: bidId,
         updatedAt: serverTimestamp(),
       });
@@ -800,12 +810,16 @@ export async function placeAuctionComboBids(params: {
       : 0;
   const totalDeductPKR = Math.round((comboBidsFeePKR + entryFeePKR) * 100) / 100;
 
-  const candidateRefs = [
+  const cleanEmailLower = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
+  const rawCandidateRefs = [
     doc(db, 'userWallets', authUid),
     doc(db, 'wallets', authUid),
     doc(db, 'users', authUid),
     doc(db, 'userAccounts', authUid),
     doc(db, 'userAccounts', `usr_${authUid}`),
+    ...(cleanEmailLower && cleanEmailLower !== authUid && cleanEmailLower !== uid
+      ? [doc(db, 'wallets', cleanEmailLower)]
+      : []),
     ...(uid !== authUid
       ? [
           doc(db, 'userWallets', uid),
@@ -816,29 +830,34 @@ export async function placeAuctionComboBids(params: {
         ]
       : []),
   ];
+  const seenComboPaths = new Set<string>();
+  const candidateRefs = rawCandidateRefs.filter((r) => {
+    if (seenComboPaths.has(r.path)) return false;
+    seenComboPaths.add(r.path);
+    return true;
+  });
   const candidateSnaps = await Promise.all(
     candidateRefs.map((ref) => getDoc(ref).catch(() => null))
   );
 
-  let currentBal = 0;
-  candidateSnaps.forEach((snap) => {
-    if (snap && snap.exists()) {
-      const mBal = readDocBalancePKR(snap.data() as Record<string, unknown>);
-      if (mBal > currentBal) currentBal = mBal;
-    }
-  });
+  const existingComboDocs = candidateSnaps
+    .map((snap) => (snap && snap.exists() ? (snap.data() as Record<string, unknown>) : null))
+    .filter((d): d is Record<string, unknown> => Boolean(d));
+  const currentBal = resolveAuthoritativeBalanceFromDocs(existingComboDocs).balancePKR;
+
   if (currentBal + 0.001 < totalDeductPKR) {
     throw new Error(
       `INSUFFICIENT_BALANCE: Available Rs. ${currentBal.toFixed(0)}, Required Rs. ${totalDeductPKR.toFixed(0)}.`
     );
   }
 
+  const nextComboBal = Math.max(0, Math.round((currentBal - totalDeductPKR) * 100) / 100);
   const bidIds = bidAmounts.map(() => `bid_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`);
   const lastBidId = bidIds[bidIds.length - 1];
   const auctionRef = doc(db, 'auctions', auction.id);
 
   const cleanName = (params.userName || currentUser.displayName || 'Boss Member').trim().slice(0, 120);
-  const cleanEmail = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
+  const cleanEmail = cleanEmailLower;
 
   const batch = writeBatch(db);
 
@@ -850,8 +869,8 @@ export async function placeAuctionComboBids(params: {
   candidateSnaps.forEach((snap, idx) => {
     if (!snap || !snap.exists()) return;
     const docData = snap.data() as Record<string, unknown>;
-    if (readDocBalancePKR(docData) >= totalDeductPKR - 0.001) {
-      const upd = buildDownwardBalanceUpdate(docData, totalDeductPKR, {
+    if (readDocBalancePKR(docData) > nextComboBal) {
+      const upd = buildSyncDownwardBalanceUpdate(docData, nextComboBal, {
         lastAuctionBidId: lastBidId,
         updatedAt: serverTimestamp(),
       });
