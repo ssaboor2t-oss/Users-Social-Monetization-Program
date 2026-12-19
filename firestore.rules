@@ -421,6 +421,163 @@ service cloud.firestore {
            );
     }
 
+    function maxNum2(a, b) {
+      return a >= b ? a : b;
+    }
+
+    function docBalanceNum(d, key) {
+      return (d != null && key in d && (d[key] is int || d[key] is float) && d[key] >= 0) ? d[key] : 0;
+    }
+
+    function maxDocBalanceFields(d) {
+      return maxNum2(
+        maxNum2(
+          maxNum2(docBalanceNum(d, 'balancePKR'), docBalanceNum(d, 'walletBalance')),
+          maxNum2(docBalanceNum(d, 'walletBalancePKR'), docBalanceNum(d, 'availableBalancePKR'))
+        ),
+        maxNum2(
+          maxNum2(docBalanceNum(d, 'balance'), docBalanceNum(d, 'balancePkr')),
+          maxNum2(docBalanceNum(d, 'availableBalance'), docBalanceNum(d, 'currentBalance'))
+        )
+      );
+    }
+
+    function hasValidAtomicWithdrawalPayload(w) {
+      return (w.userId == request.auth.uid || w.uid == request.auth.uid)
+        && w.status in ['pending', 'PENDING']
+        && w.get('balanceDeductedOnSubmit', false) == true
+        && (w.amountPKR is int || w.amountPKR is float)
+        && w.amountPKR >= 100
+        && w.amountPKR <= 5000000;
+    }
+
+    function trustedCallerMaxPreBalance(w) {
+      return maxNum2(
+        maxNum2(
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            ? maxDocBalanceFields(get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+            : 0),
+          (exists(/databases/$(database)/documents/userAccounts/$(request.auth.uid))
+            ? maxDocBalanceFields(get(/databases/$(database)/documents/userAccounts/$(request.auth.uid)).data)
+            : 0)
+        ),
+        maxNum2(
+          (exists(/databases/$(database)/documents/userWallets/$(request.auth.uid))
+            ? maxDocBalanceFields(get(/databases/$(database)/documents/userWallets/$(request.auth.uid)).data)
+            : 0),
+          (('ownerUid' in w && w.ownerUid is string && w.ownerUid != request.auth.uid
+            && exists(/databases/$(database)/documents/users/$(w.ownerUid))
+            && isOwnEmailAccountDoc(w.ownerUid, get(/databases/$(database)/documents/users/$(w.ownerUid)).data))
+            ? maxDocBalanceFields(get(/databases/$(database)/documents/users/$(w.ownerUid)).data)
+            : 0)
+        )
+      );
+    }
+
+    function checkWithdrawalMirrorDeduction(w, maxPreBal, diffKeys) {
+      return hasValidAtomicWithdrawalPayload(w)
+        && nonNegNum(request.resource.data.get('balancePKR', -1))
+        && nonNegNum(request.resource.data.get('walletBalance', -1))
+        && request.resource.data.balancePKR <= maxPreBal - w.amountPKR + 0.02
+        && request.resource.data.walletBalance <= maxPreBal - w.amountPKR + 0.02
+        && (!diffKeys.hasAny(['walletBalancePKR']) || (nonNegNum(request.resource.data.walletBalancePKR) && request.resource.data.walletBalancePKR <= request.resource.data.balancePKR + 0.01))
+        && (!diffKeys.hasAny(['availableBalancePKR']) || (nonNegNum(request.resource.data.availableBalancePKR) && request.resource.data.availableBalancePKR <= request.resource.data.balancePKR + 0.01))
+        && (!diffKeys.hasAny(['balance']) || (nonNegNum(request.resource.data.balance) && request.resource.data.balance <= request.resource.data.balancePKR + 0.01))
+        && (!diffKeys.hasAny(['balancePkr']) || (nonNegNum(request.resource.data.balancePkr) && request.resource.data.balancePkr <= request.resource.data.balancePKR + 0.01))
+        && (!diffKeys.hasAny(['availableBalance']) || (nonNegNum(request.resource.data.availableBalance) && request.resource.data.availableBalance <= request.resource.data.balancePKR + 0.01))
+        && (!diffKeys.hasAny(['currentBalance']) || (nonNegNum(request.resource.data.currentBalance) && request.resource.data.currentBalance <= request.resource.data.balancePKR + 0.01));
+    }
+
+    function checkWithdrawalDeductionUpdatePayload(w, diffKeys) {
+      return checkWithdrawalMirrorDeduction(
+        w,
+        maxNum2(maxDocBalanceFields(resource.data), trustedCallerMaxPreBalance(w)),
+        diffKeys
+      );
+    }
+
+    function checkWithdrawalDeductionCreatePayload(targetDocId, w) {
+      return hasValidAtomicWithdrawalPayload(w)
+        && (
+          isSelfDocId(targetDocId)
+          || ('ownerUid' in w && w.ownerUid == targetDocId
+              && exists(/databases/$(database)/documents/users/$(targetDocId))
+              && isOwnEmailAccountDoc(targetDocId, get(/databases/$(database)/documents/users/$(targetDocId)).data))
+        )
+        && nonNegNum(request.resource.data.get('balancePKR', -1))
+        && nonNegNum(request.resource.data.get('walletBalance', -1))
+        && request.resource.data.balancePKR <= trustedCallerMaxPreBalance(w) - w.amountPKR + 0.02
+        && request.resource.data.walletBalance <= trustedCallerMaxPreBalance(w) - w.amountPKR + 0.02;
+    }
+
+    function isVerifiedWithdrawalDeductionUpdate(targetDocId, isWalletCollection) {
+      return isSignedIn()
+        && (
+          isSelfDocId(targetDocId)
+          || (isWalletCollection
+              ? isOwnLinkedWalletDoc(targetDocId, resource.data)
+              : isOwnEmailAccountDoc(targetDocId, resource.data))
+        )
+        && noPrivilegeEscalation()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'balancePKR',
+             'walletBalance',
+             'walletBalancePKR',
+             'availableBalancePKR',
+             'balance',
+             'balancePkr',
+             'availableBalance',
+             'currentBalance',
+             'lastWithdrawalId',
+             'updatedAt'
+           ])
+        && 'lastWithdrawalId' in request.resource.data
+        && request.resource.data.lastWithdrawalId is string
+        && request.resource.data.lastWithdrawalId.size() >= 6
+        && request.resource.data.lastWithdrawalId.size() <= 128
+        && !exists(/databases/$(database)/documents/withdrawals/$(request.resource.data.lastWithdrawalId))
+        && existsAfter(/databases/$(database)/documents/withdrawals/$(request.resource.data.lastWithdrawalId))
+        && checkWithdrawalDeductionUpdatePayload(
+             getAfter(/databases/$(database)/documents/withdrawals/$(request.resource.data.lastWithdrawalId)).data,
+             request.resource.data.diff(resource.data).affectedKeys()
+           );
+    }
+
+    function isVerifiedWithdrawalDeductionCreate(targetDocId) {
+      return isSignedIn()
+        && request.resource.data.get('role', 'user') == 'user'
+        && request.resource.data.get('isAdmin', false) == false
+        && request.resource.data.get('isOwner', false) == false
+        && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
+        && request.resource.data.get('goldenCardDiscountPct', 0) == 0
+        && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0
+        && request.resource.data.get('pendingBalancePKR', 0) == 0
+        && request.resource.data.get('totalEarnedPKR', 0) == 0
+        && 'lastWithdrawalId' in request.resource.data
+        && request.resource.data.lastWithdrawalId is string
+        && request.resource.data.lastWithdrawalId.size() >= 6
+        && request.resource.data.lastWithdrawalId.size() <= 128
+        && !exists(/databases/$(database)/documents/withdrawals/$(request.resource.data.lastWithdrawalId))
+        && existsAfter(/databases/$(database)/documents/withdrawals/$(request.resource.data.lastWithdrawalId))
+        && checkWithdrawalDeductionCreatePayload(
+             targetDocId,
+             getAfter(/databases/$(database)/documents/withdrawals/$(request.resource.data.lastWithdrawalId)).data
+           );
+    }
+
+    function isValidAtomicWithdrawalTargets(wId, targetOwnerUid) {
+      return targetOwnerUid is string
+        && targetOwnerUid.size() >= 3
+        && targetOwnerUid.size() <= 128
+        && existsAfter(/databases/$(database)/documents/users/$(targetOwnerUid))
+        && getAfter(/databases/$(database)/documents/users/$(targetOwnerUid)).data.get('lastWithdrawalId', '') == wId
+        && existsAfter(/databases/$(database)/documents/userAccounts/$(targetOwnerUid))
+        && getAfter(/databases/$(database)/documents/userAccounts/$(targetOwnerUid)).data.get('lastWithdrawalId', '') == wId
+        && existsAfter(/databases/$(database)/documents/userWallets/$(targetOwnerUid))
+        && getAfter(/databases/$(database)/documents/userWallets/$(targetOwnerUid)).data.get('lastWithdrawalId', '') == wId;
+    }
+
+
     // =========================================================================
     // CONNECTION TEST DOC
     // =========================================================================
@@ -503,7 +660,7 @@ service cloud.firestore {
       allow read, write: if isAdmin();
       allow get: if isSignedIn();
       allow list: if isSignedIn();
-      allow create: if isSelfDocId(userId)
+      allow create: if (isSelfDocId(userId)
         && request.resource.data.get('role', 'user') == 'user'
         && request.resource.data.get('isAdmin', false) == false
         && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
@@ -513,7 +670,8 @@ service cloud.firestore {
           (request.resource.data.get('balancePKR', 0) == 0
             && request.resource.data.get('walletBalance', 0) == 0)
           || isShadowAccountBalanceMerge(userId, 0, 0)
-        );
+        ))
+        || isVerifiedWithdrawalDeductionCreate(userId);
       allow update: if (isSelfDocId(userId)
           && noPrivilegeEscalation()
           && (
@@ -536,7 +694,8 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(userId)
-        || isVerifiedAutoTaskRewardCredit(userId);
+        || isVerifiedAutoTaskRewardCredit(userId)
+        || isVerifiedWithdrawalDeductionUpdate(userId, false);
       allow delete: if isOwnShadowDoc(userId, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -544,7 +703,7 @@ service cloud.firestore {
       allow read, write: if isAdmin();
       allow get: if isSignedIn();
       allow list: if isSignedIn();
-      allow create: if isSelfDocId(accountId)
+      allow create: if (isSelfDocId(accountId)
         && request.resource.data.get('role', 'user') == 'user'
         && request.resource.data.get('isAdmin', false) == false
         && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
@@ -554,7 +713,8 @@ service cloud.firestore {
           (request.resource.data.get('balancePKR', 0) == 0
             && request.resource.data.get('walletBalance', 0) == 0)
           || isShadowAccountBalanceMerge(accountId, 0, 0)
-        );
+        ))
+        || isVerifiedWithdrawalDeductionCreate(accountId);
       allow update: if (isSelfDocId(accountId)
           && noPrivilegeEscalation()
           && (
@@ -577,7 +737,8 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(accountId)
-        || isVerifiedAutoTaskRewardCredit(accountId);
+        || isVerifiedAutoTaskRewardCredit(accountId)
+        || isVerifiedWithdrawalDeductionUpdate(accountId, false);
       allow delete: if isOwnShadowDoc(accountId, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -588,14 +749,15 @@ service cloud.firestore {
       allow read, write: if isAdmin();
       allow get: if isSignedIn();
       allow list: if isSignedIn();
-      allow create: if isSelfDocId(uid)
+      allow create: if (isSelfDocId(uid)
         && request.resource.data.get('pendingBalancePKR', 0) == 0
         && request.resource.data.get('totalEarnedPKR', 0) == 0
         && (
           (request.resource.data.get('balancePKR', 0) == 0
             && request.resource.data.get('returnVoucherBalancePKR', 0) == 0)
           || isShadowWalletMerge(uid, 0, 0)
-        );
+        ))
+        || isVerifiedWithdrawalDeductionCreate(uid);
       allow update: if (isSelfDocId(uid)
           && noPrivilegeEscalation()
           && (
@@ -619,7 +781,8 @@ service cloud.firestore {
         || isBuyerSettlingEscrowCredit(uid)
         || isAuctionVoucherRefund(uid)
         || isVerifiedAutoTaskRewardCredit(uid)
-        || isVerifiedAutoTaskReferralCredit(uid);
+        || isVerifiedAutoTaskReferralCredit(uid)
+        || isVerifiedWithdrawalDeductionUpdate(uid, true);
       allow delete: if isOwnShadowDoc(uid, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -654,7 +817,8 @@ service cloud.firestore {
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(uid)
         || isAuctionVoucherRefund(uid)
-        || isVerifiedAutoTaskRewardCredit(uid);
+        || isVerifiedAutoTaskRewardCredit(uid)
+        || isVerifiedWithdrawalDeductionUpdate(uid, true);
       allow delete: if isOwnShadowDoc(uid, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -699,6 +863,8 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid)
         && (request.resource.data.status == 'PENDING' || request.resource.data.status == 'pending')
+        && request.resource.data.get('balanceDeductedOnSubmit', false) == true
+        && isValidAtomicWithdrawalTargets(withdrawalId, request.resource.data.get('ownerUid', request.auth.uid))
         && ((posNum(request.resource.data.get('amountPKR', 0)) && request.resource.data.get('amountPKR', 0) <= 5000000)
             || (posNum(request.resource.data.get('amount', 0)) && request.resource.data.get('amount', 0) <= 5000000));
       allow update, delete: if false;
@@ -713,6 +879,8 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid)
         && (request.resource.data.status == 'PENDING' || request.resource.data.status == 'pending')
+        && request.resource.data.get('balanceDeductedOnSubmit', false) == true
+        && existsAfter(/databases/$(database)/documents/withdrawals/$(payoutId))
         && ((posNum(request.resource.data.get('amountPKR', 0)) && request.resource.data.get('amountPKR', 0) <= 5000000)
             || (posNum(request.resource.data.get('amount', 0)) && request.resource.data.get('amount', 0) <= 5000000));
       allow update, delete: if false;

@@ -12,6 +12,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   Timestamp,
   Unsubscribe,
@@ -5336,11 +5337,20 @@ export async function createPayoutRequestInFirestore(params: {
   const cleanNumber = params.accountNumber.slice(0, 80);
 
   const authEmailLower = (auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160);
+  const coreUsersRef = doc(db, 'users', uid);
+  const coreUserAccountsRef = doc(db, 'userAccounts', uid);
+  const coreUserWalletsRef = doc(db, 'userWallets', uid);
+  const coreMirrorPathSet = new Set([
+    coreUsersRef.path,
+    coreUserAccountsRef.path,
+    coreUserWalletsRef.path,
+  ]);
+
   const candidateRefs = [
-    doc(db, 'userWallets', uid),
+    coreUserWalletsRef,
+    coreUsersRef,
+    coreUserAccountsRef,
     doc(db, 'wallets', uid),
-    doc(db, 'users', uid),
-    doc(db, 'userAccounts', uid),
     doc(db, 'userWallets', `usr_${uid}`),
     doc(db, 'wallets', `usr_${uid}`),
     doc(db, 'users', `usr_${uid}`),
@@ -5366,181 +5376,258 @@ export async function createPayoutRequestInFirestore(params: {
     seenRefPaths.add(ref.path);
     return true;
   });
-  const settledBalanceSnaps = await Promise.allSettled(allBalanceRefs.map((ref) => getDoc(ref)));
-  const balanceDocs = allBalanceRefs.map((ref, idx) => ({
-    ref,
-    snap: settledBalanceSnaps[idx],
-  }));
-
-  let foundAnyBalanceDoc = false;
-  let maxLiveBalance = 0;
-  for (const entry of balanceDocs) {
-    if (entry.snap.status === 'fulfilled' && entry.snap.value.exists()) {
-      const docData = entry.snap.value.data() as Record<string, unknown>;
-      const bal = readDocBalancePKR(docData);
-      if (
-        bal > 0 ||
-        typeof docData?.balancePKR === 'number' ||
-        typeof docData?.walletBalance === 'number' ||
-        typeof docData?.walletBalancePKR === 'number' ||
-        typeof docData?.availableBalancePKR === 'number' ||
-        typeof docData?.balance === 'number' ||
-        typeof docData?.balancePkr === 'number' ||
-        typeof docData?.availableBalance === 'number' ||
-        typeof docData?.currentBalance === 'number'
-      ) {
-        foundAnyBalanceDoc = true;
-        if (bal > maxLiveBalance) maxLiveBalance = bal;
-      }
-    }
-  }
-
-  if (!foundAnyBalanceDoc || maxLiveBalance + 0.01 < safeAmount) {
-    throw new Error(
-      `Wallet mein kaafi balance nahi hai (Available: Rs. ${maxLiveBalance.toFixed(2)}).`
-    );
-  }
 
   const withdrawalRef = doc(db, 'withdrawals', payoutId);
   const payoutRef = doc(db, 'payouts', payoutId);
 
-  const withdrawalPayload = {
-    id: payoutId,
-    uid: authUid,
-    userId: authUid,
-    ownerUid: uid,
-    email: cleanEmail,
-    name: cleanName,
-    userEmail: cleanEmail,
-    userName: cleanName,
-    amount: safeAmount,
-    amountPKR: safeAmount,
-    currency: 'PKR',
-    method: cleanMethod,
-    paymentMethod: cleanMethod,
-    accountTitle: cleanTitle,
-    accountNumber: cleanNumber,
-    status: 'pending',
-    statusUpper: 'PENDING',
-    state: 'PENDING',
-    payoutStatus: 'PENDING',
-    settled: false,
-    userNotice: 'Received in 24 Hours',
-    requestedAt: serverTimestamp(),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
+  const EXTRA_BALANCE_MIRROR_KEYS = [
+    'walletBalancePKR',
+    'availableBalancePKR',
+    'balance',
+    'balancePkr',
+    'availableBalance',
+    'currentBalance',
+  ] as const;
 
-  const payoutPayload = {
-    id: payoutId,
-    ownerUid: uid,
-    uid: authUid,
-    userId: authUid,
-    userName: cleanName,
-    userEmail: cleanEmail,
-    email: cleanEmail,
-    amount: safeAmount,
-    amountPKR: safeAmount,
-    currency: 'PKR',
-    method: cleanMethod,
-    paymentMethod: cleanMethod,
-    accountTitle: cleanTitle,
-    accountNumber: cleanNumber,
-    status: 'pending',
-    statusUpper: 'PENDING',
-    state: 'PENDING',
-    payoutStatus: 'PENDING',
-    settled: false,
-    userNotice: 'Received in 24 Hours',
-    requestedAt: serverTimestamp(),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  const batch = writeBatch(db);
-  const targetPaths: string[] = [`withdrawals/${payoutId}`, `payouts/${payoutId}`];
-  batch.set(withdrawalRef, withdrawalPayload);
-  batch.set(payoutRef, payoutPayload);
-
-  const pendingBalanceUpdates: Array<{
-    path: string;
-    ref: ReturnType<typeof doc>;
-    payload: Record<string, unknown>;
-  }> = [];
-
-  // Atomically deduct ALL numeric balance fields ONLY downward on existing docs (never inflate)
-  for (const entry of balanceDocs) {
-    if (entry.snap.status === 'fulfilled' && entry.snap.value.exists()) {
-      const docData = entry.snap.value.data() as Record<string, unknown>;
-      const upd = buildDownwardBalanceUpdate(docData, safeAmount, {
-        lastWithdrawalId: payoutId,
-        updatedAt: serverTimestamp(),
-      });
-      if (upd) {
-        pendingBalanceUpdates.push({ path: entry.ref.path, ref: entry.ref, payload: upd });
-        targetPaths.push(entry.ref.path);
-        batch.update(entry.ref, upd);
+  const buildExactMirrorUpdate = (
+    docData: Record<string, unknown>,
+    nextBalance: number
+  ): Record<string, unknown> => {
+    const upd: Record<string, unknown> = {
+      walletBalance: nextBalance,
+      balancePKR: nextBalance,
+      lastWithdrawalId: payoutId,
+      updatedAt: serverTimestamp(),
+    };
+    for (const key of EXTRA_BALANCE_MIRROR_KEYS) {
+      const val = docData[key];
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        upd[key] = nextBalance;
       }
     }
-  }
+    return upd;
+  };
 
   try {
-    await batch.commit();
+    await runTransaction(db, async (transaction) => {
+      // 1. Read Phase (all reads before any write)
+      const snaps = await Promise.all(allBalanceRefs.map((ref) => transaction.get(ref)));
+
+      let foundAnyBalanceDoc = false;
+      let currentBalance = 0;
+      const snapByPath = new Map<string, (typeof snaps)[number]>();
+
+      allBalanceRefs.forEach((ref, idx) => {
+        const snap = snaps[idx];
+        snapByPath.set(ref.path, snap);
+        if (snap.exists()) {
+          const docData = snap.data() as Record<string, unknown>;
+          const bal = readDocBalancePKR(docData);
+          if (
+            bal > 0 ||
+            typeof docData?.balancePKR === 'number' ||
+            typeof docData?.walletBalance === 'number' ||
+            typeof docData?.walletBalancePKR === 'number' ||
+            typeof docData?.availableBalancePKR === 'number' ||
+            typeof docData?.balance === 'number' ||
+            typeof docData?.balancePkr === 'number' ||
+            typeof docData?.availableBalance === 'number' ||
+            typeof docData?.currentBalance === 'number'
+          ) {
+            foundAnyBalanceDoc = true;
+            if (bal > currentBalance) currentBalance = bal;
+          }
+        }
+      });
+
+      if (!foundAnyBalanceDoc || currentBalance + 0.001 < safeAmount) {
+        throw new Error(
+          `Wallet mein kaafi balance nahi hai (Available: Rs. ${currentBalance.toFixed(2)}).`
+        );
+      }
+
+      const nextBalance = Math.max(0, Math.round((currentBalance - safeAmount) * 100) / 100);
+
+      const withdrawalPayload = {
+        id: payoutId,
+        uid: authUid,
+        userId: authUid,
+        ownerUid: uid,
+        email: cleanEmail,
+        name: cleanName,
+        userEmail: cleanEmail,
+        userName: cleanName,
+        amount: safeAmount,
+        amountPKR: safeAmount,
+        currency: 'PKR',
+        method: cleanMethod,
+        paymentMethod: cleanMethod,
+        accountTitle: cleanTitle,
+        accountNumber: cleanNumber,
+        status: 'pending',
+        statusUpper: 'PENDING',
+        state: 'PENDING',
+        payoutStatus: 'PENDING',
+        settled: false,
+        balanceDeductedOnSubmit: true,
+        balanceBeforePKR: currentBalance,
+        balanceAfterPKR: nextBalance,
+        userNotice: 'Received in 24 Hours',
+        requestedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      const payoutPayload = {
+        id: payoutId,
+        ownerUid: uid,
+        uid: authUid,
+        userId: authUid,
+        userName: cleanName,
+        userEmail: cleanEmail,
+        email: cleanEmail,
+        amount: safeAmount,
+        amountPKR: safeAmount,
+        currency: 'PKR',
+        method: cleanMethod,
+        paymentMethod: cleanMethod,
+        accountTitle: cleanTitle,
+        accountNumber: cleanNumber,
+        status: 'pending',
+        statusUpper: 'PENDING',
+        state: 'PENDING',
+        payoutStatus: 'PENDING',
+        settled: false,
+        balanceDeductedOnSubmit: true,
+        balanceBeforePKR: currentBalance,
+        balanceAfterPKR: nextBalance,
+        userNotice: 'Received in 24 Hours',
+        requestedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      // 2. Write Phase (single atomic commit across withdrawals, payouts, and all balance mirror docs)
+      transaction.set(withdrawalRef, withdrawalPayload);
+      transaction.set(payoutRef, payoutPayload);
+
+      // Ensure ALL THREE core mirror docs (users/{uid}, userAccounts/{uid}, userWallets/{uid}) have exact nextBalance
+      const usersSnap = snapByPath.get(coreUsersRef.path);
+      if (usersSnap?.exists()) {
+        transaction.update(
+          coreUsersRef,
+          buildExactMirrorUpdate(usersSnap.data() as Record<string, unknown>, nextBalance)
+        );
+      } else {
+        transaction.set(coreUsersRef, {
+          uid,
+          ownerUid: uid,
+          userId: authUid,
+          email: cleanEmail,
+          name: cleanName,
+          role: 'user',
+          isAdmin: false,
+          isOwner: false,
+          walletBalance: nextBalance,
+          balancePKR: nextBalance,
+          returnVoucherBalancePKR: 0,
+          goldenCardDiscountPct: 0,
+          goldenCardShoppingLimitPKR: 0,
+          pendingBalancePKR: 0,
+          totalEarnedPKR: 0,
+          lastWithdrawalId: payoutId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const userAccountsSnap = snapByPath.get(coreUserAccountsRef.path);
+      if (userAccountsSnap?.exists()) {
+        transaction.update(
+          coreUserAccountsRef,
+          buildExactMirrorUpdate(userAccountsSnap.data() as Record<string, unknown>, nextBalance)
+        );
+      } else {
+        transaction.set(coreUserAccountsRef, {
+          uid,
+          ownerUid: uid,
+          userId: authUid,
+          email: cleanEmail,
+          name: cleanName,
+          role: 'user',
+          isAdmin: false,
+          isOwner: false,
+          walletBalance: nextBalance,
+          balancePKR: nextBalance,
+          returnVoucherBalancePKR: 0,
+          goldenCardDiscountPct: 0,
+          goldenCardShoppingLimitPKR: 0,
+          pendingBalancePKR: 0,
+          totalEarnedPKR: 0,
+          lastWithdrawalId: payoutId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const userWalletsSnap = snapByPath.get(coreUserWalletsRef.path);
+      if (userWalletsSnap?.exists()) {
+        transaction.update(
+          coreUserWalletsRef,
+          buildExactMirrorUpdate(userWalletsSnap.data() as Record<string, unknown>, nextBalance)
+        );
+      } else {
+        transaction.set(coreUserWalletsRef, {
+          id: uid,
+          ownerUid: uid,
+          userId: authUid,
+          userEmail: cleanEmail,
+          userName: cleanName,
+          walletBalance: nextBalance,
+          balancePKR: nextBalance,
+          pendingBalancePKR: 0,
+          pendingEarningsPKR: 0,
+          totalEarnedPKR: 0,
+          returnVoucherBalancePKR: 0,
+          approvedTasksCount: 0,
+          pendingTasksCount: 0,
+          rejectedTasksCount: 0,
+          todayCompletedTasks: 0,
+          lastWithdrawalId: payoutId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Sync any existing secondary/legacy mirror docs to exact nextBalance in the same transaction
+      allBalanceRefs.forEach((ref, idx) => {
+        if (coreMirrorPathSet.has(ref.path)) return;
+        const snap = snaps[idx];
+        if (snap.exists()) {
+          transaction.update(
+            ref,
+            buildExactMirrorUpdate(snap.data() as Record<string, unknown>, nextBalance)
+          );
+        }
+      });
+    });
+
     return payoutId;
-  } catch (batchErr) {
-    console.error('Withdrawal write failed (atomic batch):', {
-      targetPaths,
+  } catch (txErr) {
+    console.error('Withdrawal atomic transaction failed:', {
       uid,
       payoutId,
       amountPKR: safeAmount,
-      error: batchErr,
+      error: txErr,
     });
-
-    // If an optional mirror doc caused the batch to reject, isolate each write so the exact failing path is clear
-    const batchCode = (batchErr as { code?: string } | null)?.code || '';
-    if (batchCode === 'permission-denied') {
-      try {
-        await setDoc(withdrawalRef, withdrawalPayload);
-      } catch (wErr) {
-        console.error('Withdrawal write failed:', `withdrawals/${payoutId}`, wErr);
-        handleFirestoreError(wErr, OperationType.CREATE, `withdrawals/${payoutId}`, false);
-        const e = wErr as { code?: string; message?: string } | null;
-        throw new Error(
-          `${e?.code ? `[${e.code}] ` : ''}${e?.message || String(wErr)} (path: withdrawals/${payoutId})`
-        );
-      }
-
-      try {
-        await setDoc(payoutRef, payoutPayload);
-      } catch (pErr) {
-        console.error('Withdrawal mirror write failed (optional):', `payouts/${payoutId}`, pErr);
-      }
-
-      let deductedCount = 0;
-      let lastDeductErr: unknown = null;
-      for (const upd of pendingBalanceUpdates) {
-        try {
-          await updateDoc(upd.ref, upd.payload);
-          deductedCount += 1;
-        } catch (uErr) {
-          lastDeductErr = uErr;
-          console.error('Withdrawal balance deduction failed:', upd.path, uErr);
-        }
-      }
-      if (pendingBalanceUpdates.length > 0 && deductedCount === 0) {
-        const e = lastDeductErr as { code?: string; message?: string } | null;
-        throw new Error(
-          `Balance deduct nahi ho saka (${e?.code || 'permission-denied'}). Support se rabta karein.`
-        );
-      }
-      return payoutId;
+    const rawMsg = txErr instanceof Error ? txErr.message : String(txErr);
+    if (rawMsg.includes('Wallet mein kaafi balance nahi hai')) {
+      throw txErr;
     }
-
-    handleFirestoreError(batchErr, OperationType.WRITE, targetPaths.join(', '), false);
-    const errObj = batchErr as { code?: string; message?: string } | null;
+    handleFirestoreError(txErr, OperationType.WRITE, `withdrawals/${payoutId}`, false);
+    const errObj = txErr as { code?: string; message?: string } | null;
     const code = errObj?.code ? `[${errObj.code}] ` : '';
-    const detail = errObj?.message || String(batchErr);
-    throw new Error(`${code}${detail}`);
+    throw new Error(`${code}${errObj?.message || rawMsg}`);
   }
 }
 

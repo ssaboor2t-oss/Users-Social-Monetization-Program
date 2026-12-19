@@ -171,6 +171,7 @@
         "penaltyFinesPKR": { "type": "number" },
         "totalFinesDeductedPKR": { "type": "number" },
         "hasPurchasedMin200Package": { "type": "boolean" },
+        "lastWithdrawalId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -190,6 +191,9 @@
         "accountTitle": { "type": "string" },
         "accountNumber": { "type": "string" },
         "status": { "type": "string", "enum": ["Pending", "Paid", "Rejected"] },
+        "balanceDeductedOnSubmit": { "type": "boolean" },
+        "balanceBeforePKR": { "type": "number" },
+        "balanceAfterPKR": { "type": "number" },
         "userNotice": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -225,6 +229,7 @@
         "authProvider": { "type": "string" },
         "emailVerified": { "type": "boolean" },
         "isSuspended": { "type": "boolean" },
+        "lastWithdrawalId": { "type": "string" },
         "lastLoginAt": { "type": "string" },
         "lastActiveAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },

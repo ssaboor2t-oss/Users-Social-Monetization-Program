@@ -494,12 +494,26 @@ export function useEarnDashboard(params: {
 
   const accountDocBalRef = useRef<number>(0);
   const walletDocBalRef = useRef<number>(0);
+  const hasAccountSnapRef = useRef<boolean>(false);
+  const hasWalletSnapRef = useRef<boolean>(false);
   const canonicalBalanceRef = useRef<number>(
     typeof canonicalBalancePkr === 'number' ? canonicalBalancePkr : 0
   );
   const accountWithdrawFlagRef = useRef<boolean | undefined>(undefined);
   const walletWithdrawFlagRef = useRef<boolean | undefined>(undefined);
   const organicMin200CampaignRef = useRef<boolean>(false);
+
+  const computeLiveBalancePkr = useCallback((): number => {
+    if (hasAccountSnapRef.current || hasWalletSnapRef.current) {
+      return Math.max(0, accountDocBalRef.current, walletDocBalRef.current);
+    }
+    return Math.max(
+      0,
+      accountDocBalRef.current,
+      walletDocBalRef.current,
+      canonicalBalanceRef.current
+    );
+  }, []);
 
   const computeLiveWithdrawUnlocked = useCallback((): boolean => {
     if (organicMin200CampaignRef.current) return true;
@@ -526,6 +540,8 @@ export function useEarnDashboard(params: {
   useEffect(() => {
     accountDocBalRef.current = 0;
     walletDocBalRef.current = 0;
+    hasAccountSnapRef.current = false;
+    hasWalletSnapRef.current = false;
     accountWithdrawFlagRef.current = undefined;
     walletWithdrawFlagRef.current = undefined;
     organicMin200CampaignRef.current = false;
@@ -542,14 +558,10 @@ export function useEarnDashboard(params: {
     if (typeof canonicalBalancePkr === 'number' && Number.isFinite(canonicalBalancePkr)) {
       setWalletState((prev) => ({
         ...prev,
-        balancePkr: Math.max(
-          accountDocBalRef.current,
-          walletDocBalRef.current,
-          canonicalBalanceRef.current
-        ),
+        balancePkr: computeLiveBalancePkr(),
       }));
     }
-  }, [canonicalBalancePkr]);
+  }, [canonicalBalancePkr, computeLiveBalancePkr]);
   const [platformSettings, setPlatformSettings] = useState<PlatformMainSettings>(
     DEFAULT_PLATFORM_MAIN_SETTINGS
   );
@@ -1431,6 +1443,9 @@ export function useEarnDashboard(params: {
 
     unsubs.push(
       fsService.observeUserAccount(userId, (account) => {
+        if (account) {
+          hasAccountSnapRef.current = true;
+        }
         accountDocBalRef.current = Math.max(0, account?.balancePKR ?? 0);
         accountWithdrawFlagRef.current = account?.withdrawUnlocked;
         const liveUnlocked = computeLiveWithdrawUnlocked();
@@ -1439,11 +1454,7 @@ export function useEarnDashboard(params: {
           isSuspended: account?.isSuspended === true,
           hasPurchasedMin200Package: liveUnlocked,
           isDepositVerified: liveUnlocked,
-          balancePkr: Math.max(
-            accountDocBalRef.current,
-            walletDocBalRef.current,
-            canonicalBalanceRef.current
-          ),
+          balancePkr: computeLiveBalancePkr(),
         }));
         setFreeMonetizationEnabled(account?.freeMonetizationEnabled === true);
         setFreePackageLimit(account?.freePackageLimit);
@@ -1467,13 +1478,11 @@ export function useEarnDashboard(params: {
               ...current,
               hasPurchasedMin200Package: liveUnlocked,
               isDepositVerified: liveUnlocked,
-              balancePkr: Math.max(
-                accountDocBalRef.current,
-                canonicalBalanceRef.current
-              ),
+              balancePkr: computeLiveBalancePkr(),
             }));
             return;
           }
+        hasWalletSnapRef.current = true;
         walletDocBalRef.current = Math.max(0, fsWallet.balancePKR);
         walletWithdrawFlagRef.current = fsWallet.withdrawUnlocked;
         const todayDate = currentPktDateString();
@@ -1501,11 +1510,7 @@ export function useEarnDashboard(params: {
           const unlocked = computeLiveWithdrawUnlocked();
           return {
             ...current,
-            balancePkr: Math.max(
-              walletDocBalRef.current,
-              accountDocBalRef.current,
-              canonicalBalanceRef.current
-            ),
+            balancePkr: computeLiveBalancePkr(),
             pendingEarningsPkr: fsWallet.pendingEarningsPKR,
             totalLifetimeEarnedPkr: fsWallet.totalEarnedPKR,
             completedTasksCount: fsWallet.approvedTasksCount,
@@ -1612,6 +1617,7 @@ export function useEarnDashboard(params: {
     isFirebaseUser,
     syncLimitsFromPricingPlans,
     mergeCompletedIds,
+    computeLiveBalancePkr,
   ]);
 
   // On-demand section hydration: fetch heavy lists only when user opens that tab/section
@@ -1860,14 +1866,16 @@ export function useEarnDashboard(params: {
             }
             const unlocked = computeLiveWithdrawUnlocked();
             const nextBal =
-              wDto?.balancePKR !== undefined
-                ? Math.max(
-                    safeNum(wDto.balancePKR, current.balancePkr),
-                    accountDocBalRef.current,
-                    walletDocBalRef.current,
-                    canonicalBalanceRef.current
-                  )
-                : current.balancePkr;
+              isFirebaseUser && (hasAccountSnapRef.current || hasWalletSnapRef.current)
+                ? computeLiveBalancePkr()
+                : wDto?.balancePKR !== undefined
+                  ? Math.max(
+                      safeNum(wDto.balancePKR, current.balancePkr),
+                      accountDocBalRef.current,
+                      walletDocBalRef.current,
+                      canonicalBalanceRef.current
+                    )
+                  : current.balancePkr;
             return {
               ...current,
               balancePkr: nextBal,
@@ -1964,7 +1972,7 @@ export function useEarnDashboard(params: {
     return () => {
       cancelled = true;
     };
-  }, [userId, isFirebaseUser, syncLimitsFromPricingPlans]);
+  }, [userId, isFirebaseUser, syncLimitsFromPricingPlans, computeLiveBalancePkr]);
 
   // 24-hour reverse countdown timer ticker
   useEffect(() => {
