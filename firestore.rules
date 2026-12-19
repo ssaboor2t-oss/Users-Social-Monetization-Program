@@ -130,7 +130,8 @@ service cloud.firestore {
           && request.auth.token.email_verified == true
           && authEmail() != ''
           && (
-            (exists(/databases/$(database)/documents/users/$(docId))
+            docId.lower() == authEmail()
+            || (exists(/databases/$(database)/documents/users/$(docId))
               && matchesAuthEmailInDoc(get(/databases/$(database)/documents/users/$(docId)).data))
             || (exists(/databases/$(database)/documents/userAccounts/$(docId))
               && matchesAuthEmailInDoc(get(/databases/$(database)/documents/userAccounts/$(docId)).data))

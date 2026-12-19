@@ -2090,6 +2090,20 @@ function parseDocUpdatedMs(raw?: Record<string, unknown> | null): number {
   return 0;
 }
 
+function parseAnyTimestampMs(val: unknown): number {
+  if (val && typeof val === 'object') {
+    const obj = val as { toMillis?: () => number; seconds?: number };
+    if (typeof obj.toMillis === 'function') return obj.toMillis();
+    if (typeof obj.seconds === 'number') return obj.seconds * 1000;
+  } else if (typeof val === 'string') {
+    const parsed = Date.parse(val);
+    if (Number.isFinite(parsed)) return parsed;
+  } else if (typeof val === 'number' && Number.isFinite(val)) {
+    return val;
+  }
+  return 0;
+}
+
 function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal {
   if (!raw) {
     return {
@@ -2105,18 +2119,30 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
   const isBlockedStatus = status === 'blocked' || status === 'suspended' || status === 'banned';
   const isActiveStatus = status === 'active';
   const isBlockedTrue = raw.isBlocked === true || raw.blocked === true;
-  const isBlockedFalse = raw.isBlocked === false && raw.blocked !== true;
+  const isBlockedFalse = raw.isBlocked === false;
   const isBannedTrue = raw.isBanned === true;
   const isSuspendedTrue = raw.isSuspended === true;
 
+  const updatedMs = parseDocUpdatedMs(raw);
+  const blockedAtMs = parseAnyTimestampMs(raw.blockedAt ?? raw.bannedAt ?? raw.suspendedAt);
+  const unblockedAtMs = parseAnyTimestampMs(raw.unblockedAt);
+  const unblockedMoreRecently = unblockedAtMs > 0 && unblockedAtMs >= blockedAtMs;
+
+  // Admin unblock writes status: 'active' + isBlocked: false (even if a legacy blocked/isBanned flag stayed behind)
+  const strongUnblock =
+    (isActiveStatus && isBlockedFalse) ||
+    (isBlockedFalse && raw.blocked !== true && !isBlockedStatus && !isBannedTrue) ||
+    (isActiveStatus && unblockedMoreRecently);
+
   const explicitUnblocked =
-    (isBlockedFalse && !isBlockedStatus && !isBannedTrue) ||
+    strongUnblock ||
     (isActiveStatus && !isBlockedTrue && !isBannedTrue);
 
   const explicitBlocked =
-    (isBlockedTrue && !isBlockedFalse) ||
-    (isBlockedStatus && !isBlockedFalse) ||
-    isBannedTrue;
+    !strongUnblock &&
+    ((isBlockedTrue && !(isBlockedFalse && raw.blocked !== true)) ||
+      (isBlockedStatus && !isBlockedFalse) ||
+      (isBannedTrue && !unblockedMoreRecently));
 
   const legacySuspendedOnly = isSuspendedTrue && !explicitBlocked && !explicitUnblocked;
 
@@ -2125,8 +2151,8 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
     explicitBlocked,
     explicitUnblocked,
     legacySuspendedOnly,
-    explicitIsBlockedFalse: isBlockedFalse && !isBlockedStatus && !isBannedTrue,
-    updatedMs: parseDocUpdatedMs(raw),
+    explicitIsBlockedFalse: strongUnblock,
+    updatedMs: Math.max(updatedMs, unblockedAtMs, blockedAtMs),
   };
 }
 
@@ -2147,17 +2173,17 @@ export function resolveAccountSuspensionState(params: {
   if (u.exists || a.exists) {
     if (u.exists) {
       if (u.explicitBlocked) {
-        // Respect newer explicit Admin unblock on userAccounts/{uid} if it has isBlocked === false
-        if (a.explicitIsBlockedFalse && a.updatedMs > u.updatedMs) {
+        // Respect equal-or-newer explicit Admin unblock on userAccounts/{uid}
+        if (a.explicitIsBlockedFalse && a.updatedMs >= u.updatedMs) {
+          return { isBlocked: false, primaryExplicitlyUnblocked: true };
+        }
+        if (a.explicitUnblocked && a.updatedMs > u.updatedMs) {
           return { isBlocked: false, primaryExplicitlyUnblocked: true };
         }
         return { isBlocked: true, primaryExplicitlyUnblocked: false };
       }
 
       if (u.explicitUnblocked) {
-        if (u.explicitIsBlockedFalse) {
-          return { isBlocked: false, primaryExplicitlyUnblocked: true };
-        }
         // Only defer to userAccounts block if userAccounts was blocked strictly more recently (>1.5s)
         if (a.explicitBlocked && a.updatedMs > u.updatedMs + 1500) {
           return { isBlocked: true, primaryExplicitlyUnblocked: false };
@@ -2166,7 +2192,7 @@ export function resolveAccountSuspensionState(params: {
       }
 
       if (u.legacySuspendedOnly) {
-        if (a.explicitUnblocked) {
+        if (a.explicitUnblocked && a.updatedMs >= u.updatedMs) {
           return { isBlocked: false, primaryExplicitlyUnblocked: true };
         }
         return { isBlocked: true, primaryExplicitlyUnblocked: false };
@@ -2433,11 +2459,19 @@ export async function resolveHighestValueCanonicalAccount(params: {
         );
         runCollectionQuery(
           'users',
+          query(collection(db, 'users'), where('emailLower', '==', cleanEmail), limit(10))
+        );
+        runCollectionQuery(
+          'users',
           query(collection(db, 'users'), where('userEmail', '==', em), limit(10))
         );
         runCollectionQuery(
           'userAccounts',
           query(collection(db, 'userAccounts'), where('email', '==', em), limit(10))
+        );
+        runCollectionQuery(
+          'userAccounts',
+          query(collection(db, 'userAccounts'), where('emailLower', '==', cleanEmail), limit(10))
         );
         runCollectionQuery(
           'userAccounts',
@@ -2745,26 +2779,23 @@ export async function resolveHighestValueCanonicalAccount(params: {
       }),
   });
 
-  if (
-    blockRes.isBlocked &&
-    canonicalUid &&
-    ((winnerUserSnap && winnerUserSnap.metadata.fromCache) ||
-      (winnerAccSnap && winnerAccSnap.metadata.fromCache))
-  ) {
+  if (blockRes.isBlocked && canonicalUid) {
     const [sUserRes, sAccRes] = await Promise.allSettled([
       getDocFromServer(doc(db, 'users', canonicalUid)),
       getDocFromServer(doc(db, 'userAccounts', canonicalUid)),
     ]);
-    blockRes = resolveAccountSuspensionState({
-      userDoc:
-        sUserRes.status === 'fulfilled' && sUserRes.value.exists()
-          ? (sUserRes.value.data() as Record<string, unknown>)
-          : null,
-      accountDoc:
-        sAccRes.status === 'fulfilled' && sAccRes.value.exists()
-          ? (sAccRes.value.data() as Record<string, unknown>)
-          : null,
-    });
+    if (sUserRes.status === 'fulfilled' || sAccRes.status === 'fulfilled') {
+      blockRes = resolveAccountSuspensionState({
+        userDoc:
+          sUserRes.status === 'fulfilled' && sUserRes.value.exists()
+            ? (sUserRes.value.data() as Record<string, unknown>)
+            : null,
+        accountDoc:
+          sAccRes.status === 'fulfilled' && sAccRes.value.exists()
+            ? (sAccRes.value.data() as Record<string, unknown>)
+            : null,
+      });
+    }
   }
 
   if (canonicalUid) allLinkedSet.add(canonicalUid);
@@ -3054,12 +3085,7 @@ export async function syncAndMergeCanonicalUserAccount(
     shadowDocs: shadowAccountDocs,
   });
 
-  const anyCanonicalOrShadowFromCache =
-    (canonUserSnap && canonUserSnap.metadata.fromCache) ||
-    (canonAccSnap && canonAccSnap.metadata.fromCache) ||
-    shadowBundles.some((b) => (b.userSnap && b.userSnap.metadata.fromCache) || (b.accSnap && b.accSnap.metadata.fromCache));
-
-  if (blockResolution.isBlocked && anyCanonicalOrShadowFromCache) {
+  if (blockResolution.isBlocked) {
     const [serverUserRes, serverAccRes, ...serverShadowReads] = await Promise.allSettled([
       getDocFromServer(userRef),
       getDocFromServer(accRef),
@@ -3069,25 +3095,31 @@ export async function syncAndMergeCanonicalUserAccount(
       ]),
     ]);
 
-    const sUser =
-      serverUserRes.status === 'fulfilled' && serverUserRes.value.exists()
-        ? (serverUserRes.value.data() as Record<string, unknown>)
-        : null;
-    const sAcc =
-      serverAccRes.status === 'fulfilled' && serverAccRes.value.exists()
-        ? (serverAccRes.value.data() as Record<string, unknown>)
-        : null;
-    const sShadowDocs: Array<Record<string, unknown>> = [];
-    for (const r of serverShadowReads) {
-      if (r.status === 'fulfilled' && r.value && r.value.exists()) {
-        sShadowDocs.push(r.value.data() as Record<string, unknown>);
+    if (
+      serverUserRes.status === 'fulfilled' ||
+      serverAccRes.status === 'fulfilled' ||
+      serverShadowReads.some((r) => r.status === 'fulfilled')
+    ) {
+      const sUser =
+        serverUserRes.status === 'fulfilled' && serverUserRes.value.exists()
+          ? (serverUserRes.value.data() as Record<string, unknown>)
+          : null;
+      const sAcc =
+        serverAccRes.status === 'fulfilled' && serverAccRes.value.exists()
+          ? (serverAccRes.value.data() as Record<string, unknown>)
+          : null;
+      const sShadowDocs: Array<Record<string, unknown>> = [];
+      for (const r of serverShadowReads) {
+        if (r.status === 'fulfilled' && r.value && r.value.exists()) {
+          sShadowDocs.push(r.value.data() as Record<string, unknown>);
+        }
       }
+      blockResolution = resolveAccountSuspensionState({
+        userDoc: sUser,
+        accountDoc: sAcc,
+        shadowDocs: sShadowDocs,
+      });
     }
-    blockResolution = resolveAccountSuspensionState({
-      userDoc: sUser,
-      accountDoc: sAcc,
-      shadowDocs: sShadowDocs,
-    });
   }
 
   const canonKyc = storage.getUserKycProfile(uid);
@@ -3171,7 +3203,7 @@ export async function syncAndMergeCanonicalUserAccount(
   const canonAccBal = readDocBalancePKR(canonAcc);
   const canonVoucherBal = Math.max(0, safeNum(canonWallet?.returnVoucherBalancePKR, 0));
 
-  if (blockResolution.isBlocked || resolution.isBlocked) {
+  if (blockResolution.isBlocked) {
     return {
       uid,
       email: safeEmail,
@@ -3347,9 +3379,11 @@ export async function syncAndMergeCanonicalUserAccount(
     } else if (
       blockResolution.primaryExplicitlyUnblocked &&
       (canonUser.isBlocked === true ||
+        canonUser.blocked === true ||
         ['blocked', 'suspended', 'banned'].includes(safeStr(canonUser.status).toLowerCase()))
     ) {
       userPatch.isBlocked = false;
+      userPatch.blocked = false;
       userPatch.status = 'active';
     }
     if (transferShadowId && transferBalancePKR > 0) {
@@ -3429,9 +3463,11 @@ export async function syncAndMergeCanonicalUserAccount(
     } else if (
       blockResolution.primaryExplicitlyUnblocked &&
       (canonAcc.isBlocked === true ||
+        canonAcc.blocked === true ||
         ['blocked', 'suspended', 'banned'].includes(safeStr(canonAcc.status).toLowerCase()))
     ) {
       accPatch.isBlocked = false;
+      accPatch.blocked = false;
       accPatch.status = 'active';
     }
     if (transferShadowId && transferBalancePKR > 0) {
@@ -3593,35 +3629,34 @@ export async function syncAndMergeCanonicalUserAccount(
     }
   }
 
-  // 5. If current verified request.auth.uid differs from canonicalUid, sync non-protected profile links
-  //    onto users/{auth.uid} and userAccounts/{auth.uid} (never overwriting balancePKR > 0 on create).
+  // 5. If current verified request.auth.uid differs from canonicalUid, NEVER create a duplicate
+  //    users/{auth.uid} or userAccounts/{auth.uid} account! Only update link pointers if the doc already exists.
   if (currentAuthUid && currentAuthUid !== uid && !currentAuthUser?.isAnonymous) {
-    const mirrorPayload = {
-      uid: currentAuthUid,
-      userId: currentAuthUid,
+    const linkOnlyPatch = {
       ownerUid: uid,
       canonicalUid: uid,
-      linkedUids: allLinkedUids,
-      email: safeEmail,
-      name: bestName,
-      ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
-      ...(bestPhoto ? { photoURL: bestPhoto } : {}),
-      status: 'active',
-      isBlocked: false,
-      isSuspended: false,
+      linkedUids: arrayUnion(...allLinkedUids),
       platform,
       deviceId,
       isOnline: true,
-      authProvider,
-      emailVerified: true,
       lastLoginAt,
       lastActiveAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    await Promise.allSettled([
-      setDoc(doc(db, 'users', currentAuthUid), mirrorPayload, { merge: true }),
-      setDoc(doc(db, 'userAccounts', currentAuthUid), mirrorPayload, { merge: true }),
+    const [existingAuthUser, existingAuthAcc] = await Promise.allSettled([
+      getDoc(doc(db, 'users', currentAuthUid)),
+      getDoc(doc(db, 'userAccounts', currentAuthUid)),
     ]);
+    const linkWrites: Array<Promise<void>> = [];
+    if (existingAuthUser.status === 'fulfilled' && existingAuthUser.value.exists()) {
+      linkWrites.push(updateDoc(doc(db, 'users', currentAuthUid), linkOnlyPatch));
+    }
+    if (existingAuthAcc.status === 'fulfilled' && existingAuthAcc.value.exists()) {
+      linkWrites.push(updateDoc(doc(db, 'userAccounts', currentAuthUid), linkOnlyPatch));
+    }
+    if (linkWrites.length > 0) {
+      await Promise.allSettled(linkWrites);
+    }
   }
 
   // 6. Auto-bind pending referral code from invite link (?ref=) if user has no inviter bound yet
@@ -4844,29 +4879,37 @@ export async function createPayoutRequestInFirestore(params: {
   const cleanTitle = params.accountTitle.slice(0, 120);
   const cleanNumber = params.accountNumber.slice(0, 80);
 
-  const userWalletRef = doc(db, 'userWallets', uid);
-  const walletRef = doc(db, 'wallets', uid);
-  const userRef = doc(db, 'users', uid);
-  const userAccountRef = doc(db, 'userAccounts', uid);
-  const legacyUserAccountRef = doc(db, 'userAccounts', `usr_${uid}`);
-  const authMirrorRefs =
-    authUid && authUid !== uid
+  const authEmailLower = (auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160);
+  const candidateRefs = [
+    doc(db, 'userWallets', uid),
+    doc(db, 'wallets', uid),
+    doc(db, 'users', uid),
+    doc(db, 'userAccounts', uid),
+    doc(db, 'userWallets', `usr_${uid}`),
+    doc(db, 'wallets', `usr_${uid}`),
+    doc(db, 'users', `usr_${uid}`),
+    doc(db, 'userAccounts', `usr_${uid}`),
+    ...(authUid && authUid !== uid
       ? [
           doc(db, 'userWallets', authUid),
           doc(db, 'wallets', authUid),
           doc(db, 'users', authUid),
           doc(db, 'userAccounts', authUid),
+          doc(db, 'userWallets', `usr_${authUid}`),
+          doc(db, 'wallets', `usr_${authUid}`),
+          doc(db, 'users', `usr_${authUid}`),
+          doc(db, 'userAccounts', `usr_${authUid}`),
         ]
-      : [];
-
-  const allBalanceRefs = [
-    userWalletRef,
-    walletRef,
-    userRef,
-    userAccountRef,
-    legacyUserAccountRef,
-    ...authMirrorRefs,
+      : []),
+    ...(cleanEmail ? [doc(db, 'wallets', cleanEmail)] : []),
+    ...(authEmailLower && authEmailLower !== cleanEmail ? [doc(db, 'wallets', authEmailLower)] : []),
   ];
+  const seenRefPaths = new Set<string>();
+  const allBalanceRefs = candidateRefs.filter((ref) => {
+    if (seenRefPaths.has(ref.path)) return false;
+    seenRefPaths.add(ref.path);
+    return true;
+  });
   const settledBalanceSnaps = await Promise.allSettled(allBalanceRefs.map((ref) => getDoc(ref)));
   const balanceDocs = allBalanceRefs.map((ref, idx) => ({
     ref,
@@ -4883,9 +4926,12 @@ export async function createPayoutRequestInFirestore(params: {
         bal > 0 ||
         typeof docData?.balancePKR === 'number' ||
         typeof docData?.walletBalance === 'number' ||
+        typeof docData?.walletBalancePKR === 'number' ||
+        typeof docData?.availableBalancePKR === 'number' ||
         typeof docData?.balance === 'number' ||
         typeof docData?.balancePkr === 'number' ||
-        typeof docData?.availableBalance === 'number'
+        typeof docData?.availableBalance === 'number' ||
+        typeof docData?.currentBalance === 'number'
       ) {
         foundAnyBalanceDoc = true;
         if (bal > maxLiveBalance) maxLiveBalance = bal;
@@ -4962,7 +5008,7 @@ export async function createPayoutRequestInFirestore(params: {
 
   const pendingBalanceUpdates: Array<{
     path: string;
-    ref: typeof userWalletRef;
+    ref: ReturnType<typeof doc>;
     payload: Record<string, unknown>;
   }> = [];
 
@@ -5014,12 +5060,22 @@ export async function createPayoutRequestInFirestore(params: {
         console.error('Withdrawal mirror write failed (optional):', `payouts/${payoutId}`, pErr);
       }
 
+      let deductedCount = 0;
+      let lastDeductErr: unknown = null;
       for (const upd of pendingBalanceUpdates) {
         try {
           await updateDoc(upd.ref, upd.payload);
+          deductedCount += 1;
         } catch (uErr) {
+          lastDeductErr = uErr;
           console.error('Withdrawal balance deduction failed:', upd.path, uErr);
         }
+      }
+      if (pendingBalanceUpdates.length > 0 && deductedCount === 0) {
+        const e = lastDeductErr as { code?: string; message?: string } | null;
+        throw new Error(
+          `Balance deduct nahi ho saka (${e?.code || 'permission-denied'}). Support se rabta karein.`
+        );
       }
       return payoutId;
     }

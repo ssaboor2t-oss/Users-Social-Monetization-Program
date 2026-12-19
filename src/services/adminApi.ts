@@ -320,11 +320,12 @@ export async function syncAdminUserPresence(payload: {
   );
   const clientPlatform = payload.platform || detectClientPlatform();
 
-  const syncCollection = async (collName: 'users' | 'userAccounts', docId: string) => {
+  const syncCollection = async (collName: 'users' | 'userAccounts', docId: string, allowCreate: boolean) => {
     try {
       const ref = doc(db, collName, docId);
       const snap = await getDoc(ref);
       if (!snap.exists()) {
+        if (!allowCreate) return;
         const baseDoc: Record<string, unknown> = {
           userId: docId,
           ownerUid: docId,
@@ -388,10 +389,17 @@ export async function syncAdminUserPresence(payload: {
     }
   };
 
-  const syncIds = Array.from(new Set([fbUser.uid, targetId].filter(Boolean)));
-  await Promise.all(
-    syncIds.flatMap((docId) => [syncCollection('users', docId), syncCollection('userAccounts', docId)])
-  );
+  const tasks: Array<Promise<void>> = [
+    syncCollection('users', targetId, true),
+    syncCollection('userAccounts', targetId, true),
+  ];
+  if (fbUser.uid && fbUser.uid !== targetId) {
+    tasks.push(
+      syncCollection('users', fbUser.uid, false),
+      syncCollection('userAccounts', fbUser.uid, false)
+    );
+  }
+  await Promise.all(tasks);
 }
 
 /**

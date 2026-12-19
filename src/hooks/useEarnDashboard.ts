@@ -2644,6 +2644,10 @@ export function useEarnDashboard(params: {
             userName: resolvedName,
             userEmail: resolvedEmail,
           });
+          const nextBalance = Math.max(0, roundPkr(walletRef.current.balancePkr - amount));
+          accountDocBalRef.current = nextBalance;
+          walletDocBalRef.current = nextBalance;
+          canonicalBalanceRef.current = nextBalance;
           setWalletState((current) => ({
             ...current,
             balancePkr: Math.max(0, roundPkr(current.balancePkr - amount)),
@@ -2661,6 +2665,10 @@ export function useEarnDashboard(params: {
         return;
       }
 
+      const nextLocalBalance = Math.max(0, roundPkr(walletRef.current.balancePkr - amount));
+      accountDocBalRef.current = nextLocalBalance;
+      walletDocBalRef.current = nextLocalBalance;
+      canonicalBalanceRef.current = nextLocalBalance;
       setWalletState((current) => ({
         ...current,
         balancePkr: Math.max(0, roundPkr(current.balancePkr - amount)),
