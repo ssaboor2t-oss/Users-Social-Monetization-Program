@@ -4,7 +4,6 @@ import {
   getAuth,
   GoogleAuthProvider,
   setPersistence,
-  signInAnonymously,
   User as FirebaseUser,
 } from 'firebase/auth';
 import {
@@ -58,11 +57,12 @@ export async function ensureFirebaseAuth(): Promise<FirebaseUser | null> {
   if (auth.currentUser) return auth.currentUser;
   try {
     await authPersistenceReady;
-    const cred = await signInAnonymously(auth);
-    return cred.user;
-  } catch (err) {
-    console.warn('Anonymous Firebase Auth notice:', err);
-    return null;
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+    return auth.currentUser;
+  } catch {
+    return auth.currentUser;
   }
 }
 

@@ -321,8 +321,11 @@ export function observeMarketplaceListings(
   onListings: (listings: MarketplaceListing[]) => void
 ): Unsubscribe {
   const buckets = new Map<string, Map<string, MarketplaceListing>>();
+  let cancelled = false;
+  const unsubs: Unsubscribe[] = [];
 
   const emit = () => {
+    if (cancelled) return;
     const merged = new Map<string, MarketplaceListing>();
     buckets.forEach((b) => b.forEach((v, k) => merged.set(k, v)));
     const list = Array.from(merged.values()).sort(
@@ -342,55 +345,87 @@ export function observeMarketplaceListings(
         emit();
       },
       (err) => {
-        console.warn(`listings observer (${key}) notice:`, err);
+        const msg = err instanceof Error ? err.message : String(err || '');
+        if (!msg.toLowerCase().includes('permission') || auth.currentUser) {
+          console.warn(`listings observer (${key}) notice:`, err);
+        }
       }
     );
   };
 
-  const unsubs: Unsubscribe[] = [
-    attachBucket(
-      'escrow_public',
-      query(
-        collection(db, 'escrowListings'),
-        where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
-        limit(30)
-      )
-    ),
-    attachBucket(
-      'legacy_public',
-      query(
-        collection(db, 'marketplaceListings'),
-        where('status', 'in', ['ACTIVE', 'active', 'approved', 'APPROVED']),
-        limit(25)
-      )
-    ),
-  ];
+  const startListeners = () => {
+    if (cancelled || !auth.currentUser) return;
 
-  if (currentUid && isCloudUserVerified(currentUid)) {
-    const queryUids = Array.from(
-      new Set(
-        [currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim()))
-      )
-    );
-    queryUids.forEach((qUid) => {
+    const escrowPublicStatuses = ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE'];
+    escrowPublicStatuses.forEach((statusVal) => {
       unsubs.push(
         attachBucket(
-          `escrow_sellerId_${qUid}`,
-          query(collection(db, 'escrowListings'), where('sellerId', '==', qUid), limit(25))
-        ),
-        attachBucket(
-          `escrow_sellerUid_${qUid}`,
-          query(collection(db, 'escrowListings'), where('sellerUid', '==', qUid), limit(25))
-        ),
-        attachBucket(
-          `legacy_sellerUid_${qUid}`,
-          query(collection(db, 'marketplaceListings'), where('sellerUid', '==', qUid), limit(25))
+          `escrow_public_${statusVal}`,
+          query(
+            collection(db, 'escrowListings'),
+            where('status', '==', statusVal),
+            limit(30)
+          )
         )
       );
     });
+
+    const legacyPublicStatuses = ['ACTIVE', 'active', 'approved', 'APPROVED'];
+    legacyPublicStatuses.forEach((statusVal) => {
+      unsubs.push(
+        attachBucket(
+          `legacy_public_${statusVal}`,
+          query(
+            collection(db, 'marketplaceListings'),
+            where('status', '==', statusVal),
+            limit(25)
+          )
+        )
+      );
+    });
+
+    if (currentUid && isCloudUserVerified(currentUid)) {
+      const queryUids = Array.from(
+        new Set(
+          [currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim()))
+        )
+      );
+      queryUids.forEach((qUid) => {
+        unsubs.push(
+          attachBucket(
+            `escrow_sellerId_${qUid}`,
+            query(collection(db, 'escrowListings'), where('sellerId', '==', qUid), limit(25))
+          ),
+          attachBucket(
+            `escrow_sellerUid_${qUid}`,
+            query(collection(db, 'escrowListings'), where('sellerUid', '==', qUid), limit(25))
+          ),
+          attachBucket(
+            `legacy_sellerUid_${qUid}`,
+            query(collection(db, 'marketplaceListings'), where('sellerUid', '==', qUid), limit(25))
+          )
+        );
+      });
+    }
+  };
+
+  if (auth.currentUser) {
+    startListeners();
+  } else {
+    void (async () => {
+      if (typeof auth.authStateReady === 'function') {
+        await auth.authStateReady().catch(() => {});
+      }
+      if (!cancelled && auth.currentUser) {
+        startListeners();
+      } else if (!cancelled) {
+        onListings([]);
+      }
+    })();
   }
 
   return () => {
+    cancelled = true;
     unsubs.forEach((u) => {
       try {
         u();

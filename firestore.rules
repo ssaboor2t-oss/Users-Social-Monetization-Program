@@ -1056,7 +1056,12 @@ service cloud.firestore {
     match /escrowListings/{listingId} {
       allow read, write: if isAdmin();
       allow get, list: if isSignedIn()
-        && (resource.data.status in ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']
+        && (resource.data.status == 'active'
+            || resource.data.status == 'ACTIVE'
+            || resource.data.status == 'approved'
+            || resource.data.status == 'APPROVED'
+            || resource.data.status == 'live'
+            || resource.data.status == 'LIVE'
             || resource.data.sellerId == request.auth.uid
             || resource.data.sellerUid == request.auth.uid);
       allow create: if isSignedIn()
@@ -1127,7 +1132,10 @@ service cloud.firestore {
     match /marketplaceListings/{listingId} {
       allow read, write: if isAdmin();
       allow get, list: if isSignedIn()
-        && (resource.data.status in ['ACTIVE', 'active', 'approved', 'APPROVED']
+        && (resource.data.status == 'ACTIVE'
+            || resource.data.status == 'active'
+            || resource.data.status == 'approved'
+            || resource.data.status == 'APPROVED'
             || resource.data.sellerUid == request.auth.uid
             || resource.data.sellerId == request.auth.uid);
       allow create: if isSignedIn()
