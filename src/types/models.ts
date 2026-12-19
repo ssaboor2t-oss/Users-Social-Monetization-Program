@@ -2438,6 +2438,7 @@ export interface AuctionItem {
   winningBidAmount?: number;
   winnerClaimDetails?: AuctionWinnerClaimDetails;
   vouchersDistributed?: boolean;
+  roundNumber?: number;
   createdAtMillis: number;
 }
 
@@ -2454,6 +2455,7 @@ export interface AuctionBid {
   bidFeePKR: number;
   entryFeePKR: number;
   status: 'ACTIVE' | 'WON' | 'LOST_REFUNDED_VOUCHER' | 'CANCELLED';
+  roundNumber?: number;
   createdAtMillis: number;
 }
 

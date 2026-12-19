@@ -512,7 +512,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
   }, [liveBidSignature, myBids.length, isFirebaseUser, auctions]);
 
   const enteredAuctionIds = useMemo(
-    () => new Set(myBids.map((b) => b.auctionId)),
+    () => new Set(myBids.map((b) => `${b.auctionId}_r${Math.max(1, Math.floor(b.roundNumber ?? 1))}`)),
     [myBids]
   );
 
@@ -580,7 +580,8 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
       return;
     }
 
-    const hasAlreadyEntered = enteredAuctionIds.has(auction.id);
+    const currentRound = Math.max(1, Math.floor(auction.roundNumber ?? 1));
+    const hasAlreadyEntered = enteredAuctionIds.has(`${auction.id}_r${currentRound}`);
     const entryFeeNow = !hasAlreadyEntered && auction.entryFeePKR > 0 ? auction.entryFeePKR : 0;
     const baseBidFee = auction.bidFeePKR;
     const comboDiscountPct = auction.comboPackDiscountPercent ?? 15;
@@ -1008,8 +1009,11 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
             const isEndedOrComplete = isEndedStatus || isTargetReached || timer.isExpired;
             const isClosed = auction.status !== 'LIVE' || isEndedOrComplete;
 
-            const hasEntered = enteredAuctionIds.has(auction.id);
-            const userAuctionBids = myBids.filter((b) => b.auctionId === auction.id);
+            const currentRound = Math.max(1, Math.floor(auction.roundNumber ?? 1));
+            const hasEntered = enteredAuctionIds.has(`${auction.id}_r${currentRound}`);
+            const userAuctionBids = myBids.filter(
+              (b) => b.auctionId === auction.id && Math.max(1, Math.floor(b.roundNumber ?? 1)) === currentRound
+            );
             const userAuctionBidsCount = userAuctionBids.length;
             const prizeTiers = auction.prizes && auction.prizes.length > 0 ? auction.prizes : [];
             const winnerSlots = getAuctionWinnerCount(auction);

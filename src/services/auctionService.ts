@@ -435,6 +435,7 @@ export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): 
             typeof raw.winningBidAmount === 'number' ? Math.floor(raw.winningBidAmount) : undefined,
           winnerClaimDetails: parseClaimDetails(raw.winnerClaimDetails),
           vouchersDistributed: Boolean(raw.vouchersDistributed),
+          roundNumber: Math.max(1, Math.floor(safeNum(raw.roundNumber, 1))),
           createdAtMillis: toMillis(raw.createdAt),
         };
       });
@@ -495,6 +496,7 @@ export function observeUserAuctionBids(
             bidFeePKR: safeNum(raw.bidFeePKR, 0),
             entryFeePKR: safeNum(raw.entryFeePKR, 0),
             status,
+            roundNumber: Math.max(1, Math.floor(safeNum(raw.roundNumber, 1))),
             createdAtMillis: toMillis(raw.createdAt),
           });
         });
@@ -648,6 +650,7 @@ export async function placeAuctionBid(params: {
     totalChargedPKR: totalDeductPKR,
     totalPaidPKR: totalDeductPKR,
     isComboBid: false,
+    roundNumber: Math.max(1, Math.floor(auction.roundNumber ?? 1)),
     status: 'ACTIVE',
     createdAt: serverTimestamp(),
   };
@@ -657,6 +660,7 @@ export async function placeAuctionBid(params: {
   const bidNumberPayload = {
     auctionId: auction.id,
     bidAmount,
+    roundNumber: Math.max(1, Math.floor(auction.roundNumber ?? 1)),
     createdAt: serverTimestamp(),
   };
   batch.set(bidNumberRef, bidNumberPayload);
@@ -890,12 +894,14 @@ export async function placeAuctionComboBids(params: {
       isComboBid: true,
       comboPackSize: 3,
       comboDiscountPercent: discountPercent,
+      roundNumber: Math.max(1, Math.floor(auction.roundNumber ?? 1)),
       status: 'ACTIVE',
       createdAt: serverTimestamp(),
     },
     numberPayload: {
       auctionId: auction.id,
       bidAmount: num,
+      roundNumber: Math.max(1, Math.floor(auction.roundNumber ?? 1)),
       createdAt: serverTimestamp(),
     },
   }));

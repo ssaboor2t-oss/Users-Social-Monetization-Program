@@ -20,7 +20,7 @@
     <link rel="icon" type="image/png" href="/boss_social_logo.png" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="theme-color" content="#0F172A" />
-    <meta name="app-version" content="v5-20261205-ota" />
+    <meta name="app-version" content="v2.1.4-20261219-ota" />
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
     <meta http-equiv="Pragma" content="no-cache" />
     <meta http-equiv="Expires" content="0" />
@@ -86,7 +86,7 @@
           });
 
           navigator.serviceWorker
-            .register('/sw.js?v=5-20261205-ota', { updateViaCache: 'none' })
+            .register('/sw.js?v=2.1.4-20261219-ota', { updateViaCache: 'none' })
             .then((reg) => {
               if (reg && typeof reg.update === 'function') {
                 reg.update().catch(() => {});
