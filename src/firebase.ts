@@ -17,9 +17,8 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
   PartialWithFieldValue,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   setDoc,
   SetOptions,
   UpdateData,
@@ -42,9 +41,7 @@ function createFirestoreInstance(): Firestore {
       app,
       {
         experimentalForceLongPolling: true,
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: memoryLocalCache(),
       },
       FIRESTORE_DATABASE_ID
     );
