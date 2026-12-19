@@ -228,6 +228,8 @@ export interface FsUserAccount {
   freePackageLimit?: number;
   totalSpentPKR?: number;
   isBuyer?: boolean;
+  hasPurchasedMin200Package?: boolean;
+  withdrawUnlocked?: boolean;
   lastLoginAt: string;
 }
 
@@ -261,6 +263,7 @@ export interface FsUserWallet {
   penaltyFinesPKR: number;
   totalFinesDeductedPKR: number;
   hasPurchasedMin200Package: boolean;
+  withdrawUnlocked?: boolean;
   referredUsersCount: number;
   referredBuyersCount: number;
   goldenCardTier: 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
@@ -1730,6 +1733,13 @@ export function observeUserCompletedTaskIds(
   });
 }
 
+export interface SubmitTaskProofAtomicResult {
+  submissionId: string;
+  status: 'auto_approved' | 'pending_approval';
+  rewardAmountPKR: number;
+  referralCommissionPKR: number;
+}
+
 export async function submitTaskProofAtomic(params: {
   campaignId: string;
   campaignTitle: string;
@@ -1749,7 +1759,13 @@ export async function submitTaskProofAtomic(params: {
   durationSeconds?: number;
   userName: string;
   userEmail: string;
-}): Promise<string> {
+  autoDecision?: 'auto_approved' | 'pending_approval';
+  autoVerified?: boolean;
+  flagReason?: string;
+  ocrConfidence?: number;
+  ocrSummary?: string;
+  referralCommissionPercent?: number;
+}): Promise<SubmitTaskProofAtomicResult> {
   const uid = requireVerifiedUid();
   const authUid = auth.currentUser?.uid || uid;
   const safeHash = params.imageHash.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 128);
@@ -1838,16 +1854,65 @@ export async function submitTaskProofAtomic(params: {
   const proofRef = doc(db, 'proofHashes', safeHash);
   const subRef = doc(db, 'taskSubmissions', submissionId);
 
+  const isAutoApproved = params.autoDecision === 'auto_approved' && params.autoVerified === true && currentLiveEarnerRate > 0 && currentLiveEarnerRate <= 500;
+  const finalStatus: 'auto_approved' | 'pending_approval' = isAutoApproved ? 'auto_approved' : 'pending_approval';
+  const cleanEmailLower = (params.userEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160);
+
+  let referrerUid = '';
+  let referralCommissionPKR = 0;
+  const refPercent = Math.max(0, Math.min(25, Number(params.referralCommissionPercent ?? 5) || 5));
+
+  // Read earner docs to locate referrerUid (only when auto-approving) and existing balance docs to credit
+  const earnerBalanceRefs = [
+    doc(db, 'userWallets', authUid),
+    doc(db, 'wallets', authUid),
+    doc(db, 'users', authUid),
+    doc(db, 'userAccounts', authUid),
+    ...(cleanEmailLower ? [doc(db, 'wallets', cleanEmailLower)] : []),
+  ];
+  const seenEarnerPaths = new Set<string>();
+  const uniqueEarnerRefs = earnerBalanceRefs.filter((r) => {
+    if (seenEarnerPaths.has(r.path)) return false;
+    seenEarnerPaths.add(r.path);
+    return true;
+  });
+
+  const existingEarnerDocs: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
+  if (isAutoApproved) {
+    const snaps = await Promise.allSettled(uniqueEarnerRefs.map((r) => getDoc(r)));
+    for (let i = 0; i < snaps.length; i += 1) {
+      const res = snaps[i];
+      if (res.status === 'fulfilled' && res.value.exists()) {
+        const d = res.value.data() as Record<string, unknown>;
+        existingEarnerDocs.push({ ref: uniqueEarnerRefs[i], data: d });
+        if (!referrerUid) {
+          const cand = safeStr(d.referredByUid || d.referrerUid).trim();
+          if (cand && cand !== authUid && cand !== uid) {
+            referrerUid = cand;
+          }
+        }
+      }
+    }
+    if (referrerUid && refPercent > 0) {
+      referralCommissionPKR = Math.min(
+        50,
+        Math.round(currentLiveEarnerRate * (refPercent / 100) * 100) / 100
+      );
+    }
+  }
+
   const batch = writeBatch(db);
   batch.set(proofRef, {
     userId: authUid,
     ...(uid !== authUid ? { canonicalUid: uid } : {}),
     imageHash: safeHash,
+    proofHash: safeHash,
     submissionId,
     campaignId: safeCampaignId,
     createdAt: serverTimestamp(),
   });
   batch.set(subRef, {
+    id: submissionId,
     userId: authUid,
     ownerUid: authUid,
     ...(uid !== authUid ? { canonicalUid: uid } : {}),
@@ -1864,20 +1929,143 @@ export async function submitTaskProofAtomic(params: {
     screenshotUrl: (params.screenshotUrl || '').slice(0, 650000),
     proofNotes: (params.proofNotes || '').slice(0, 500),
     imageHash: safeHash,
+    proofHash: safeHash,
+    rewardAmount: currentLiveEarnerRate,
     rewardAmountPKR: currentLiveEarnerRate,
     originalTaskRatePKR: originalTaskRate,
     liveEarnerRatePKR: currentLiveEarnerRate,
     rateSpreadPKR,
     creditedToOwnerAccount: 'ssaboor2t@gmail.com',
-    status: 'PENDING_VERIFICATION',
+    status: finalStatus,
+    autoVerified: isAutoApproved,
+    ...(isAutoApproved
+      ? { approvedAt: serverTimestamp(), reviewedAt: serverTimestamp() }
+      : { flagReason: (params.flagReason || 'Low OCR Match - Manual Review').slice(0, 180) }),
+    ...(typeof params.ocrConfidence === 'number' ? { ocrConfidence: params.ocrConfidence } : {}),
+    ...(params.ocrSummary ? { ocrSummary: params.ocrSummary.slice(0, 240) } : {}),
+    ...(referrerUid ? { referredByUid: referrerUid, referralCommissionPKR, referralCommissionPercent: refPercent } : {}),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
 
+  if (isAutoApproved) {
+    for (const entry of existingEarnerDocs) {
+      const nextBal = Math.round((safeNum(entry.data.balancePKR, 0) + currentLiveEarnerRate) * 100) / 100;
+      const creditPatch: Record<string, unknown> = {
+        balancePKR: nextBal,
+        lastAutoTaskSubmissionId: submissionId,
+        updatedAt: serverTimestamp(),
+      };
+      if (typeof entry.data.walletBalance === 'number') {
+        creditPatch.walletBalance = Math.round((entry.data.walletBalance + currentLiveEarnerRate) * 100) / 100;
+      }
+      if (typeof entry.data.walletBalancePKR === 'number') {
+        creditPatch.walletBalancePKR = Math.round((entry.data.walletBalancePKR + currentLiveEarnerRate) * 100) / 100;
+      }
+      if (typeof entry.data.availableBalancePKR === 'number') {
+        creditPatch.availableBalancePKR = Math.round((entry.data.availableBalancePKR + currentLiveEarnerRate) * 100) / 100;
+      }
+      if (typeof entry.data.balance === 'number') {
+        creditPatch.balance = Math.round((entry.data.balance + currentLiveEarnerRate) * 100) / 100;
+      }
+      if (typeof entry.data.totalEarnedPKR === 'number') {
+        creditPatch.totalEarnedPKR = Math.round((entry.data.totalEarnedPKR + currentLiveEarnerRate) * 100) / 100;
+      }
+      if (typeof entry.data.approvedTasksCount === 'number') {
+        creditPatch.approvedTasksCount = Math.floor(entry.data.approvedTasksCount) + 1;
+      }
+      batch.update(entry.ref, creditPatch);
+    }
+
+    if (referrerUid && referralCommissionPKR > 0) {
+      const refWalletRef = doc(db, 'userWallets', referrerUid);
+      const refSnap = await getDoc(refWalletRef).catch(() => null);
+      if (refSnap && refSnap.exists()) {
+        const refData = refSnap.data() as Record<string, unknown>;
+        const nextRefBal = Math.round((safeNum(refData.balancePKR, 0) + referralCommissionPKR) * 100) / 100;
+        const refPatch: Record<string, unknown> = {
+          balancePKR: nextRefBal,
+          lastAutoTaskSubmissionId: submissionId,
+          updatedAt: serverTimestamp(),
+        };
+        if (typeof refData.referralCommissionPKR === 'number') {
+          refPatch.referralCommissionPKR = Math.round((refData.referralCommissionPKR + referralCommissionPKR) * 100) / 100;
+        }
+        if (typeof refData.referralCommissionEarnedPKR === 'number') {
+          refPatch.referralCommissionEarnedPKR = Math.round((refData.referralCommissionEarnedPKR + referralCommissionPKR) * 100) / 100;
+        }
+        batch.update(refWalletRef, refPatch);
+      }
+    }
+  }
+
   try {
     await batch.commit();
-    return submissionId;
+    return {
+      submissionId,
+      status: finalStatus,
+      rewardAmountPKR: currentLiveEarnerRate,
+      referralCommissionPKR: isAutoApproved ? referralCommissionPKR : 0,
+    };
   } catch (error) {
+    // If atomic auto-credit hits a rule edge case on an optional mirror doc, safely fall back to pending_approval queue
+    if (isAutoApproved) {
+      try {
+        const fallbackBatch = writeBatch(db);
+        fallbackBatch.set(proofRef, {
+          userId: authUid,
+          ...(uid !== authUid ? { canonicalUid: uid } : {}),
+          imageHash: safeHash,
+          proofHash: safeHash,
+          submissionId,
+          campaignId: safeCampaignId,
+          createdAt: serverTimestamp(),
+        });
+        fallbackBatch.set(subRef, {
+          id: submissionId,
+          userId: authUid,
+          ownerUid: authUid,
+          ...(uid !== authUid ? { canonicalUid: uid } : {}),
+          submissionKey: `${authUid}_${safeCampaignId}`.slice(0, 200),
+          userName: (params.userName || 'Earner').trim().slice(0, 120) || 'Earner',
+          userEmail: (params.userEmail || 'earner@gmail.com').trim().slice(0, 160) || 'earner@gmail.com',
+          campaignId: safeCampaignId,
+          campaignTitle: (params.campaignTitle || 'Boss Social Campaign').trim().slice(0, 180) || 'Boss Social Campaign',
+          platform: (params.platform || 'youtube').trim().slice(0, 60) || 'youtube',
+          metric: (params.metric || 'views').trim().slice(0, 80) || 'views',
+          taskId: safeTaskId,
+          serviceId: safeServiceId,
+          proofUrl: (params.proofUrl || '').trim().slice(0, 1000),
+          screenshotUrl: (params.screenshotUrl || '').slice(0, 650000),
+          proofNotes: (params.proofNotes || '').slice(0, 500),
+          imageHash: safeHash,
+          proofHash: safeHash,
+          rewardAmount: currentLiveEarnerRate,
+          rewardAmountPKR: currentLiveEarnerRate,
+          originalTaskRatePKR: originalTaskRate,
+          liveEarnerRatePKR: currentLiveEarnerRate,
+          rateSpreadPKR,
+          creditedToOwnerAccount: 'ssaboor2t@gmail.com',
+          status: 'pending_approval',
+          autoVerified: false,
+          flagReason: 'Low OCR Match - Manual Review',
+          ...(typeof params.ocrConfidence === 'number' ? { ocrConfidence: params.ocrConfidence } : {}),
+          ...(params.ocrSummary ? { ocrSummary: params.ocrSummary.slice(0, 240) } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await fallbackBatch.commit();
+        return {
+          submissionId,
+          status: 'pending_approval',
+          rewardAmountPKR: currentLiveEarnerRate,
+          referralCommissionPKR: 0,
+        };
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.WRITE, `taskSubmissions/${submissionId}`);
+        throw fallbackErr;
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, `taskSubmissions/${submissionId}`);
     throw error;
   }
@@ -1978,12 +2166,8 @@ export function observeUserWallet(ownerUid: string, onData: (wallet: FsUserWalle
           unfollowPenaltyCount: safeNum(raw.unfollowPenaltyCount, 0),
           penaltyFinesPKR: safeNum(raw.penaltyFinesPKR, 0),
           totalFinesDeductedPKR: safeNum(raw.totalFinesDeductedPKR, 0),
-          hasPurchasedMin200Package: Boolean(
-            raw.hasPurchasedMin200Package ||
-              raw.trackAUnlocked ||
-              raw.isWithdrawUnlocked ||
-              raw.withdrawUnlocked
-          ),
+          hasPurchasedMin200Package: evaluateWithdrawUnlockFromDoc(raw as Record<string, unknown>) === true,
+          withdrawUnlocked: evaluateWithdrawUnlockFromDoc(raw as Record<string, unknown>),
           referredUsersCount: Math.max(
             0,
             Math.floor(safeNum(raw.referredUsersCount, safeNum(raw.totalReferralsCount, 0)))
@@ -2154,6 +2338,52 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
     explicitIsBlockedFalse: strongUnblock,
     updatedMs: Math.max(updatedMs, unblockedAtMs, blockedAtMs),
   };
+}
+
+export function evaluateWithdrawUnlockFromDoc(raw?: Record<string, unknown> | null): boolean | undefined {
+  if (!raw) return undefined;
+  const hasAnyFlag =
+    raw.withdrawUnlocked !== undefined ||
+    raw.isWithdrawUnlocked !== undefined ||
+    raw.trackAUnlocked !== undefined ||
+    raw.hasPurchasedMin200Package !== undefined;
+  if (!hasAnyFlag) return undefined;
+  // Respect explicit Admin uncheck (`false`) even if another legacy field still reads true
+  if (
+    raw.withdrawUnlocked === false ||
+    raw.isWithdrawUnlocked === false ||
+    raw.trackAUnlocked === false
+  ) {
+    return false;
+  }
+  if (
+    raw.withdrawUnlocked === true ||
+    raw.isWithdrawUnlocked === true ||
+    raw.trackAUnlocked === true ||
+    raw.hasPurchasedMin200Package === true
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveCombinedWithdrawUnlock(
+  userDoc?: Record<string, unknown> | null,
+  accDoc?: Record<string, unknown> | null
+): boolean | undefined {
+  const uFlag = evaluateWithdrawUnlockFromDoc(userDoc);
+  const aFlag = evaluateWithdrawUnlockFromDoc(accDoc);
+  if (uFlag === undefined && aFlag === undefined) return undefined;
+  if (uFlag !== undefined && aFlag === undefined) return uFlag;
+  if (uFlag === undefined && aFlag !== undefined) return aFlag;
+  const uMs = parseDocUpdatedMs(userDoc);
+  const aMs = parseDocUpdatedMs(accDoc);
+  if (uFlag === false && aFlag === false) return false;
+  if (uFlag === true && aFlag === true) return true;
+  // On conflict, prefer newest timestamp; on tie, respect explicit lock (false)
+  if (uMs > aMs) return uFlag;
+  if (aMs > uMs) return aFlag;
+  return false;
 }
 
 export interface AccountBlockResolution {
@@ -3768,6 +3998,8 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
           safeNum(userRaw?.totalSpentPKR, safeNum(accRaw?.totalSpentPKR, 0))
         ),
         isBuyer: Boolean(userRaw?.isBuyer) || Boolean(accRaw?.isBuyer),
+        hasPurchasedMin200Package: resolveCombinedWithdrawUnlock(userRaw, accRaw),
+        withdrawUnlocked: resolveCombinedWithdrawUnlock(userRaw, accRaw),
         lastLoginAt: safeStr(primary.lastLoginAt || secondary.lastLoginAt),
       });
     };

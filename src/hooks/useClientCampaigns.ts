@@ -623,7 +623,8 @@ export function useClientCampaigns(params: {
   const setTargetUrl = useCallback(
     (url: string) => {
       setTargetUrls((prev) => [url, ...prev.slice(1)]);
-      detectAndSwitchForUrl(url, false);
+      const looksCompleteUrl = /^https?:\/\/[^/\s]+\.[a-z]{2,}/i.test(url.trim());
+      detectAndSwitchForUrl(url, looksCompleteUrl);
     },
     [detectAndSwitchForUrl]
   );
@@ -631,7 +632,8 @@ export function useClientCampaigns(params: {
   const updateTargetUrlAt = useCallback(
     (index: number, value: string) => {
       setTargetUrls((prev) => prev.map((item, idx) => (idx === index ? value : item)));
-      detectAndSwitchForUrl(value, false);
+      const looksCompleteUrl = /^https?:\/\/[^/\s]+\.[a-z]{2,}/i.test(value.trim());
+      detectAndSwitchForUrl(value, looksCompleteUrl);
     },
     [detectAndSwitchForUrl]
   );

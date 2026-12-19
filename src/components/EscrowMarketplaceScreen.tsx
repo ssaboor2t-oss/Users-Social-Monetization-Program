@@ -49,6 +49,7 @@ import {
   SellerReview,
   UserPresenceInfo,
 } from '../types/models';
+import { detectEscrowCategoryFromContent } from '../utils/autoCategory';
 import {
   approveAndReleaseEscrowDeal,
   claimSellerUidOnDeal,
@@ -708,19 +709,28 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
         if (typeFilter === 'PHYSICAL' && !l.isPhysical) return false;
         if (typeFilter === 'DIGITAL' && l.isPhysical) return false;
         if (selectedCategory !== EscrowCategory.ALL) {
+          const detectedForFilter =
+            l.category === EscrowCategory.OTHER_CUSTOM || l.category === EscrowCategory.DIGITAL_PRODUCT
+              ? detectEscrowCategoryFromContent({
+                  title: l.title,
+                  description: l.description,
+                  previewUrl: l.previewUrl,
+                })?.category
+              : undefined;
+          const effectiveCat = detectedForFilter || l.category;
           if (selectedCategory === EscrowCategory.FASHION_SHOES) {
-            if (l.category !== EscrowCategory.FASHION_SHOES && l.category !== EscrowCategory.HOME_ACCESSORIES) {
+            if (effectiveCat !== EscrowCategory.FASHION_SHOES && effectiveCat !== EscrowCategory.HOME_ACCESSORIES) {
               return false;
             }
           } else if (selectedCategory === EscrowCategory.OTHER_CUSTOM) {
             if (
-              l.category !== EscrowCategory.OTHER_CUSTOM &&
-              l.category !== EscrowCategory.PHYSICAL_CUSTOM &&
-              l.category !== EscrowCategory.DIGITAL_PRODUCT
+              effectiveCat !== EscrowCategory.OTHER_CUSTOM &&
+              effectiveCat !== EscrowCategory.PHYSICAL_CUSTOM &&
+              effectiveCat !== EscrowCategory.DIGITAL_PRODUCT
             ) {
               return false;
             }
-          } else if (l.category !== selectedCategory) {
+          } else if (effectiveCat !== selectedCategory) {
             return false;
           }
         }
@@ -1983,6 +1993,8 @@ const CreateListingModal: React.FC<{
       savedDraft?.category ??
       (defaultPhysical ? EscrowCategory.MOBILE_ELECTRONICS : EscrowCategory.YOUTUBE_CHANNEL)
   );
+  const [categoryManual, setCategoryManual] = useState<boolean>(false);
+  const [autoDetectedLabel, setAutoDetectedLabel] = useState<string | null>(null);
   const [isPhysical, setIsPhysical] = useState(() => savedDraft?.isPhysical ?? defaultPhysical);
   const [title, setTitle] = useState(() => savedDraft?.title ?? '');
   const [specs, setSpecs] = useState(() => savedDraft?.specs ?? '');
@@ -2034,6 +2046,22 @@ const CreateListingModal: React.FC<{
   useEffect(() => {
     flushDraft();
   });
+
+  useEffect(() => {
+    if (categoryManual) return;
+    const detected = detectEscrowCategoryFromContent({ title, description, previewUrl });
+    if (!detected) {
+      setAutoDetectedLabel(null);
+      return;
+    }
+    setAutoDetectedLabel(detected.label);
+    if (detected.category !== category) {
+      setCategory(detected.category);
+      const phys = Boolean(ESCROW_CATEGORY_META[detected.category]?.isPhysicalDefault);
+      setIsPhysical(phys);
+      if (!deliveryTouched) setDeliveryTimeHours(phys ? 48 : 24);
+    }
+  }, [title, description, previewUrl, categoryManual, category, deliveryTouched]);
 
   const handleCloseClean = () => {
     clearSessionDraft(CREATE_LISTING_DRAFT_KEY);
@@ -2168,11 +2196,20 @@ const CreateListingModal: React.FC<{
           {/* Category & Item Type (Auto-Synced) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-bold text-slate-300 mb-1">Category *</label>
+              <label className="block font-bold text-slate-300 mb-1">
+                Category *{' '}
+                {!categoryManual && autoDetectedLabel && (
+                  <span className="text-[10px] font-semibold text-emerald-300">
+                    (Auto: {autoDetectedLabel})
+                  </span>
+                )}
+              </label>
               <select
                 value={category}
                 onChange={(e) => {
                   const nextCat = e.target.value as Exclude<EscrowCategory, EscrowCategory.ALL>;
+                  setCategoryManual(true);
+                  setAutoDetectedLabel(null);
                   setCategory(nextCat);
                   const phys = Boolean(ESCROW_CATEGORY_META[nextCat]?.isPhysicalDefault);
                   setIsPhysical(phys);

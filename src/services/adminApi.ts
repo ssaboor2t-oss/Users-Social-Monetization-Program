@@ -20,6 +20,7 @@ import {
   checkAccountBlockStatusForAuth,
   createCampaignInFirestore,
   createPayoutRequestInFirestore,
+  evaluateWithdrawUnlockFromDoc,
   fetchActiveFeedCampaignsOnce,
   fetchPricingCatalogOnce,
   fetchUserPayoutsOnce,
@@ -29,6 +30,7 @@ import {
   readDocBalancePKR,
   resolveActiveCanonicalUid,
   resolveBestRealUserName,
+  resolveCombinedWithdrawUnlock,
   resolveHighestValueCanonicalAccount,
   setCanonicalSessionMapping,
   submitTaskProofAtomic,
@@ -1146,7 +1148,7 @@ export async function submitTaskProofApi(payload: {
       };
     }
 
-    const submissionId = await submitTaskProofAtomic({
+    const { submissionId, status } = await submitTaskProofAtomic({
       campaignId: payload.campaignId,
       campaignTitle: payload.campaignTitle || 'Task',
       platform: payload.platform || 'youtube',
@@ -1164,7 +1166,10 @@ export async function submitTaskProofApi(payload: {
 
     return {
       kind: 'success',
-      message: 'Proof submit ho gaya! Status: PENDING_VERIFICATION.',
+      message:
+        status === 'auto_approved'
+          ? 'Auto-verified! Reward wallet mein credit ho gaya.'
+          : 'Proof submit ho gaya! Status: pending_approval.',
       submissionId,
     };
   } catch (err) {
@@ -1332,9 +1337,15 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
         activeReferees: safeNum(data.activeReferees, 0),
         referralBonusEarnedPKR: safeNum(data.referralBonusEarnedPKR, 0),
         referralCommissionPKR: safeNum(data.referralCommissionPKR, 0),
-        hasPurchasedMin200Package: Boolean(
-          data.hasPurchasedMin200Package || uData?.isBuyer || aData?.isBuyer
-        ),
+        hasPurchasedMin200Package: (() => {
+          const wFlag = evaluateWithdrawUnlockFromDoc(data);
+          const accFlag = resolveCombinedWithdrawUnlock(
+            (uData as Record<string, unknown> | undefined) || undefined,
+            (aData as Record<string, unknown> | undefined) || undefined
+          );
+          if (wFlag === false || accFlag === false) return false;
+          return Boolean(wFlag === true || accFlag === true);
+        })(),
       };
       return { wallet };
     }

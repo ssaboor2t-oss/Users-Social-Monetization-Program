@@ -655,6 +655,12 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
                     Enter a valid Trustpilot URL (e.g. https://www.trustpilot.com/review/yourbusiness.com)
                   </p>
                 )}
+              {targetUrl.trim().length >= 8 && (
+                <p className="mt-1.5 text-[11px] font-semibold text-emerald-300/90 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  Auto-detected category: <span className="text-white">{getCampaignDisplayTitle(selectedType)}</span>
+                </p>
+              )}
             </div>
           )}
 

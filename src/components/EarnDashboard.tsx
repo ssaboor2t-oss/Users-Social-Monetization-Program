@@ -38,7 +38,6 @@ import {
   computeGoldenCardStatus,
   DAILY_LIMIT_GROUP_META,
   DailyLimitGroup,
-  detectPlatformFromUrl,
   EarningTask,
   getQualifiedBuyersCount,
   isWalletWithdrawUnlocked,
@@ -56,6 +55,7 @@ import {
 } from '../types/models';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
 import { VipGoldenCard } from './VipGoldenCard';
+import { resolveEffectiveTaskCategory } from '../utils/autoCategory';
 import {
   formatCountdownHhMmSs,
   formatPkr,
@@ -109,7 +109,16 @@ interface EarnDashboardProps {
   onCancelTask: () => void;
   onVerifyAndCompleteTask: (
     task: EarningTask,
-    options?: { isInstalledOnDevice?: boolean; screenshotHash?: string; screenshotBase64?: string }
+    options?: {
+      isInstalledOnDevice?: boolean;
+      screenshotHash?: string;
+      screenshotBase64?: string;
+      autoDecision?: 'auto_approved' | 'pending_approval';
+      autoVerified?: boolean;
+      flagReason?: string;
+      ocrConfidence?: number;
+      ocrSummary?: string;
+    }
   ) => Promise<boolean>;
   onApplyUnfollowPenalty: (taskTitle?: string) => void;
   onOpenWithdrawalSheet: () => void;
@@ -300,23 +309,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
 
   const filteredTasks = useMemo(() => {
     if (selectedCategory === TaskCategory.ALL) return tasks;
-    return tasks.filter((t) => {
-      if (t.category !== selectedCategory) return false;
-      const detected = detectPlatformFromUrl(t.targetUrl);
-      if (detected && detected.isExplicitDomain) {
-        if (
-          selectedCategory === TaskCategory.YOUTUBE_VIDEO ||
-          selectedCategory === TaskCategory.YOUTUBE_SUBSCRIBE
-        ) {
-          return (
-            detected.taskCategory === TaskCategory.YOUTUBE_VIDEO ||
-            detected.taskCategory === TaskCategory.YOUTUBE_SUBSCRIBE
-          );
-        }
-        return detected.taskCategory === selectedCategory;
-      }
-      return true;
-    });
+    return tasks.filter((t) => resolveEffectiveTaskCategory(t) === selectedCategory);
   }, [tasks, selectedCategory]);
 
   const activeQueueIndex = useMemo(() => {

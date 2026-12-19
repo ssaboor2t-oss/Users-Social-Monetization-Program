@@ -337,6 +337,90 @@ service cloud.firestore {
       ]);
     }
 
+    function withinAutoDelta(newVal, oldVal, maxDelta) {
+      return newVal is number && newVal >= oldVal && newVal <= oldVal + maxDelta + 0.02;
+    }
+
+    function checkAutoTaskRewardPayload(subData, diffKeys) {
+      return subData.userId == request.auth.uid
+        && subData.status == 'auto_approved'
+        && subData.autoVerified == true
+        && subData.rewardAmountPKR is number
+        && subData.rewardAmountPKR > 0
+        && subData.rewardAmountPKR <= 500
+        && (!diffKeys.hasAny(['balancePKR']) || withinAutoDelta(request.resource.data.balancePKR, resource.data.get('balancePKR', 0), subData.rewardAmountPKR))
+        && (!diffKeys.hasAny(['walletBalance']) || withinAutoDelta(request.resource.data.walletBalance, resource.data.get('walletBalance', 0), subData.rewardAmountPKR))
+        && (!diffKeys.hasAny(['walletBalancePKR']) || withinAutoDelta(request.resource.data.walletBalancePKR, resource.data.get('walletBalancePKR', 0), subData.rewardAmountPKR))
+        && (!diffKeys.hasAny(['availableBalancePKR']) || withinAutoDelta(request.resource.data.availableBalancePKR, resource.data.get('availableBalancePKR', 0), subData.rewardAmountPKR))
+        && (!diffKeys.hasAny(['balance']) || withinAutoDelta(request.resource.data.balance, resource.data.get('balance', 0), subData.rewardAmountPKR))
+        && (!diffKeys.hasAny(['totalEarnedPKR']) || withinAutoDelta(request.resource.data.totalEarnedPKR, resource.data.get('totalEarnedPKR', 0), subData.rewardAmountPKR))
+        && (!diffKeys.hasAny(['approvedTasksCount']) || (
+             request.resource.data.approvedTasksCount is number
+             && request.resource.data.approvedTasksCount >= resource.data.get('approvedTasksCount', 0)
+             && request.resource.data.approvedTasksCount <= resource.data.get('approvedTasksCount', 0) + 1
+           ));
+    }
+
+    function isVerifiedAutoTaskRewardCredit(targetUid) {
+      return isSignedIn()
+        && (isSelfDocId(targetUid) || (authEmail() != '' && targetUid.lower() == authEmail()))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'balancePKR',
+             'walletBalance',
+             'walletBalancePKR',
+             'availableBalancePKR',
+             'balance',
+             'totalEarnedPKR',
+             'approvedTasksCount',
+             'lastAutoTaskSubmissionId',
+             'updatedAt'
+           ])
+        && 'lastAutoTaskSubmissionId' in request.resource.data
+        && request.resource.data.lastAutoTaskSubmissionId is string
+        && request.resource.data.lastAutoTaskSubmissionId.size() >= 8
+        && !exists(/databases/$(database)/documents/taskSubmissions/$(request.resource.data.lastAutoTaskSubmissionId))
+        && existsAfter(/databases/$(database)/documents/taskSubmissions/$(request.resource.data.lastAutoTaskSubmissionId))
+        && checkAutoTaskRewardPayload(
+             getAfter(/databases/$(database)/documents/taskSubmissions/$(request.resource.data.lastAutoTaskSubmissionId)).data,
+             request.resource.data.diff(resource.data).affectedKeys()
+           );
+    }
+
+    function checkAutoTaskReferralPayload(targetUid, subData, diffKeys) {
+      return subData.userId == request.auth.uid
+        && subData.status == 'auto_approved'
+        && subData.autoVerified == true
+        && subData.referredByUid == targetUid
+        && targetUid != request.auth.uid
+        && subData.referralCommissionPKR is number
+        && subData.referralCommissionPKR > 0
+        && subData.referralCommissionPKR <= 50
+        && (!diffKeys.hasAny(['balancePKR']) || withinAutoDelta(request.resource.data.balancePKR, resource.data.get('balancePKR', 0), subData.referralCommissionPKR))
+        && (!diffKeys.hasAny(['referralCommissionPKR']) || withinAutoDelta(request.resource.data.referralCommissionPKR, resource.data.get('referralCommissionPKR', 0), subData.referralCommissionPKR))
+        && (!diffKeys.hasAny(['referralCommissionEarnedPKR']) || withinAutoDelta(request.resource.data.referralCommissionEarnedPKR, resource.data.get('referralCommissionEarnedPKR', 0), subData.referralCommissionPKR));
+    }
+
+    function isVerifiedAutoTaskReferralCredit(targetUid) {
+      return isSignedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'balancePKR',
+             'referralCommissionPKR',
+             'referralCommissionEarnedPKR',
+             'lastAutoTaskSubmissionId',
+             'updatedAt'
+           ])
+        && 'lastAutoTaskSubmissionId' in request.resource.data
+        && request.resource.data.lastAutoTaskSubmissionId is string
+        && request.resource.data.lastAutoTaskSubmissionId.size() >= 8
+        && !exists(/databases/$(database)/documents/taskSubmissions/$(request.resource.data.lastAutoTaskSubmissionId))
+        && existsAfter(/databases/$(database)/documents/taskSubmissions/$(request.resource.data.lastAutoTaskSubmissionId))
+        && checkAutoTaskReferralPayload(
+             targetUid,
+             getAfter(/databases/$(database)/documents/taskSubmissions/$(request.resource.data.lastAutoTaskSubmissionId)).data,
+             request.resource.data.diff(resource.data).affectedKeys()
+           );
+    }
+
     // =========================================================================
     // CONNECTION TEST DOC
     // =========================================================================
@@ -451,7 +535,8 @@ service cloud.firestore {
         || (isSignedIn()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
           && noSelfBalanceInflation())
-        || isBuyerSettlingEscrowCredit(userId);
+        || isBuyerSettlingEscrowCredit(userId)
+        || isVerifiedAutoTaskRewardCredit(userId);
       allow delete: if isOwnShadowDoc(userId, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -491,7 +576,8 @@ service cloud.firestore {
         || (isSignedIn()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
           && noSelfBalanceInflation())
-        || isBuyerSettlingEscrowCredit(accountId);
+        || isBuyerSettlingEscrowCredit(accountId)
+        || isVerifiedAutoTaskRewardCredit(accountId);
       allow delete: if isOwnShadowDoc(accountId, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -531,7 +617,9 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(uid)
-        || isAuctionVoucherRefund(uid);
+        || isAuctionVoucherRefund(uid)
+        || isVerifiedAutoTaskRewardCredit(uid)
+        || isVerifiedAutoTaskReferralCredit(uid);
       allow delete: if isOwnShadowDoc(uid, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -565,7 +653,8 @@ service cloud.firestore {
           && noPrivilegeEscalation()
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(uid)
-        || isAuctionVoucherRefund(uid);
+        || isAuctionVoucherRefund(uid)
+        || isVerifiedAutoTaskRewardCredit(uid);
       allow delete: if isOwnShadowDoc(uid, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -713,11 +802,32 @@ service cloud.firestore {
         && (request.resource.data.userId == request.auth.uid
             || request.resource.data.earnerUid == request.auth.uid
             || request.resource.data.uid == request.auth.uid)
-        && (request.resource.data.status == 'PENDING'
-            || request.resource.data.status == 'PENDING_REVIEW'
-            || request.resource.data.status == 'PENDING_VERIFICATION'
-            || request.resource.data.status == 'pending'
-            || request.resource.data.status == 'pending_verification')
+        && (
+          request.resource.data.status in [
+            'PENDING',
+            'PENDING_REVIEW',
+            'PENDING_VERIFICATION',
+            'pending',
+            'pending_verification',
+            'pending_approval'
+          ]
+          || (
+            request.resource.data.status == 'auto_approved'
+            && request.resource.data.autoVerified == true
+            && request.resource.data.rewardAmountPKR is number
+            && request.resource.data.rewardAmountPKR > 0
+            && request.resource.data.rewardAmountPKR <= 500
+            && request.resource.data.imageHash is string
+            && request.resource.data.imageHash.size() >= 16
+            && !exists(/databases/$(database)/documents/proofHashes/$(request.resource.data.imageHash))
+            && existsAfter(/databases/$(database)/documents/proofHashes/$(request.resource.data.imageHash))
+            && request.resource.data.campaignId is string
+            && (
+              exists(/databases/$(database)/documents/campaigns/$(request.resource.data.campaignId))
+              || exists(/databases/$(database)/documents/activeFeedCampaigns/$(request.resource.data.campaignId))
+            )
+          )
+        )
         && (!('proofImage' in request.resource.data) || safeStr(request.resource.data.proofImage, 750000))
         && (!('screenshotUrl' in request.resource.data) || safeStr(request.resource.data.screenshotUrl, 750000));
       allow update, delete: if false;

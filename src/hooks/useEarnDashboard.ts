@@ -45,6 +45,7 @@ import {
 } from '../utils/draftPersistence';
 import * as adminApi from '../services/adminApi';
 import * as fsService from '../services/firestoreService';
+import { resolveEffectiveTaskCategory } from '../utils/autoCategory';
 
 export function isTaskEligibleForUser(
   task: EarningTask | null | undefined,
@@ -496,6 +497,19 @@ export function useEarnDashboard(params: {
   const canonicalBalanceRef = useRef<number>(
     typeof canonicalBalancePkr === 'number' ? canonicalBalancePkr : 0
   );
+  const accountWithdrawFlagRef = useRef<boolean | undefined>(undefined);
+  const walletWithdrawFlagRef = useRef<boolean | undefined>(undefined);
+  const organicMin200CampaignRef = useRef<boolean>(false);
+
+  const computeLiveWithdrawUnlocked = useCallback((): boolean => {
+    if (organicMin200CampaignRef.current) return true;
+    if (accountWithdrawFlagRef.current === false || walletWithdrawFlagRef.current === false) {
+      return false;
+    }
+    return Boolean(
+      accountWithdrawFlagRef.current === true || walletWithdrawFlagRef.current === true
+    );
+  }, []);
 
   const [tasks, setTasks] = useState<EarningTask[]>([]);
   const [activeBannerAds, setActiveBannerAds] = useState<SponsoredBannerAd[]>([]);
@@ -512,6 +526,9 @@ export function useEarnDashboard(params: {
   useEffect(() => {
     accountDocBalRef.current = 0;
     walletDocBalRef.current = 0;
+    accountWithdrawFlagRef.current = undefined;
+    walletWithdrawFlagRef.current = undefined;
+    organicMin200CampaignRef.current = false;
     if (!userId) {
       setWalletState(buildDefaultWalletState(false, null));
     }
@@ -1415,9 +1432,13 @@ export function useEarnDashboard(params: {
     unsubs.push(
       fsService.observeUserAccount(userId, (account) => {
         accountDocBalRef.current = Math.max(0, account?.balancePKR ?? 0);
+        accountWithdrawFlagRef.current = account?.withdrawUnlocked;
+        const liveUnlocked = computeLiveWithdrawUnlocked();
         setWalletState((prev) => ({
           ...prev,
           isSuspended: account?.isSuspended === true,
+          hasPurchasedMin200Package: liveUnlocked,
+          isDepositVerified: liveUnlocked,
           balancePkr: Math.max(
             accountDocBalRef.current,
             walletDocBalRef.current,
@@ -1438,8 +1459,12 @@ export function useEarnDashboard(params: {
       fsService.observeUserWallet(userId, (fsWallet) => {
         if (!fsWallet) {
           walletDocBalRef.current = 0;
+          walletWithdrawFlagRef.current = undefined;
+          const liveUnlocked = computeLiveWithdrawUnlocked();
           setWalletState((current) => ({
             ...current,
+            hasPurchasedMin200Package: liveUnlocked,
+            isDepositVerified: liveUnlocked,
             balancePkr: Math.max(
               accountDocBalRef.current,
               canonicalBalanceRef.current
@@ -1448,6 +1473,7 @@ export function useEarnDashboard(params: {
           return;
         }
         walletDocBalRef.current = Math.max(0, fsWallet.balancePKR);
+        walletWithdrawFlagRef.current = fsWallet.withdrawUnlocked;
         const todayDate = currentPktDateString();
         const isNewDay =
           Boolean(fsWallet.todayLastActiveDate) && fsWallet.todayLastActiveDate !== todayDate;
@@ -1470,8 +1496,7 @@ export function useEarnDashboard(params: {
           });
         }
         setWalletState((current) => {
-          const unlocked =
-            current.hasPurchasedMin200Package || fsWallet.hasPurchasedMin200Package === true;
+          const unlocked = computeLiveWithdrawUnlocked();
           return {
             ...current,
             balancePkr: Math.max(
@@ -1826,7 +1851,10 @@ export function useEarnDashboard(params: {
           }
 
           setWalletState((current) => {
-            const unlocked = current.hasPurchasedMin200Package || Boolean(wDto?.hasPurchasedMin200Package);
+            if (typeof wDto?.hasPurchasedMin200Package === 'boolean' && walletWithdrawFlagRef.current === undefined) {
+              walletWithdrawFlagRef.current = wDto.hasPurchasedMin200Package;
+            }
+            const unlocked = computeLiveWithdrawUnlocked();
             const nextBal =
               wDto?.balancePKR !== undefined
                 ? Math.max(
@@ -1990,19 +2018,20 @@ export function useEarnDashboard(params: {
       return isApproved && paidAmount >= MASTER_MIN_PACKAGE_UNLOCK_PKR;
     });
 
-    if (hasApprovedMin200Campaign && !walletRef.current.hasPurchasedMin200Package) {
-      setWalletState((current) =>
-        current.hasPurchasedMin200Package
-          ? current
-          : {
-              ...current,
-              hasPurchasedMin200Package: true,
-              isDepositVerified: true,
-            }
-      );
-    }
+    organicMin200CampaignRef.current = hasApprovedMin200Campaign;
+    const liveUnlocked = computeLiveWithdrawUnlocked();
+    setWalletState((current) =>
+      current.hasPurchasedMin200Package === liveUnlocked &&
+      current.isDepositVerified === liveUnlocked
+        ? current
+        : {
+            ...current,
+            hasPurchasedMin200Package: liveUnlocked,
+            isDepositVerified: liveUnlocked,
+          }
+    );
     // Own campaigns are NEVER added to Earner Tasks (Self-Task Exclusion).
-  }, []);
+  }, [computeLiveWithdrawUnlocked]);
 
   const startTask = useCallback(
     (task: EarningTask) => {
@@ -2084,7 +2113,16 @@ export function useEarnDashboard(params: {
   const verifyAndCompleteTask = useCallback(
     async (
       task: EarningTask,
-      options?: { isInstalledOnDevice?: boolean; screenshotHash?: string; screenshotBase64?: string }
+      options?: {
+        isInstalledOnDevice?: boolean;
+        screenshotHash?: string;
+        screenshotBase64?: string;
+        autoDecision?: 'auto_approved' | 'pending_approval';
+        autoVerified?: boolean;
+        flagReason?: string;
+        ocrConfidence?: number;
+        ocrSummary?: string;
+      }
     ): Promise<boolean> => {
       const isInstalledOnDevice = options?.isInstalledOnDevice ?? true;
       if (walletRef.current.isSuspended) {
@@ -2136,7 +2174,7 @@ export function useEarnDashboard(params: {
             isTaskEligibleForUser(t, userId, userEmail, submittedTaskIdsRef.current)
         );
         const remainingInCat = remainingAll.filter(
-          (t) => cat === TaskCategory.ALL || t.category === cat
+          (t) => cat === TaskCategory.ALL || resolveEffectiveTaskCategory(t) === cat
         );
         const nextTask = (remainingInCat.length > 0 ? remainingInCat : remainingAll)[0] || null;
         if (autoPlayTimerRef.current !== null) {
@@ -2309,10 +2347,12 @@ export function useEarnDashboard(params: {
       });
 
       let submittedOk = false;
+      let finalSubmissionStatus: 'auto_approved' | 'pending_approval' = 'pending_approval';
+      let creditedReward = reward;
 
       if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
         try {
-          await fsService.submitTaskProofAtomic({
+          const result = await fsService.submitTaskProofAtomic({
             campaignId,
             campaignTitle: task.title,
             platform: campaignPlatform,
@@ -2331,8 +2371,15 @@ export function useEarnDashboard(params: {
             durationSeconds: task.durationSeconds,
             userName: resolvedName,
             userEmail: resolvedEmail || 'earner@gmail.com',
+            autoDecision: options?.autoDecision,
+            autoVerified: options?.autoVerified,
+            flagReason: options?.flagReason,
+            ocrConfidence: options?.ocrConfidence,
+            ocrSummary: options?.ocrSummary,
           });
           submittedOk = true;
+          finalSubmissionStatus = result.status;
+          creditedReward = result.rewardAmountPKR > 0 ? result.rewardAmountPKR : reward;
         } catch (err) {
           submittedTaskIdsRef.current.delete(task.id);
           submittedTaskIdsRef.current.delete(`campaign_${campaignId}`);
@@ -2415,6 +2462,11 @@ export function useEarnDashboard(params: {
       }
 
       // Live wallet & daily limit update (zero reload)
+      const isAutoApprovedNow = finalSubmissionStatus === 'auto_approved';
+      if (isAutoApprovedNow) {
+        walletDocBalRef.current = roundPkr(walletDocBalRef.current + creditedReward);
+        accountDocBalRef.current = roundPkr(accountDocBalRef.current + creditedReward);
+      }
       setWalletState((current) => {
         const nextCounts = { ...current.dailyTaskCounts };
         nextCounts[task.dailyLimitGroup] = (nextCounts[task.dailyLimitGroup] ?? 0) + 1;
@@ -2428,14 +2480,23 @@ export function useEarnDashboard(params: {
             todayCompletedTasks: nextToday,
             todayLastActiveDate: todayDate,
             dailyTaskCounts: stringCounts,
-            pendingEarningsDeltaPKR: reward,
-            pendingTasksDelta: 1,
+            ...(isAutoApprovedNow
+              ? {}
+              : { pendingEarningsDeltaPKR: creditedReward, pendingTasksDelta: 1 }),
             deviceId,
           });
         }
         return {
           ...current,
-          pendingEarningsPkr: roundPkr(current.pendingEarningsPkr + reward),
+          ...(isAutoApprovedNow
+            ? {
+                balancePkr: roundPkr(current.balancePkr + creditedReward),
+                totalLifetimeEarnedPkr: roundPkr(current.totalLifetimeEarnedPkr + creditedReward),
+                completedTasksCount: current.completedTasksCount + 1,
+              }
+            : {
+                pendingEarningsPkr: roundPkr(current.pendingEarningsPkr + creditedReward),
+              }),
           todayCompletedTasks: nextToday,
           todayLastActiveDate: todayDate,
           dailyTaskCounts: nextCounts,
@@ -2456,7 +2517,7 @@ export function useEarnDashboard(params: {
           isTaskEligibleForUser(t, userId, userEmail, submittedTaskIdsRef.current)
       );
       const remainingInCat = remainingAll.filter(
-        (t) => cat === TaskCategory.ALL || t.category === cat
+        (t) => cat === TaskCategory.ALL || resolveEffectiveTaskCategory(t) === cat
       );
       const nextQueue = remainingInCat.length > 0 ? remainingInCat : remainingAll;
       const nextTask = nextQueue[0] || null;
@@ -2470,8 +2531,12 @@ export function useEarnDashboard(params: {
         autoPlayTimerRef.current = null;
       }
 
+      const successHeadline = isAutoApprovedNow
+        ? `🎉 Auto-verified! Rs. ${creditedReward.toFixed(0)} aapke wallet mein credit ho gaya!`
+        : '⏳ Manual review ke liye bheja gaya (Low OCR Match).';
+
       if (nextTask && autoPlayNextRef.current) {
-        setToastMessage(`+Rs. ${reward.toFixed(0)} Submitted! Loading next task...`);
+        setToastMessage(`${successHeadline} Loading next task...`);
         autoPlayTimerRef.current = window.setTimeout(() => {
           autoPlayTimerRef.current = null;
           if (!autoPlayNextRef.current) return;
@@ -2503,11 +2568,9 @@ export function useEarnDashboard(params: {
           setVerificationError(null);
         }, 1500);
       } else if (!nextTask) {
-        setToastMessage(`+Rs. ${reward.toFixed(0)} Submitted! Wait for new task.`);
+        setToastMessage(`${successHeadline} Wait for new task.`);
       } else {
-        setToastMessage(
-          `+Rs. ${reward.toFixed(0)} Submitted! Status: PENDING_VERIFICATION.`
-        );
+        setToastMessage(successHeadline);
       }
 
       if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
