@@ -325,7 +325,7 @@ function formatRemainingTime(
   return { text, isFinalMinute: diff <= 60, isExpired: false };
 }
 
-export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
+export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React.memo(({
   currentUid,
   currentUserName,
   currentUserEmail,
@@ -439,19 +439,17 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
   }, [auctions, currentUid, onNotify]);
 
   // Fetch auction bids ONLY when live auction bid counts change (zero polling interval to protect free-tier quota)
-  const liveBidSignature = useMemo(
-    () =>
-      auctions
-        .filter((a) => a.status === 'LIVE')
-        .map((a) => `${a.id}:${a.totalBids}`)
-        .join('|'),
-    [auctions]
-  );
+  const liveAuctionIdsRef = useRef<string[]>([]);
+  const liveBidSignature = useMemo(() => {
+    const live = auctions.filter((a) => a.status === 'LIVE');
+    liveAuctionIdsRef.current = live.map((a) => a.id);
+    return live.map((a) => `${a.id}:${a.totalBids}`).join('|');
+  }, [auctions]);
 
   useEffect(() => {
     if (!isFirebaseUser || !liveBidSignature) return;
     let cancelled = false;
-    const liveAuctionIds = auctions.filter((a) => a.status === 'LIVE').map((a) => a.id);
+    const liveAuctionIds = liveAuctionIdsRef.current;
     if (liveAuctionIds.length === 0) return;
 
     const fetchAllBids = async () => {
@@ -509,7 +507,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [liveBidSignature, myBids.length, isFirebaseUser, auctions]);
+  }, [liveBidSignature, myBids.length, isFirebaseUser]);
 
   const enteredAuctionIds = useMemo(
     () => new Set(myBids.map((b) => `${b.auctionId}_r${Math.max(1, Math.floor(b.roundNumber ?? 1))}`)),
@@ -1608,6 +1606,6 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = ({
       )}
     </div>
   );
-};
+});
 
 export default WinGiftsAuctionScreen;

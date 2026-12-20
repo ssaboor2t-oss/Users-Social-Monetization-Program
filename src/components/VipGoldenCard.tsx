@@ -9,7 +9,7 @@ interface VipGoldenCardProps {
   onUseDiscount?: () => void;
 }
 
-export const VipGoldenCard: React.FC<VipGoldenCardProps> = ({
+export const VipGoldenCard: React.FC<VipGoldenCardProps> = React.memo(({
   status,
   memberName,
   referralCode,
@@ -236,4 +236,4 @@ export const VipGoldenCard: React.FC<VipGoldenCardProps> = ({
       </div>
     </div>
   );
-};
+});

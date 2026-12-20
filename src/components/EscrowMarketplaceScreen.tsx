@@ -446,7 +446,7 @@ const RoleBadgePill: React.FC<{ badge: UserRoleBadgeInfo; short?: boolean }> = (
   </span>
 );
 
-export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = ({
+export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = React.memo(({
   currentUid,
   currentUserName,
   currentUserEmail,
@@ -514,26 +514,27 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
     inquiry: boolean;
   }>({ buying: false, paying: false, inquiry: false });
 
+  const hasSharedListings = sharedListings !== undefined;
+  const hasSharedDeals = sharedDeals !== undefined;
+  const hasSharedInquiries = sharedInquiries !== undefined;
+  const hasSharedNotifications = sharedNotifications !== undefined;
+
   useEffect(() => {
-    const unsubListings =
-      sharedListings === undefined
-        ? observeMarketplaceListings(isFirebaseUser ? currentUid : null, setLocalListings)
-        : () => {};
-    const unsubDeals =
-      sharedDeals === undefined
-        ? observeUserEscrowDeals(isFirebaseUser ? currentUid : null, cleanEmail, setLocalDeals)
-        : () => {};
-    const unsubInquiries =
-      sharedInquiries === undefined
-        ? observeUserListingInquiries(isFirebaseUser ? currentUid : null, cleanEmail, setLocalInquiries)
-        : () => {};
+    const unsubListings = !hasSharedListings
+      ? observeMarketplaceListings(isFirebaseUser ? currentUid : null, setLocalListings)
+      : () => {};
+    const unsubDeals = !hasSharedDeals
+      ? observeUserEscrowDeals(isFirebaseUser ? currentUid : null, cleanEmail, setLocalDeals)
+      : () => {};
+    const unsubInquiries = !hasSharedInquiries
+      ? observeUserListingInquiries(isFirebaseUser ? currentUid : null, cleanEmail, setLocalInquiries)
+      : () => {};
     const unsubReviews = isFirebaseUser
       ? observeAllSellerReviews(setReviews)
       : () => {};
-    const unsubNotifs =
-      sharedNotifications === undefined
-        ? observeUserNotifications(isFirebaseUser ? currentUid : null, cleanEmail, setLocalNotifications)
-        : () => {};
+    const unsubNotifs = !hasSharedNotifications
+      ? observeUserNotifications(isFirebaseUser ? currentUid : null, cleanEmail, setLocalNotifications)
+      : () => {};
     const unsubPresence = isFirebaseUser
       ? observeEscrowPresenceMap(setPresenceMap)
       : () => {};
@@ -549,10 +550,10 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
     currentUid,
     cleanEmail,
     isFirebaseUser,
-    sharedListings,
-    sharedDeals,
-    sharedInquiries,
-    sharedNotifications,
+    hasSharedListings,
+    hasSharedDeals,
+    hasSharedInquiries,
+    hasSharedNotifications,
   ]);
 
   const listings = sharedListings ?? localListings;
@@ -1952,7 +1953,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = (
       )}
     </div>
   );
-};
+});
 
 /* ---------------- CREATE LISTING MODAL ---------------- */
 

@@ -479,9 +479,9 @@ export const App: React.FC = () => {
     return () => document.removeEventListener('visibilitychange', handleVisibilityResume);
   }, [activeSession, isSessionUnlocked, firebaseUser?.photoURL, syncUserSessionPresence]);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setUiToast(msg);
-  };
+  }, []);
 
   useEffect(() => {
     if (!uiToast) return;
@@ -539,6 +539,7 @@ export const App: React.FC = () => {
         activeSession.isFirebaseUser &&
         isSessionUnlocked
     ),
+    watchListings: currentTab === 'ESCROW',
     onAlert: showToast,
   });
 

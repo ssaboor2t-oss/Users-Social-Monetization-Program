@@ -51,9 +51,10 @@ export function useEscrowLiveAlerts(params: {
   uid: string | null | undefined;
   email: string | null | undefined;
   enabled: boolean;
+  watchListings?: boolean;
   onAlert: (message: string) => void;
 }): EscrowLiveState {
-  const { uid, email, enabled, onAlert } = params;
+  const { uid, email, enabled, watchListings = true, onAlert } = params;
   const cleanEmail = (email || '').trim().toLowerCase();
 
   const [listings, setListings] = useState<MarketplaceListing[]>([]);
@@ -105,8 +106,6 @@ export function useEscrowLiveAlerts(params: {
     const warmTimer = window.setTimeout(() => {
       isWarmRef.current = true;
     }, 2000);
-
-    const unsubListings = observeMarketplaceListings(uid, setListings);
 
     const unsubInquiries = observeUserListingInquiries(uid, cleanEmail, (nextInquiries) => {
       setInquiries(nextInquiries);
@@ -199,12 +198,22 @@ export function useEscrowLiveAlerts(params: {
 
     return () => {
       window.clearTimeout(warmTimer);
-      unsubListings();
       unsubInquiries();
       unsubDeals();
       unsubNotifs();
     };
   }, [enabled, uid, cleanEmail]);
+
+  useEffect(() => {
+    if (!enabled || !uid || !watchListings) {
+      setListings([]);
+      return;
+    }
+    const unsubListings = observeMarketplaceListings(uid, setListings);
+    return () => {
+      unsubListings();
+    };
+  }, [enabled, uid, watchListings]);
 
   const unreadInquiryCount = useMemo(() => {
     if (!uid) return 0;

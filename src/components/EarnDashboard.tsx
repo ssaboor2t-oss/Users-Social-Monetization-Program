@@ -252,7 +252,7 @@ function getPlatformBadgeClass(category: TaskCategory): {
   }
 }
 
-export const EarnDashboard: React.FC<EarnDashboardProps> = ({
+export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
   sectionMode = 'EARN',
   tasks,
   activeBannerAds = [],
@@ -1488,4 +1488,4 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = ({
       )}
     </div>
   );
-};
+});

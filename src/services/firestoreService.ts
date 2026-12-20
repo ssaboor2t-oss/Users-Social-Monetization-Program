@@ -32,6 +32,7 @@ import {
 import { currentPktDateString, safeNum, safeStr, sha256String } from '../utils/crypto';
 import { isStaffRole, pickHighestAuthorityRole } from '../utils/userRoleBadge';
 import * as storage from '../utils/storage';
+import { subscribeSharedDoc } from '../utils/sharedDocSnapshot';
 import {
   AuthType,
   calculateEarnerTaskRewardPKR,
@@ -1852,10 +1853,11 @@ export function observeUserCompletedTaskIds(
       );
     }
 
-    // 3. Live users/{uid}.completedCampaignIds
+    // 3. Live users/{uid}.completedCampaignIds (shared listener)
     unsubs.push(
-      onSnapshot(
-        doc(db, 'users', ownerUid),
+      subscribeSharedDoc(
+        'users',
+        ownerUid,
         (snap) => {
           userDocIds.clear();
           if (snap.exists()) {
@@ -1874,10 +1876,11 @@ export function observeUserCompletedTaskIds(
       )
     );
 
-    // 4. Live userAccounts/{uid}.completedCampaignIds
+    // 4. Live userAccounts/{uid}.completedCampaignIds (shared listener)
     unsubs.push(
-      onSnapshot(
-        doc(db, 'userAccounts', ownerUid),
+      subscribeSharedDoc(
+        'userAccounts',
+        ownerUid,
         (snap) => {
           accountDocIds.clear();
           if (snap.exists()) {
@@ -2440,8 +2443,9 @@ export function observeUserWallet(
 
     const unsubs: Unsubscribe[] = [];
     unsubs.push(
-      onSnapshot(
-        doc(db, 'userWallets', ownerUid),
+      subscribeSharedDoc(
+        'userWallets',
+        ownerUid,
         (snapshot) => {
           hasReceivedPrimary = true;
           primaryRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
@@ -2455,8 +2459,9 @@ export function observeUserWallet(
       )
     );
     unsubs.push(
-      onSnapshot(
-        doc(db, 'wallets', ownerUid),
+      subscribeSharedDoc(
+        'wallets',
+        ownerUid,
         (snapshot) => {
           legacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
           emitMerged();
@@ -2466,8 +2471,9 @@ export function observeUserWallet(
     );
     if (emailLower && emailLower !== ownerUid) {
       unsubs.push(
-        onSnapshot(
-          doc(db, 'wallets', emailLower),
+        subscribeSharedDoc(
+          'wallets',
+          emailLower,
           (snapshot) => {
             emailLegacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
@@ -2478,16 +2484,18 @@ export function observeUserWallet(
     }
     if (authUid && authUid !== ownerUid) {
       unsubs.push(
-        onSnapshot(
-          doc(db, 'userWallets', authUid),
+        subscribeSharedDoc(
+          'userWallets',
+          authUid,
           (snapshot) => {
             authPrimaryRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
           () => {}
         ),
-        onSnapshot(
-          doc(db, 'wallets', authUid),
+        subscribeSharedDoc(
+          'wallets',
+          authUid,
           (snapshot) => {
             authLegacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
@@ -4363,8 +4371,9 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
     const unsubs: Unsubscribe[] = [];
     if (!userAccountsPermissionDenied) {
       unsubs.push(
-        onSnapshot(
-          doc(db, 'userAccounts', ownerUid),
+        subscribeSharedDoc(
+          'userAccounts',
+          ownerUid,
           (snapshot) => {
             accRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
@@ -4385,8 +4394,9 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
     }
 
     unsubs.push(
-      onSnapshot(
-        doc(db, 'users', ownerUid),
+      subscribeSharedDoc(
+        'users',
+        ownerUid,
         (snapshot) => {
           userRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
           emitMerged();
@@ -4398,8 +4408,9 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
     );
 
     unsubs.push(
-      onSnapshot(
-        doc(db, 'adminRoles', ownerUid),
+      subscribeSharedDoc(
+        'adminRoles',
+        ownerUid,
         (snapshot) => {
           adminRoleRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
           emitMerged();
@@ -4412,24 +4423,27 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
 
     if (authUid && authUid !== ownerUid) {
       unsubs.push(
-        onSnapshot(
-          doc(db, 'users', authUid),
+        subscribeSharedDoc(
+          'users',
+          authUid,
           (snapshot) => {
             authUserRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
           () => {}
         ),
-        onSnapshot(
-          doc(db, 'userAccounts', authUid),
+        subscribeSharedDoc(
+          'userAccounts',
+          authUid,
           (snapshot) => {
             authAccRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
           () => {}
         ),
-        onSnapshot(
-          doc(db, 'adminRoles', authUid),
+        subscribeSharedDoc(
+          'adminRoles',
+          authUid,
           (snapshot) => {
             authAdminRoleRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
@@ -4441,8 +4455,9 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
 
     if (authEmailLower && authEmailLower !== ownerUid && authEmailLower !== authUid) {
       unsubs.push(
-        onSnapshot(
-          doc(db, 'adminRoles', authEmailLower),
+        subscribeSharedDoc(
+          'adminRoles',
+          authEmailLower,
           (snapshot) => {
             emailAdminRoleRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
@@ -5026,20 +5041,20 @@ export function observeUserReferrals(
     };
 
     const unsubs: Unsubscribe[] = [
-      attach('ref_referrerUid', query(collection(db, 'referrals'), where('referrerUid', '==', referrerUid), limit(50))),
-      attach('users_referrerUid', query(collection(db, 'users'), where('referrerUid', '==', referrerUid), limit(50))),
-      attach('users_referredByUid', query(collection(db, 'users'), where('referredByUid', '==', referrerUid), limit(50))),
-      attach('userAccounts_referrerUid', query(collection(db, 'userAccounts'), where('referrerUid', '==', referrerUid), limit(50))),
-      attach('userAccounts_referredByUid', query(collection(db, 'userAccounts'), where('referredByUid', '==', referrerUid), limit(50))),
+      attach('ref_referrerUid', query(collection(db, 'referrals'), where('referrerUid', '==', referrerUid), limit(30))),
+      attach('users_referrerUid', query(collection(db, 'users'), where('referrerUid', '==', referrerUid), limit(30))),
+      attach('users_referredByUid', query(collection(db, 'users'), where('referredByUid', '==', referrerUid), limit(30))),
+      attach('userAccounts_referrerUid', query(collection(db, 'userAccounts'), where('referrerUid', '==', referrerUid), limit(30))),
+      attach('userAccounts_referredByUid', query(collection(db, 'userAccounts'), where('referredByUid', '==', referrerUid), limit(30))),
     ];
 
     const cleanCode = storage.normalizeReferralCode(myReferralCode) || `BOSS-${referrerUid.slice(-6).toUpperCase()}`;
     if (cleanCode) {
       unsubs.push(
-        attach('users_referredBy', query(collection(db, 'users'), where('referredBy', '==', cleanCode), limit(50))),
-        attach('users_referredByCode', query(collection(db, 'users'), where('referredByCode', '==', cleanCode), limit(50))),
-        attach('userAccounts_referredBy', query(collection(db, 'userAccounts'), where('referredBy', '==', cleanCode), limit(50))),
-        attach('referrals_referralCode', query(collection(db, 'referrals'), where('referralCode', '==', cleanCode), limit(50)))
+        attach('users_referredBy', query(collection(db, 'users'), where('referredBy', '==', cleanCode), limit(30))),
+        attach('users_referredByCode', query(collection(db, 'users'), where('referredByCode', '==', cleanCode), limit(30))),
+        attach('userAccounts_referredBy', query(collection(db, 'userAccounts'), where('referredBy', '==', cleanCode), limit(30))),
+        attach('referrals_referralCode', query(collection(db, 'referrals'), where('referralCode', '==', cleanCode), limit(30)))
       );
     }
 

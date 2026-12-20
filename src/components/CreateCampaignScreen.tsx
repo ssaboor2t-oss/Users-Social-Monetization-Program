@@ -124,7 +124,7 @@ interface CreateCampaignScreenProps {
   onNotify: (msg: string) => void;
 }
 
-export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
+export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.memo(({
   campaigns,
   selectedPlatformGroup,
   onSelectPlatformGroup,
@@ -1165,7 +1165,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = ({
       )}
     </div>
   );
-};
+});
 
 /* =================== PAYMENT INSTRUCTION MODAL =================== */
 

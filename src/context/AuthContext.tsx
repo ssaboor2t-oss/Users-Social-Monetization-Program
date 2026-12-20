@@ -14,8 +14,8 @@ import {
   User as FirebaseUser,
   UserCredential,
 } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
-import { auth, authPersistenceReady, db, ensureFirebaseAuth, googleProvider } from '../firebase';
+import { auth, authPersistenceReady, ensureFirebaseAuth, googleProvider } from '../firebase';
+import { subscribeSharedDoc } from '../utils/sharedDocSnapshot';
 import {
   clearCanonicalSessionMapping,
   resetUserAccountsPermissionCache,
@@ -441,8 +441,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (cancelled || !auth.currentUser) return;
 
       unsubs.push(
-        onSnapshot(
-          doc(db, 'users', targetUid),
+        subscribeSharedDoc(
+          'users',
+          targetUid,
           (snap) => {
             hasAnySnapshot = true;
             uRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
@@ -452,8 +453,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         )
       );
       unsubs.push(
-        onSnapshot(
-          doc(db, 'userAccounts', targetUid),
+        subscribeSharedDoc(
+          'userAccounts',
+          targetUid,
           (snap) => {
             hasAnySnapshot = true;
             aRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
@@ -463,8 +465,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         )
       );
       unsubs.push(
-        onSnapshot(
-          doc(db, 'userWallets', targetUid),
+        subscribeSharedDoc(
+          'userWallets',
+          targetUid,
           (snap) => {
             hasAnySnapshot = true;
             wRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
@@ -474,8 +477,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         )
       );
       unsubs.push(
-        onSnapshot(
-          doc(db, 'wallets', targetUid),
+        subscribeSharedDoc(
+          'wallets',
+          targetUid,
           (snap) => {
             hasAnySnapshot = true;
             lwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
@@ -485,8 +489,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         )
       );
       unsubs.push(
-        onSnapshot(
-          doc(db, 'adminRoles', targetUid),
+        subscribeSharedDoc(
+          'adminRoles',
+          targetUid,
           (snap) => {
             adminRoleRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
             emitCanonical();
@@ -497,8 +502,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const authUid = auth.currentUser?.uid;
       if (authUid && authUid !== targetUid) {
         unsubs.push(
-          onSnapshot(
-            doc(db, 'users', authUid),
+          subscribeSharedDoc(
+            'users',
+            authUid,
             (snap) => {
               hasAnySnapshot = true;
               authURaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
@@ -506,8 +512,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
             () => {}
           ),
-          onSnapshot(
-            doc(db, 'userAccounts', authUid),
+          subscribeSharedDoc(
+            'userAccounts',
+            authUid,
             (snap) => {
               hasAnySnapshot = true;
               authARaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
@@ -515,8 +522,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
             () => {}
           ),
-          onSnapshot(
-            doc(db, 'userWallets', authUid),
+          subscribeSharedDoc(
+            'userWallets',
+            authUid,
             (snap) => {
               hasAnySnapshot = true;
               authWRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
@@ -524,8 +532,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
             () => {}
           ),
-          onSnapshot(
-            doc(db, 'wallets', authUid),
+          subscribeSharedDoc(
+            'wallets',
+            authUid,
             (snap) => {
               hasAnySnapshot = true;
               authLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
@@ -533,8 +542,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
             () => {}
           ),
-          onSnapshot(
-            doc(db, 'adminRoles', authUid),
+          subscribeSharedDoc(
+            'adminRoles',
+            authUid,
             (snap) => {
               authAdminRoleRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
@@ -554,8 +564,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         .toLowerCase();
       if (authEmailLower && authEmailLower !== targetUid && authEmailLower !== authUid) {
         unsubs.push(
-          onSnapshot(
-            doc(db, 'wallets', authEmailLower),
+          subscribeSharedDoc(
+            'wallets',
+            authEmailLower,
             (snap) => {
               hasAnySnapshot = true;
               emailLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
@@ -563,8 +574,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
             () => {}
           ),
-          onSnapshot(
-            doc(db, 'adminRoles', authEmailLower),
+          subscribeSharedDoc(
+            'adminRoles',
+            authEmailLower,
             (snap) => {
               emailAdminRoleRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();

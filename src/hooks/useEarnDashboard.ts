@@ -1614,6 +1614,7 @@ export function useEarnDashboard(params: {
 
       unsubs.push(
         fsService.observeUserReferrals(userId, activeRefCode, (fsReferrals) => {
+          fetchedReferralsUidRef.current = userId;
           const mappedFriends: ReferralMember[] = fsReferrals.map((r) => ({
             id: r.id,
             name: r.refereeName || 'Boss Member',
@@ -1655,6 +1656,7 @@ export function useEarnDashboard(params: {
 
       unsubs.push(
         fsService.observeUserWithdrawals(userId, userEmail, (fsPayouts) => {
+          fetchedPayoutsUidRef.current = userId;
           const mapped = fsPayouts.map(mapFsPayout);
           const activeBanner =
             mapped.find((p) => p.status === WithdrawalStatus.PROCESSING) || null;
@@ -2034,8 +2036,12 @@ export function useEarnDashboard(params: {
     };
   }, [userId, isFirebaseUser, syncLimitsFromPricingPlans, computeLiveBalancePkr]);
 
-  // 24-hour reverse countdown timer ticker
+  // 24-hour reverse countdown timer ticker (runs only while a withdrawal countdown is active)
+  const hasActiveWithdrawalCountdown = Boolean(
+    walletState.pendingWithdrawal && walletState.pendingWithdrawal.remainingSeconds > 0
+  );
   useEffect(() => {
+    if (!hasActiveWithdrawalCountdown) return;
     const id = window.setInterval(() => {
       setWalletState((current) => {
         const pending = current.pendingWithdrawal;
@@ -2062,7 +2068,7 @@ export function useEarnDashboard(params: {
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [hasActiveWithdrawalCountdown]);
 
   const rolloverDailyLimitsIfNeeded = useCallback((): boolean => {
     const todayDate = currentPktDateString();

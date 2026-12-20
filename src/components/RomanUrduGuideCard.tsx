@@ -15,7 +15,7 @@ interface RomanUrduGuideCardProps {
   className?: string;
 }
 
-export const RomanUrduGuideCard: React.FC<RomanUrduGuideCardProps> = ({
+export const RomanUrduGuideCard: React.FC<RomanUrduGuideCardProps> = React.memo(({
   sectionTitle,
   subtitle,
   steps,
@@ -86,4 +86,4 @@ export const RomanUrduGuideCard: React.FC<RomanUrduGuideCardProps> = ({
       )}
     </div>
   );
-};
+});
