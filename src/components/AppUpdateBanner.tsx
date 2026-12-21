@@ -48,18 +48,36 @@ function compareSemver(a?: string, b?: string): number {
   return 0;
 }
 
-function resolveDownloadUrl(rawUrl: string | undefined, fallbackUrl: string): string {
+function resolveDownloadUrl(
+  rawUrl: string | undefined,
+  fallbackUrl: string,
+  versionTag?: string
+): string {
   const trimmed = (rawUrl || '').trim();
-  if (
+  let target = fallbackUrl;
+  const isLegacyOrHtmlPage =
     !trimmed ||
     trimmed.includes('github.com/bosssocial/') ||
     trimmed.includes('github.com/ssaboor2t/boss-social/') ||
     trimmed.endsWith('/releases/latest') ||
-    trimmed.endsWith('/releases/latest/')
-  ) {
-    return fallbackUrl;
+    trimmed.endsWith('/releases/latest/') ||
+    /\/releases\/tag\/[^/]+\/?$/i.test(trimmed);
+
+  if (!isLegacyOrHtmlPage) {
+    target = trimmed;
   }
-  return trimmed;
+
+  // Always bypass browser/WebView cache for rolling latest-build GitHub release binaries
+  // so even very old installed versions immediately download the single newest build.
+  if (
+    target.includes('github.com/') &&
+    (target.includes('/latest-build/') || target.includes('/releases/latest/download/')) &&
+    !target.includes('?')
+  ) {
+    const vParam = encodeURIComponent((versionTag || 'latest').trim());
+    return `${target}?v=${vParam}&t=${Date.now()}`;
+  }
+  return target;
 }
 
 function getInstalledNativeVersion(): { version: string; isNativeReported: boolean } {
@@ -107,59 +125,65 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
   const updateInfo = useMemo(() => {
     const isApk = platform === 'android_apk';
     const isExe = platform === 'windows_exe';
-    const targetVersion = (
+    const isNativeShell = isApk || isExe;
+
+    // Strictly use native-only version fields — NEVER fall back to OTA web version,
+    // so normal Over-The-Air web updates never trigger an APK/EXE reinstall notification.
+    const nativeLatestVersion = (
+      isApk ? releaseLinks.latestApkVersion : isExe ? releaseLinks.latestExeVersion : undefined
+    )?.trim();
+    const minRequiredVersion = (
       isApk
-        ? releaseLinks.latestApkVersion || releaseLinks.version
+        ? releaseLinks.minRequiredApkVersion
         : isExe
-          ? releaseLinks.latestExeVersion || releaseLinks.version
-          : releaseLinks.version
-    )?.trim() || APP_VERSION;
+          ? releaseLinks.minRequiredExeVersion
+          : undefined
+    )?.trim();
 
-    const minRequiredVersion = isApk
-      ? releaseLinks.minRequiredApkVersion
-      : isExe
-        ? releaseLinks.minRequiredExeVersion
-        : undefined;
-
-    const versionCompare = compareSemver(installedInfo.version, targetVersion);
-    const isAlreadyUpToDate = versionCompare >= 0;
-    const isBelowLatest = versionCompare < 0;
-    const isBelowMinRequired = Boolean(
-      minRequiredVersion && compareSemver(installedInfo.version, minRequiredVersion) < 0
-    );
+    const targetVersion =
+      nativeLatestVersion || minRequiredVersion || releaseLinks.version?.trim() || APP_VERSION;
 
     const forceFlag = Boolean(
-      releaseLinks.forceNativeUpdate ||
-        (isApk && releaseLinks.forceApkUpdate) ||
-        (isExe && releaseLinks.forceExeUpdate)
+      isNativeShell &&
+        (releaseLinks.forceNativeUpdate ||
+          (isApk && releaseLinks.forceApkUpdate) ||
+          (isExe && releaseLinks.forceExeUpdate))
     );
 
-    // Unique stable key for this exact release update (changes only when Admin publishes a newer version/buildTime)
-    const releaseKey = `${targetVersion}_${(releaseLinks.buildTime || '').trim() || 'v1'}`;
+    const isBelowMinRequired = Boolean(
+      isNativeShell &&
+        minRequiredVersion &&
+        compareSemver(installedInfo.version, minRequiredVersion) < 0
+    );
 
-    // If native shell reports it's already >= targetVersion AND not forced with a newer buildTime, never nag!
-    // Also never show again if the user already clicked Update / Installed for this exact releaseKey.
+    const isAlreadyAtNativeLatest = Boolean(
+      nativeLatestVersion &&
+        installedInfo.isNativeReported &&
+        compareSemver(installedInfo.version, nativeLatestVersion) >= 0
+    );
+
+    // Stable key strictly tied to the native release (NOT web OTA buildTime),
+    // so regular OTA deployments never re-trigger this native update popup.
+    const releaseKey = `native_${platform}_${minRequiredVersion || nativeLatestVersion || (forceFlag ? 'forced' : 'none')}`;
+
     const completedKey = `${COMPLETED_UPDATE_PREFIX}${platform}`;
     const alreadyCompletedThisRelease = readStoredFlag(completedKey) === releaseKey;
 
-    const needsUpdate =
-      isApk || isExe
-        ? !alreadyCompletedThisRelease && (isBelowMinRequired || isBelowLatest || (forceFlag && !isAlreadyUpToDate))
-        : !alreadyCompletedThisRelease && forceFlag && !isAlreadyUpToDate;
+    // Show ONLY when a true direct-install native update is required:
+    // 1) Installed APK/EXE shell is older than minRequiredApkVersion / minRequiredExeVersion, OR
+    // 2) Admin explicitly enabled forceNativeUpdate / forceApkUpdate / forceExeUpdate
+    //    (and the native shell is not already on >= latest native version).
+    const requiresForcedUpdate = Boolean(forceFlag && !isAlreadyAtNativeLatest);
+    const shouldShow =
+      isNativeShell &&
+      !alreadyCompletedThisRelease &&
+      (isBelowMinRequired || requiresForcedUpdate);
 
-    // Special case: Admin flipped forceFlag on an APK/EXE shell whose binary doesn't report its own version
-    const forcedWithoutNativeVer =
-      (isApk || isExe) &&
-      forceFlag &&
-      !installedInfo.isNativeReported &&
-      !alreadyCompletedThisRelease;
-
-    const shouldShow = needsUpdate || forcedWithoutNativeVer;
-    const isMandatory = Boolean(isBelowMinRequired || forcedWithoutNativeVer || (forceFlag && isBelowLatest));
+    const isMandatory = shouldShow;
 
     const downloadUrl = isExe
-      ? resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL)
-      : resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL);
+      ? resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL, targetVersion)
+      : resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL, targetVersion);
 
     return {
       shouldShow,
@@ -172,7 +196,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
       downloadUrl,
       notes:
         releaseLinks.releaseNotes ||
-        'Nayi features, speed improvements aur zaroori bug fixes ke liye latest version install karein.',
+        'Yeh update OTA se nahi ho sakti — naya latest version direct install karein.',
     };
   }, [platform, installedInfo.version, installedInfo.isNativeReported, releaseLinks]);
 
@@ -236,8 +260,8 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
   const triggerDownload = (type: 'android' | 'windows' = updateInfo.isExe ? 'windows' : 'android') => {
     const url =
       type === 'windows'
-        ? resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL)
-        : resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL);
+        ? resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL, updateInfo.targetVersion)
+        : resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL, updateInfo.targetVersion);
 
     // Mark this release as updated/acknowledged so this exact popup & banner never repeat again
     markUpdateCompleted();

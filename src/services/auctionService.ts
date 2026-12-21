@@ -97,6 +97,8 @@ export function normalizeTransactionId(rawTid: string): string {
 
 /* ==================== WALLET TOP-UP DEPOSITS (walletDeposits) ==================== */
 
+const inFlightDepositTids = new Set<string>();
+
 export async function submitWalletDeposit(params: {
   amountPKR: number;
   transactionId: string;
@@ -130,78 +132,87 @@ export async function submitWalletDeposit(params: {
     throw new Error('Receipt screenshot is too large. Please pick a smaller image.');
   }
 
-  const tidRef = doc(db, 'usedTransactionIds', normalizedTid);
+  if (inFlightDepositTids.has(normalizedTid)) {
+    throw new Error('Yeh deposit request pehle hi submit ho rahi hai. Barah-e-karam intezar karein.');
+  }
+  inFlightDepositTids.add(normalizedTid);
+
   try {
-    const existingTid = await getDoc(tidRef);
-    if (existingTid.exists()) {
-      throw new Error(
-        `Duplicate Transaction ID (${rawTid}): Yeh TID pehle hi kisi deposit, campaign ya escrow deal mein use ho chuki hai.`
-      );
+    const tidRef = doc(db, 'usedTransactionIds', normalizedTid);
+    try {
+      const existingTid = await getDoc(tidRef);
+      if (existingTid.exists()) {
+        throw new Error(
+          `Duplicate Transaction ID (${rawTid}): Yeh TID pehle hi kisi deposit, campaign ya escrow deal mein use ho chuki hai.`
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Duplicate Transaction ID')) {
+        throw err;
+      }
     }
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith('Duplicate Transaction ID')) {
-      throw err;
+
+    const depositId = `dep_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const depositRef = doc(db, 'walletDeposits', depositId);
+    const cleanEmail = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
+    const cleanName = (params.userName || currentUser.displayName || 'Boss Member').trim().slice(0, 120);
+    const cleanMethod = (params.paymentMethod || 'Bank Transfer').trim().slice(0, 80);
+
+    const batch = writeBatch(db);
+    batch.set(tidRef, {
+      tid: normalizedTid,
+      transactionId: rawTid.slice(0, 120),
+      normalizedTid,
+      rawTransactionId: rawTid.slice(0, 120),
+      source: 'wallet_deposit',
+      refId: depositId,
+      depositId,
+      userId: authUid,
+      ...(canonicalUid !== authUid ? { canonicalUid } : {}),
+      userEmail: cleanEmail,
+      amountPKR: amount,
+      paymentMethod: cleanMethod,
+      usedAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const depositPayload: Record<string, unknown> = {
+      id: depositId,
+      userId: authUid,
+      ownerUid: authUid,
+      ...(canonicalUid !== authUid ? { canonicalUid } : {}),
+      userName: cleanName,
+      userEmail: cleanEmail,
+      amountPKR: amount,
+      paymentMethod: cleanMethod,
+      transactionId: rawTid.slice(0, 120),
+      normalizedTid,
+      screenshotUrl: params.screenshotUrl,
+      proofImageUrl: params.screenshotUrl,
+      status: 'PENDING',
+      settled: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.bankName?.trim()) {
+      depositPayload.bankName = params.bankName.trim().slice(0, 120);
     }
-  }
+    if (params.senderAccountTitle?.trim()) {
+      depositPayload.senderAccountTitle = params.senderAccountTitle.trim().slice(0, 120);
+    }
+    if (params.senderAccountNumber?.trim()) {
+      depositPayload.senderAccountNumber = params.senderAccountNumber.trim().slice(0, 80);
+    }
 
-  const depositId = `dep_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-  const depositRef = doc(db, 'walletDeposits', depositId);
-  const depositsMirrorRef = doc(db, 'deposits', depositId);
-  const cleanEmail = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
-  const cleanName = (params.userName || currentUser.displayName || 'Boss Member').trim().slice(0, 120);
-  const cleanMethod = (params.paymentMethod || 'Bank Transfer').trim().slice(0, 80);
-
-  const batch = writeBatch(db);
-  batch.set(tidRef, {
-    tid: normalizedTid,
-    transactionId: rawTid.slice(0, 120),
-    normalizedTid,
-    rawTransactionId: rawTid.slice(0, 120),
-    source: 'wallet_deposit',
-    refId: depositId,
-    depositId,
-    userId: authUid,
-    ...(canonicalUid !== authUid ? { canonicalUid } : {}),
-    userEmail: cleanEmail,
-    amountPKR: amount,
-    paymentMethod: cleanMethod,
-    usedAt: serverTimestamp(),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  const depositPayload: Record<string, unknown> = {
-    id: depositId,
-    userId: authUid,
-    ownerUid: authUid,
-    ...(canonicalUid !== authUid ? { canonicalUid } : {}),
-    userName: cleanName,
-    userEmail: cleanEmail,
-    amountPKR: amount,
-    paymentMethod: cleanMethod,
-    transactionId: rawTid.slice(0, 120),
-    normalizedTid,
-    screenshotUrl: params.screenshotUrl,
-    proofImageUrl: params.screenshotUrl,
-    status: 'PENDING',
-    settled: false,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  if (params.bankName?.trim()) {
-    depositPayload.bankName = params.bankName.trim().slice(0, 120);
+    // Write ONLY to walletDeposits (single source of truth) so Admin approval
+    // can never double-credit a mirrored deposits/{id} document (e.g. 5000 -> 10000).
+    batch.set(depositRef, depositPayload);
+    await batch.commit();
+    return depositId;
+  } finally {
+    inFlightDepositTids.delete(normalizedTid);
   }
-  if (params.senderAccountTitle?.trim()) {
-    depositPayload.senderAccountTitle = params.senderAccountTitle.trim().slice(0, 120);
-  }
-  if (params.senderAccountNumber?.trim()) {
-    depositPayload.senderAccountNumber = params.senderAccountNumber.trim().slice(0, 80);
-  }
-
-  batch.set(depositRef, depositPayload);
-  batch.set(depositsMirrorRef, depositPayload);
-  await batch.commit();
-  return depositId;
 }
 
 export function observeUserWalletDeposits(

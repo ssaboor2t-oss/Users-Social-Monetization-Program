@@ -373,9 +373,6 @@ export function initOtaAutoUpdater(
     ) {
       lastKnownForceAt = forceAt;
       console.log('[OTA] Admin forceOtaRefreshAt received:', forceAt);
-      if (onNotify) {
-        onNotify('Live Over-The-Air update deployed by Admin! Reloading...');
-      }
       void clearCachesAndReload('Admin instant live update triggered', forceTag);
     }
   });

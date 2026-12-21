@@ -9,18 +9,34 @@ const FALLBACK_ANDROID_APK_URL =
 const FALLBACK_WINDOWS_EXE_URL =
   'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/download/latest-build/BossSocial-Setup.exe';
 
-function resolveDownloadUrl(rawUrl: string | undefined, fallbackUrl: string): string {
+function resolveDownloadUrl(
+  rawUrl: string | undefined,
+  fallbackUrl: string,
+  versionTag?: string
+): string {
   const trimmed = (rawUrl || '').trim();
-  if (
+  let target = fallbackUrl;
+  const isLegacyOrHtmlPage =
     !trimmed ||
     trimmed.includes('github.com/bosssocial/') ||
     trimmed.includes('github.com/ssaboor2t/boss-social/') ||
     trimmed.endsWith('/releases/latest') ||
-    trimmed.endsWith('/releases/latest/')
-  ) {
-    return fallbackUrl;
+    trimmed.endsWith('/releases/latest/') ||
+    /\/releases\/tag\/[^/]+\/?$/i.test(trimmed);
+
+  if (!isLegacyOrHtmlPage) {
+    target = trimmed;
   }
-  return trimmed;
+
+  if (
+    target.includes('github.com/') &&
+    (target.includes('/latest-build/') || target.includes('/releases/latest/download/')) &&
+    !target.includes('?')
+  ) {
+    const vParam = encodeURIComponent((versionTag || 'latest').trim());
+    return `${target}?v=${vParam}&t=${Date.now()}`;
+  }
+  return target;
 }
 
 interface NativeAppDownloadsProps {
@@ -101,10 +117,14 @@ export const NativeAppDownloads: React.FC<NativeAppDownloadsProps> = ({
   };
 
   const handleDownload = (type: 'android' | 'windows') => {
+    const ver =
+      type === 'android'
+        ? releaseLinks.latestApkVersion || releaseLinks.version || APP_VERSION
+        : releaseLinks.latestExeVersion || releaseLinks.version || APP_VERSION;
     const url =
       type === 'android'
-        ? resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL)
-        : resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL);
+        ? resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL, ver)
+        : resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL, ver);
 
     if (type === 'android' && isAndroidNativeOrWebView()) {
       setApkDownloadUrl(url);

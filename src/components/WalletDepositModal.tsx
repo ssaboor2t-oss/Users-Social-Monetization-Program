@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Building2,
@@ -97,6 +97,7 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
 
   const flushDraft = () => {
@@ -151,6 +152,7 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
   };
 
   const handleSubmit = async () => {
+    if (submittingRef.current || submitting || submittedId) return;
     setErrorMsg(null);
     if (!isFirebaseUser) {
       setErrorMsg('Deposit submit karne ke liye pehle verified Google account link/sign-in karein.');
@@ -174,6 +176,7 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const id = await submitWalletDeposit({
@@ -195,6 +198,7 @@ export const WalletDepositModal: React.FC<WalletDepositModalProps> = ({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Deposit submit nahi ho saka.');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
