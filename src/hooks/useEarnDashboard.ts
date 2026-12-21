@@ -47,6 +47,8 @@ import {
 import * as adminApi from '../services/adminApi';
 import * as fsService from '../services/firestoreService';
 import { resolveEffectiveTaskCategory } from '../utils/autoCategory';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from '../firebase';
 
 export function isTaskEligibleForUser(
   task: EarningTask | null | undefined,
@@ -493,10 +495,22 @@ export function useEarnDashboard(params: {
     activeSection = 'EARN',
   } = params;
 
+  const [authReadyUid, setAuthReadyUid] = useState<string>(() => auth.currentUser?.uid || '');
+
+  useEffect(() => {
+    return onAuthStateChanged(auth, (fbUser) => {
+      setAuthReadyUid(fbUser?.uid || '');
+    });
+  }, []);
+
   const accountDocBalRef = useRef<number>(0);
   const accountDocBalUpdatedMsRef = useRef<number>(0);
+  const accountHasBalFieldRef = useRef<boolean>(false);
+  const accountExplicitBalWriteRef = useRef<boolean>(false);
   const walletDocBalRef = useRef<number>(0);
   const walletDocBalUpdatedMsRef = useRef<number>(0);
+  const walletHasBalFieldRef = useRef<boolean>(false);
+  const walletExplicitBalWriteRef = useRef<boolean>(false);
   const hasAccountSnapRef = useRef<boolean>(false);
   const hasWalletSnapRef = useRef<boolean>(false);
   const canonicalBalanceRef = useRef<number>(
@@ -511,24 +525,36 @@ export function useEarnDashboard(params: {
   const organicReferralUnlockRef = useRef<boolean>(false);
 
   const computeLiveBalancePkr = useCallback((): number => {
-    const hasAcc = hasAccountSnapRef.current;
-    const hasWal = hasWalletSnapRef.current;
-    if (hasAcc || hasWal) {
-      const aTs = hasAcc ? accountDocBalUpdatedMsRef.current : 0;
-      const wTs = hasWal ? walletDocBalUpdatedMsRef.current : 0;
-      if (hasAcc && hasWal) {
-        if (aTs > wTs + 800) return Math.max(0, accountDocBalRef.current);
-        if (wTs > aTs + 800) return Math.max(0, walletDocBalRef.current);
-        return Math.max(0, accountDocBalRef.current, walletDocBalRef.current);
+    const hasAcc = hasAccountSnapRef.current && accountHasBalFieldRef.current;
+    const hasWal = hasWalletSnapRef.current && walletHasBalFieldRef.current;
+    const aBal = Math.max(0, accountDocBalRef.current);
+    const wBal = Math.max(0, walletDocBalRef.current);
+    const cBal = Math.max(0, canonicalBalanceRef.current);
+
+    if (hasAcc && hasWal) {
+      const aTs = accountDocBalUpdatedMsRef.current;
+      const wTs = walletDocBalUpdatedMsRef.current;
+      if (aTs > wTs + 800) {
+        if (aBal === 0 && wBal > 0 && !accountExplicitBalWriteRef.current) return wBal;
+        return aBal;
       }
-      return Math.max(0, hasAcc ? accountDocBalRef.current : walletDocBalRef.current);
+      if (wTs > aTs + 800) {
+        if (wBal === 0 && aBal > 0 && !walletExplicitBalWriteRef.current) return aBal;
+        return wBal;
+      }
+      return Math.max(0, aBal, wBal);
     }
-    return Math.max(
-      0,
-      accountDocBalRef.current,
-      walletDocBalRef.current,
-      canonicalBalanceRef.current
-    );
+
+    if (hasAcc) {
+      if (aBal === 0 && !accountExplicitBalWriteRef.current && cBal > 0) return cBal;
+      return aBal;
+    }
+    if (hasWal) {
+      if (wBal === 0 && !walletExplicitBalWriteRef.current && cBal > 0) return cBal;
+      return wBal;
+    }
+
+    return Math.max(0, accountDocBalRef.current, walletDocBalRef.current, cBal);
   }, []);
 
   const computeLiveWithdrawUnlocked = useCallback((): boolean => {
@@ -568,8 +594,12 @@ export function useEarnDashboard(params: {
   useEffect(() => {
     accountDocBalRef.current = 0;
     accountDocBalUpdatedMsRef.current = 0;
+    accountHasBalFieldRef.current = false;
+    accountExplicitBalWriteRef.current = false;
     walletDocBalRef.current = 0;
     walletDocBalUpdatedMsRef.current = 0;
+    walletHasBalFieldRef.current = false;
+    walletExplicitBalWriteRef.current = false;
     hasAccountSnapRef.current = false;
     hasWalletSnapRef.current = false;
     accountWithdrawFlagRef.current = undefined;
@@ -1485,6 +1515,11 @@ export function useEarnDashboard(params: {
       fsService.observeUserAccount(userId, (account) => {
         if (account) {
           hasAccountSnapRef.current = true;
+          accountHasBalFieldRef.current = account.hasBalanceField === true;
+          accountExplicitBalWriteRef.current = account.hasExplicitBalanceWrite === true;
+        } else {
+          accountHasBalFieldRef.current = false;
+          accountExplicitBalWriteRef.current = false;
         }
         accountDocBalRef.current = Math.max(0, account?.balancePKR ?? 0);
         accountDocBalUpdatedMsRef.current = account?.balanceUpdatedMs ?? 0;
@@ -1515,6 +1550,8 @@ export function useEarnDashboard(params: {
           if (!fsWallet) {
             walletDocBalRef.current = 0;
             walletDocBalUpdatedMsRef.current = 0;
+            walletHasBalFieldRef.current = false;
+            walletExplicitBalWriteRef.current = false;
             walletWithdrawFlagRef.current = undefined;
             walletUnlockUpdatedMsRef.current = 0;
             const liveUnlocked = computeLiveWithdrawUnlocked();
@@ -1527,6 +1564,8 @@ export function useEarnDashboard(params: {
             return;
           }
         hasWalletSnapRef.current = true;
+        walletHasBalFieldRef.current = fsWallet.hasBalanceField !== false;
+        walletExplicitBalWriteRef.current = fsWallet.hasExplicitBalanceWrite === true;
         walletDocBalRef.current = Math.max(0, fsWallet.balancePKR);
         walletDocBalUpdatedMsRef.current = fsWallet.balanceUpdatedMs ?? 0;
         walletWithdrawFlagRef.current = fsWallet.withdrawUnlocked;
@@ -1681,6 +1720,7 @@ export function useEarnDashboard(params: {
   }, [
     userId,
     userEmail,
+    authReadyUid,
     deviceId,
     isFirebaseUser,
     syncLimitsFromPricingPlans,

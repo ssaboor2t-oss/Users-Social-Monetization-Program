@@ -111,28 +111,45 @@ export function readDocBalancePKR(docData?: Record<string, unknown> | null): num
   );
 }
 
-/**
- * Returns a reliable balance/unlock modification timestamp for a user/wallet doc.
- * Filters out freshly auto-created 0-balance docs and routine login/presence pings
- * (`lastLoginAt`/`lastActiveAt` written alongside `updatedAt`) so Admin adjustments
- * (both upward and downward) and real spends always win over stale mirrors.
- */
-export function getTrustedBalanceUpdateMs(raw?: Record<string, unknown> | null): number {
-  if (!raw) return 0;
+const BALANCE_DOC_KEYS = [
+  'balancePKR',
+  'walletBalance',
+  'walletBalancePKR',
+  'availableBalancePKR',
+  'balance',
+  'balancePkr',
+  'availableBalance',
+  'currentBalance',
+] as const;
+
+export function hasAnyBalanceField(docData?: Record<string, unknown> | null): boolean {
+  if (!docData) return false;
+  for (const key of BALANCE_DOC_KEYS) {
+    const v = docData[key];
+    if (typeof v === 'number' && Number.isFinite(v)) return true;
+    if (typeof v === 'string' && v.replace(/rs\.?|pkr|,/gi, '').trim() !== '') {
+      const parsed = Number(v.replace(/rs\.?|pkr|,/gi, '').trim());
+      if (Number.isFinite(parsed)) return true;
+    }
+  }
+  return false;
+}
+
+export function hasExplicitBalanceTimestampOrTx(raw?: Record<string, unknown> | null): boolean {
+  if (!raw) return false;
   const explicitBalMs = parseAnyTimestampMs(
     raw.balanceUpdatedAt ??
       raw.walletUpdatedAt ??
       raw.lastBalanceUpdateAt ??
       raw.adminAdjustedAt ??
-      raw.adminUpdatedAt
+      raw.adminUpdatedAt ??
+      raw.lastAdminActionAt
   );
-  if (explicitBalMs > 0) return explicitBalMs;
-
-  const updatedMs = parseDocUpdatedMs(raw);
-  if (updatedMs <= 0) return 0;
-
-  const hasTxMarker = Boolean(
+  if (explicitBalMs > 0) return true;
+  return Boolean(
     raw.lastWithdrawalId ||
+      raw.lastPayoutId ||
+      raw.lastDepositId ||
       raw.lastAutoTaskSubmissionId ||
       raw.lastCampaignId ||
       raw.lastEscrowDealId ||
@@ -140,11 +157,39 @@ export function getTrustedBalanceUpdateMs(raw?: Record<string, unknown> | null):
       raw.lastVoucherAuctionId ||
       raw.mergedFromShadowUid
   );
+}
+
+/**
+ * Returns a reliable balance/unlock modification timestamp for a user/wallet doc.
+ * Filters out profile-only docs (no balance fields), freshly auto-created 0-balance docs,
+ * and routine login/presence pings (`lastLoginAt`/`lastActiveAt`/`metadataUpdatedAt`) so
+ * Admin adjustments (both upward and downward) and real spends always win over stale mirrors.
+ */
+export function getTrustedBalanceUpdateMs(raw?: Record<string, unknown> | null): number {
+  if (!raw) return 0;
+  if (!hasAnyBalanceField(raw)) return 0;
+
+  const explicitBalMs = parseAnyTimestampMs(
+    raw.balanceUpdatedAt ??
+      raw.walletUpdatedAt ??
+      raw.lastBalanceUpdateAt ??
+      raw.adminAdjustedAt ??
+      raw.adminUpdatedAt ??
+      raw.lastAdminActionAt
+  );
+  if (explicitBalMs > 0) return explicitBalMs;
+
+  const updatedMs = parseDocUpdatedMs(raw);
+  if (updatedMs <= 0) return 0;
+
+  const hasTxMarker = hasExplicitBalanceTimestampOrTx(raw);
   if (hasTxMarker) return updatedMs;
 
   const bal = readDocBalancePKR(raw);
-  const createdMs = parseAnyTimestampMs(raw.createdAt);
-  if (bal <= 0 && createdMs > 0 && Math.abs(updatedMs - createdMs) <= 3000) {
+  // A 0-balance doc without an explicit balance timestamp or transaction marker
+  // must NEVER clobber a positive real balance on another mirror doc (e.g. during
+  // login/profile sync where lastLoginAt string and updatedAt serverTimestamp skew).
+  if (bal <= 0) {
     return 0;
   }
 
@@ -161,30 +206,56 @@ export function getTrustedBalanceUpdateMs(raw?: Record<string, unknown> | null):
 
 export function resolveAuthoritativeBalanceFromDocs(
   docs: Array<Record<string, unknown> | null | undefined>
-): { balancePKR: number; updatedMs: number } {
+): {
+  balancePKR: number;
+  updatedMs: number;
+  hasBalanceField: boolean;
+  hasExplicitBalanceWrite: boolean;
+} {
   const entries = docs
-    .filter((d): d is Record<string, unknown> => Boolean(d))
+    .filter((d): d is Record<string, unknown> => Boolean(d) && hasAnyBalanceField(d))
     .map((d) => ({
       bal: readDocBalancePKR(d),
       ts: getTrustedBalanceUpdateMs(d),
+      explicit: hasExplicitBalanceTimestampOrTx(d),
     }));
 
   if (entries.length === 0) {
-    return { balancePKR: 0, updatedMs: 0 };
+    return {
+      balancePKR: 0,
+      updatedMs: 0,
+      hasBalanceField: false,
+      hasExplicitBalanceWrite: false,
+    };
   }
 
+  const maxPositive = Math.max(0, ...entries.map((e) => e.bal));
   const maxTs = Math.max(...entries.map((e) => e.ts));
   if (maxTs > 0) {
     const latestCohort = entries.filter((e) => e.ts >= maxTs - 800);
+    const cohortMax = Math.max(0, ...latestCohort.map((e) => e.bal));
+    const cohortHasExplicit = latestCohort.some((e) => e.explicit);
+    if (cohortMax === 0 && maxPositive > 0 && !cohortHasExplicit) {
+      return {
+        balancePKR: maxPositive,
+        updatedMs: maxTs,
+        hasBalanceField: true,
+        hasExplicitBalanceWrite: entries.some((e) => e.explicit && e.bal > 0),
+      };
+    }
     return {
-      balancePKR: Math.max(0, ...latestCohort.map((e) => e.bal)),
+      balancePKR: cohortMax,
       updatedMs: maxTs,
+      hasBalanceField: true,
+      hasExplicitBalanceWrite: cohortHasExplicit,
     };
   }
 
   return {
-    balancePKR: Math.max(0, ...entries.map((e) => e.bal)),
+    balancePKR: maxPositive,
     updatedMs: 0,
+    hasBalanceField: true,
+    hasExplicitBalanceWrite: entries.some((e) => e.explicit),
   };
 }
 
@@ -379,6 +450,8 @@ export interface FsUserAccount {
   isSuspended: boolean;
   balancePKR?: number;
   balanceUpdatedMs?: number;
+  hasBalanceField?: boolean;
+  hasExplicitBalanceWrite?: boolean;
   freeMonetizationEnabled?: boolean;
   freePackageLimit?: number;
   totalSpentPKR?: number;
@@ -404,6 +477,8 @@ export interface FsUserWallet {
   referredByUid?: string;
   balancePKR: number;
   balanceUpdatedMs?: number;
+  hasBalanceField?: boolean;
+  hasExplicitBalanceWrite?: boolean;
   pendingEarningsPKR: number;
   totalEarnedPKR: number;
   approvedTasksCount: number;
@@ -2411,14 +2486,18 @@ export function observeUserWallet(
         todayCompletedTotal = safeNum(raw.todayCompletedTasks, 0);
       }
 
-      const { balancePKR: mergedBalancePKR, updatedMs: balanceUpdatedMs } =
-        resolveAuthoritativeBalanceFromDocs([
-          safePrimary,
-          safeAuthPrimary,
-          safeLegacy,
-          safeAuthLegacy,
-          safeEmailLegacy,
-        ]);
+      const {
+        balancePKR: mergedBalancePKR,
+        updatedMs: balanceUpdatedMs,
+        hasBalanceField,
+        hasExplicitBalanceWrite,
+      } = resolveAuthoritativeBalanceFromDocs([
+        safePrimary,
+        safeAuthPrimary,
+        safeLegacy,
+        safeAuthLegacy,
+        safeEmailLegacy,
+      ]);
 
       const walletFlagCandidates = [safePrimary, safeAuthPrimary, safeLegacy, safeEmailLegacy, safeAuthLegacy]
         .map((d) => ({
@@ -2457,6 +2536,8 @@ export function observeUserWallet(
         referredByUid: typeof raw.referredByUid === 'string' ? raw.referredByUid : undefined,
         balancePKR: mergedBalancePKR,
         balanceUpdatedMs,
+        hasBalanceField,
+        hasExplicitBalanceWrite,
         pendingEarningsPKR: Math.max(
           0,
           safeNum(safePrimary?.pendingEarningsPKR, 0),
@@ -4441,8 +4522,12 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
         safeUser?.isOwner === true || safeAcc?.isOwner === true ? 'owner' : undefined,
         safeUser?.isAdmin === true || safeAcc?.isAdmin === true ? 'admin' : undefined
       );
-      const { balancePKR: resolvedBalancePKR, updatedMs: balanceUpdatedMs } =
-        resolveAuthoritativeBalanceFromDocs([safeUser, safeAcc, safeAuthUser, safeAuthAcc]);
+      const {
+        balancePKR: resolvedBalancePKR,
+        updatedMs: balanceUpdatedMs,
+        hasBalanceField,
+        hasExplicitBalanceWrite,
+      } = resolveAuthoritativeBalanceFromDocs([safeUser, safeAcc, safeAuthUser, safeAuthAcc]);
       const resolvedUnlock = resolveCombinedWithdrawUnlock(
         safeUser || safeAuthUser,
         safeAcc || safeAuthAcc
@@ -4465,6 +4550,8 @@ export function observeUserAccount(ownerUid: string, onData: (account: FsUserAcc
         isSuspended: blockResolution.isBlocked,
         balancePKR: resolvedBalancePKR,
         balanceUpdatedMs,
+        hasBalanceField,
+        hasExplicitBalanceWrite,
         freeMonetizationEnabled: freeEnabled,
         freePackageLimit: rawLimit,
         totalSpentPKR: Math.max(

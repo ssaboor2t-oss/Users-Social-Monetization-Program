@@ -184,20 +184,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cand = resolveActiveCanonicalUid() || (backendUid && !backendUid.includes('@') ? backendUid : null);
     return cand && !cand.includes('@') ? cand : null;
   });
-  const [canonicalUser, setCanonicalUser] = useState<CanonicalUserAccount | null>(() => {
-    const stored = storage.getUser();
-    if (stored && stored.userId && !stored.userId.includes('@')) {
-      return {
-        uid: stored.userId,
-        name: stored.name,
-        email: stored.identifier,
-        walletBalance: 0,
-        balancePKR: 0,
-        isVerified: true,
-      };
-    }
-    return null;
-  });
+  const [canonicalUser, setCanonicalUser] = useState<CanonicalUserAccount | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
 

@@ -42,6 +42,7 @@ import { RomanUrduGuideCard } from './RomanUrduGuideCard';
 import { WinnerAnnouncementModal } from './WinnerAnnouncementModal';
 import { WinnerVideoUploadModal } from './WinnerVideoUploadModal';
 import { auth, db } from '../firebase';
+import { onAuthStateChanged } from 'firebase/auth';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 
 const SEEN_WINNER_POPUPS_KEY = 'boss_seen_winner_popups_v1';
@@ -494,7 +495,14 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
     existingVideo?: AuctionWinnerVideo;
   } | null>(null);
 
-  const authUid = auth.currentUser?.uid || '';
+  const [authReadyUid, setAuthReadyUid] = useState<string>(() => auth.currentUser?.uid || '');
+  useEffect(() => {
+    return onAuthStateChanged(auth, (fbUser) => {
+      setAuthReadyUid(fbUser?.uid || '');
+    });
+  }, []);
+
+  const authUid = authReadyUid || auth.currentUser?.uid || '';
   const matchWinnerUid = (candidateUid?: string) => {
     if (!candidateUid) return false;
     return (Boolean(currentUid) && candidateUid === currentUid) || (Boolean(authUid) && candidateUid === authUid);
@@ -519,6 +527,9 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
   }, [auctions]);
 
   useEffect(() => {
+    if (!authReadyUid && !auth.currentUser) {
+      return;
+    }
     const unsubAuctions = observeLiveAuctions(setAuctions);
     const unsubHistory = observeCompletedAuctionsHistory(setEndedHistoryAuctions);
     const unsubVideos = observeAuctionWinnerVideos(setWinnerVideos);
@@ -532,7 +543,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
       unsubVideos();
       unsubBids();
     };
-  }, [currentUid, isFirebaseUser]);
+  }, [currentUid, isFirebaseUser, authReadyUid]);
 
   // Auto-settlement watcher: Automatically settles auctions when target bids are reached or timer expires
   const settlingAuctionIdsRef = useRef<Set<string>>(new Set());
@@ -543,7 +554,11 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
     for (const a of auctions) {
       if (a.status !== 'LIVE') continue;
       const targetReached = Boolean(a.targetBidCount && a.targetBidCount > 0 && a.totalBids >= a.targetBidCount);
-      const timerExpired = Boolean(a.endsAtMillis && a.endsAtMillis <= now);
+      const isFreshRestartWithStaleTimer = Boolean(
+        a.restartedAtMillis && a.endsAtMillis && a.endsAtMillis < a.restartedAtMillis
+      );
+      const timerExpired =
+        !isFreshRestartWithStaleTimer && Boolean(a.endsAtMillis && a.endsAtMillis <= now);
       if ((targetReached || timerExpired) && !settlingAuctionIdsRef.current.has(a.id)) {
         settlingAuctionIdsRef.current.add(a.id);
         void autoSettleAuction(a.id)
@@ -706,7 +721,9 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
     return [...list].sort((a, b) => {
       const rank = (s: AuctionItem['status']) =>
         s === 'LIVE' ? 0 : s === 'UPCOMING' ? 1 : 2;
-      return rank(a.status) - rank(b.status) || b.createdAtMillis - a.createdAtMillis;
+      const aRecency = Math.max(a.restartedAtMillis || 0, a.createdAtMillis || 0);
+      const bRecency = Math.max(b.restartedAtMillis || 0, b.createdAtMillis || 0);
+      return rank(a.status) - rank(b.status) || bRecency - aRecency;
     });
   }, [auctions, filterTab]);
 

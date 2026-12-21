@@ -6,7 +6,6 @@ import {
   increment,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   Timestamp,
@@ -403,7 +402,16 @@ function mapAuctionDoc(id: string, raw: Record<string, unknown>): AuctionItem {
 
   const normalizedStatus = normalizeAuctionStatus(raw.status);
   const isFreshLive = normalizedStatus === 'LIVE';
-  const restartedAtMillis = raw.restartedAt ? toMillis(raw.restartedAt, 0) || undefined : undefined;
+  const rawRestartTs = raw.restartedAt ?? raw.restartAt ?? raw.lastRestartedAt;
+  const restartedAtMillis = rawRestartTs ? toMillis(rawRestartTs, 0) || undefined : undefined;
+  const updatedAtMillis = raw.updatedAt ? toMillis(raw.updatedAt, 0) || undefined : undefined;
+  // Ignore stale pre-restart endsAt so a restarted auction never displays 00:00:00 or re-settles immediately
+  const effectiveEndsAtMillis =
+    isFreshLive && restartedAtMillis && endsAtMillis && endsAtMillis < restartedAtMillis
+      ? undefined
+      : endsAtMillis;
+  const createdAtMillis =
+    toMillis(raw.createdAt, 0) || restartedAtMillis || updatedAtMillis || 0;
 
   return {
     id,
@@ -443,7 +451,7 @@ function mapAuctionDoc(id: string, raw: Record<string, unknown>): AuctionItem {
       raw.targetBidCount !== undefined && safeNum(raw.targetBidCount, 0) > 0
         ? Math.floor(safeNum(raw.targetBidCount, 0))
         : undefined,
-    endsAtMillis,
+    endsAtMillis: effectiveEndsAtMillis,
     lastBidderName: typeof raw.lastBidderName === 'string' ? raw.lastBidderName : undefined,
     lastBidderUid: typeof raw.lastBidderUid === 'string' ? raw.lastBidderUid : undefined,
     lastBidAmount:
@@ -477,19 +485,28 @@ function mapAuctionDoc(id: string, raw: Record<string, unknown>): AuctionItem {
     roundNumber: Math.max(1, Math.floor(safeNum(raw.roundNumber, 1))),
     restartedAtMillis,
     settledAtMillis: isFreshLive ? undefined : settledAtMillis,
-    createdAtMillis: toMillis(raw.createdAt),
+    createdAtMillis,
   };
 }
 
 export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): Unsubscribe {
-  const q = query(collection(db, 'auctions'), orderBy('createdAt', 'desc'), limit(40));
+  // Intentionally avoid orderBy('createdAt', 'desc') because Firestore silently excludes
+  // restarted/cloned auction documents if createdAt is missing, null, or pending serverTimestamp.
+  const q = query(collection(db, 'auctions'), limit(80));
   return onSnapshot(
     q,
     (snap) => {
-      onData(snap.docs.map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>)));
+      const items = snap.docs
+        .map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>))
+        .sort(
+          (a, b) =>
+            Math.max(b.restartedAtMillis || 0, b.createdAtMillis || 0) -
+            Math.max(a.restartedAtMillis || 0, a.createdAtMillis || 0)
+        );
+      onData(items);
     },
-    () => {
-      onData([]);
+    (err) => {
+      console.warn('observeLiveAuctions notice:', err?.message || err);
     }
   );
 }
