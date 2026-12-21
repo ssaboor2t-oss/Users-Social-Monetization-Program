@@ -114,12 +114,87 @@ function ensureNativeGoogleAuthInitialized(): Promise<void> {
   return googleAuthInitPromise;
 }
 
+const CANONICAL_SYNC_CACHE_KEY = 'boss_social_synced_canon_v1';
+const PRESENCE_SYNC_SESSION_KEY = 'boss_social_presence_synced_v1';
+
+interface CachedCanonicalSync {
+  authUid: string;
+  email: string;
+  canonicalUid: string;
+}
+
+function readCachedCanonicalSync(authUid: string, emailLower: string): string | null {
+  try {
+    const raw =
+      sessionStorage.getItem(CANONICAL_SYNC_CACHE_KEY) ||
+      localStorage.getItem(CANONICAL_SYNC_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedCanonicalSync>;
+    if (!parsed.authUid || !parsed.canonicalUid) return null;
+    if (parsed.authUid !== authUid) return null;
+    if (emailLower && parsed.email && parsed.email !== emailLower) return null;
+    if (parsed.canonicalUid.includes('@') || parsed.canonicalUid.startsWith('guest_')) return null;
+    return parsed.canonicalUid;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedCanonicalSync(authUid: string, emailLower: string, canonicalUid: string): void {
+  if (!authUid || !canonicalUid) return;
+  try {
+    const payload = JSON.stringify({
+      authUid,
+      email: emailLower,
+      canonicalUid,
+    } satisfies CachedCanonicalSync);
+    sessionStorage.setItem(CANONICAL_SYNC_CACHE_KEY, payload);
+    localStorage.setItem(CANONICAL_SYNC_CACHE_KEY, payload);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearCachedCanonicalSync(): void {
+  try {
+    sessionStorage.removeItem(CANONICAL_SYNC_CACHE_KEY);
+    sessionStorage.removeItem(PRESENCE_SYNC_SESSION_KEY);
+    localStorage.removeItem(CANONICAL_SYNC_CACHE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 async function syncFirebaseUserToFirestore(
   fbUser: FirebaseUser,
-  hints?: { email?: string | null; name?: string | null }
+  hints?: { email?: string | null; name?: string | null; forceFullSync?: boolean }
 ): Promise<string> {
   if (!fbUser || !fbUser.emailVerified) return fbUser?.uid || '';
   const uid = fbUser.uid;
+  const providerEmail =
+    fbUser.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email || '';
+  const fbEmailLower = (fbUser.email || hints?.email || providerEmail || '').trim().toLowerCase();
+
+  if (!hints?.forceFullSync) {
+    const cachedCanon =
+      readCachedCanonicalSync(uid, fbEmailLower) ||
+      (() => {
+        const active = resolveActiveCanonicalUid(uid);
+        if (!active || active.includes('@') || active.startsWith('guest_')) return null;
+        const emailOwner = fbEmailLower ? storage.findUidByEmail(fbEmailLower) : null;
+        if (fbEmailLower && emailOwner && emailOwner !== active) return null;
+        return active;
+      })();
+    if (cachedCanon) {
+      setCanonicalSessionMapping(cachedCanon, [cachedCanon, uid], fbEmailLower);
+      if (fbEmailLower) {
+        storage.mapEmailToUid(fbEmailLower, cachedCanon);
+      }
+      saveCachedCanonicalSync(uid, fbEmailLower, cachedCanon);
+      return cachedCanon;
+    }
+  }
+
   const existingPromise = inFlightUserDocSync.get(uid);
   if (existingPromise) {
     return existingPromise;
@@ -172,6 +247,7 @@ async function syncFirebaseUserToFirestore(
       if (mergedEmail) {
         storage.mapEmailToUid(mergedEmail, canonicalUid);
       }
+      saveCachedCanonicalSync(uid, mergedEmail || fbEmailLower, canonicalUid);
       return canonicalUid;
     } catch (err) {
       console.warn(
@@ -217,15 +293,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }): Promise<void> => {
       const currentFb = auth.currentUser;
       let resolvedUid = params.uid || currentFb?.uid || '';
+      const isInteractiveLogin = params.authMethod !== 'session_restore';
       if (currentFb && currentFb.emailVerified) {
-        resolvedUid = await syncFirebaseUserToFirestore(currentFb);
+        resolvedUid = await syncFirebaseUserToFirestore(currentFb, {
+          forceFullSync: isInteractiveLogin,
+        });
         if (resolvedUid && !resolvedUid.includes('@')) setResolvedCanonicalUid(resolvedUid);
       } else if (params.uid && !params.uid.startsWith('guest_') && !params.uid.includes('@')) {
         setResolvedCanonicalUid(params.uid);
       }
+      const targetUid = resolvedUid || params.uid || '';
+      if (!isInteractiveLogin && targetUid) {
+        try {
+          if (sessionStorage.getItem(PRESENCE_SYNC_SESSION_KEY) === targetUid) {
+            return;
+          }
+        } catch {
+          // ignore
+        }
+      }
       const deviceId = storage.getOrCreateDeviceId();
       await adminApi.syncAdminUserPresence({
-        uid: resolvedUid || params.uid || '',
+        uid: targetUid,
         email: params.email || currentFb?.email || '',
         name: params.name || currentFb?.displayName || undefined,
         photoURL: params.photoURL || currentFb?.photoURL || undefined,
@@ -233,6 +322,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         deviceId,
         authMethod: params.authMethod,
       });
+      if (targetUid) {
+        try {
+          sessionStorage.setItem(PRESENCE_SYNC_SESSION_KEY, targetUid);
+        } catch {
+          // ignore
+        }
+      }
     },
     []
   );
@@ -253,7 +349,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (!active) return;
           if (redirectRes?.user && redirectRes.user.emailVerified) {
             setFirebaseUser(redirectRes.user);
-            const canonical = await syncFirebaseUserToFirestore(redirectRes.user);
+            const canonical = await syncFirebaseUserToFirestore(redirectRes.user, {
+              forceFullSync: true,
+            });
             if (active) setResolvedCanonicalUid(canonical || redirectRes.user.uid);
           }
         } catch (err) {
@@ -280,6 +378,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               storedBackend.email.trim().toLowerCase() !== verifiedEmail
             ) {
               clearSharedDocCache();
+              clearCachedCanonicalSync();
               clearCanonicalSessionMapping();
               storage.clearBackendAuthSession();
               storage.clearUser();
@@ -741,7 +840,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 const cred = await signInWithCredential(auth, credential);
                 if (cred.user?.emailVerified && !cancelled) {
                   setFirebaseUser(cred.user);
-                  const canonical = await syncFirebaseUserToFirestore(cred.user);
+                  const canonical = await syncFirebaseUserToFirestore(cred.user, {
+                    forceFullSync: true,
+                  });
                   if (!cancelled) setResolvedCanonicalUid(canonical || cred.user.uid);
                 }
               } catch (err) {
@@ -822,6 +923,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const canonical = await syncFirebaseUserToFirestore(cred.user, {
           email: googleUser?.email || null,
           name: googleUser?.name || googleUser?.givenName || null,
+          forceFullSync: true,
         });
         setResolvedCanonicalUid(canonical || cred.user.uid);
       }
@@ -835,7 +937,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const cred = await signInWithPopup(auth, activeProvider);
         if (cred.user?.emailVerified) {
           setFirebaseUser(cred.user);
-          const canonical = await syncFirebaseUserToFirestore(cred.user);
+          const canonical = await syncFirebaseUserToFirestore(cred.user, {
+            forceFullSync: true,
+          });
           setResolvedCanonicalUid(canonical || cred.user.uid);
         }
         return cred;
@@ -871,7 +975,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (redirectRes?.user) {
           if (redirectRes.user.emailVerified) {
             setFirebaseUser(redirectRes.user);
-            const canonical = await syncFirebaseUserToFirestore(redirectRes.user);
+            const canonical = await syncFirebaseUserToFirestore(redirectRes.user, {
+              forceFullSync: true,
+            });
             setResolvedCanonicalUid(canonical || redirectRes.user.uid);
           }
           return redirectRes;
@@ -887,7 +993,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cred = await signInWithPopup(auth, activeProvider);
     if (cred.user?.emailVerified) {
       setFirebaseUser(cred.user);
-      const canonical = await syncFirebaseUserToFirestore(cred.user);
+      const canonical = await syncFirebaseUserToFirestore(cred.user, {
+        forceFullSync: true,
+      });
       setResolvedCanonicalUid(canonical || cred.user.uid);
     }
     return cred;
@@ -896,6 +1004,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signOutFirebase = useCallback(async () => {
     resetUserAccountsPermissionCache();
     clearSharedDocCache();
+    clearCachedCanonicalSync();
     clearCanonicalSessionMapping();
     setResolvedCanonicalUid(null);
     setCanonicalUser(null);

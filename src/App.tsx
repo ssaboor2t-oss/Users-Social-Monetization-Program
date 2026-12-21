@@ -31,7 +31,11 @@ import { computeUserRoleBadge, isStaffRole, pickHighestAuthorityRole } from './u
 import * as storage from './utils/storage';
 import * as adminApi from './services/adminApi';
 import * as fsService from './services/firestoreService';
-import { observeUserWalletDeposits } from './services/auctionService';
+import {
+  clearAuctionObserverCaches,
+  observeUserWalletDeposits,
+} from './services/auctionService';
+import { clearEscrowObserverCaches } from './services/escrowService';
 import { useEarnDashboard } from './hooks/useEarnDashboard';
 import { useClientCampaigns } from './hooks/useClientCampaigns';
 import { useEscrowLiveAlerts } from './hooks/useEscrowLiveAlerts';
@@ -129,9 +133,29 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!backendEmail || firebaseUser || isAuthLoading) return;
+    const cleanEmail = backendEmail.trim().toLowerCase();
+    const mappedUid = storage.findUidByEmail(cleanEmail);
+    const hasValidUid = Boolean(
+      backendUserId && !backendUserId.includes('@') && !backendUserId.startsWith('guest_')
+    );
+    let alreadyLoadedInSession = false;
+    try {
+      alreadyLoadedInSession =
+        sessionStorage.getItem(`boss_backend_canon_loaded_v1_${cleanEmail}`) === '1';
+    } catch {
+      alreadyLoadedInSession = false;
+    }
+    if (alreadyLoadedInSession || (mappedUid && mappedUid === backendUserId && hasValidUid)) {
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
+        try {
+          sessionStorage.setItem(`boss_backend_canon_loaded_v1_${cleanEmail}`, '1');
+        } catch {
+          // ignore
+        }
         if (!auth.currentUser) {
           await ensureAnonymousAuth();
         }
@@ -241,8 +265,12 @@ export const App: React.FC = () => {
     return () => unbind();
   }, []);
 
+  const [hasVisitedEscrow, setHasVisitedEscrow] = useState<boolean>(() => currentTab === 'ESCROW');
   useEffect(() => {
     saveSessionString('boss_active_tab_v1', currentTab);
+    if (currentTab === 'ESCROW') {
+      setHasVisitedEscrow(true);
+    }
   }, [currentTab]);
 
   useEffect(() => {
@@ -439,7 +467,7 @@ export const App: React.FC = () => {
 
   const lastSyncedAccountUidRef = useRef<string | null>(null);
 
-  // Sync Firebase user profile, live presence & pending KYC to Firestore & Admin Panel once per uid / unlock
+  // Sync Firebase user profile, live presence & pending KYC once per browser session (0 reload blind writes)
   useEffect(() => {
     if (!activeSession || activeSession.isDemoGuest || !isSessionUnlocked) {
       lastSyncedAccountUidRef.current = null;
@@ -447,21 +475,35 @@ export const App: React.FC = () => {
     }
     if (lastSyncedAccountUidRef.current !== activeSession.uid) {
       lastSyncedAccountUidRef.current = activeSession.uid;
-      if (activeSession.isFirebaseUser) {
-        void fsService.upsertUserAccount({
+      const syncKey = `boss_session_account_synced_v1_${activeSession.uid}`;
+      let alreadySyncedSession = false;
+      try {
+        alreadySyncedSession = sessionStorage.getItem(syncKey) === '1';
+      } catch {
+        alreadySyncedSession = false;
+      }
+      if (!alreadySyncedSession) {
+        try {
+          sessionStorage.setItem(syncKey, '1');
+        } catch {
+          // ignore
+        }
+        if (activeSession.isFirebaseUser) {
+          void fsService.upsertUserAccount({
+            email: activeSession.email,
+            name: activeSession.displayName,
+            accountType: 'both',
+            authProvider: 'google',
+          });
+        }
+        void syncUserSessionPresence({
+          uid: activeSession.uid,
           email: activeSession.email,
           name: activeSession.displayName,
-          accountType: 'both',
-          authProvider: 'google',
+          photoURL: firebaseUser?.photoURL || '',
+          authMethod: 'session_restore',
         });
       }
-      void syncUserSessionPresence({
-        uid: activeSession.uid,
-        email: activeSession.email,
-        name: activeSession.displayName,
-        photoURL: firebaseUser?.photoURL || '',
-        authMethod: 'session_restore',
-      });
     }
 
     if (activeSession.isFirebaseUser && pendingKycData) {
@@ -485,24 +527,6 @@ export const App: React.FC = () => {
     deviceId,
     syncUserSessionPresence,
   ]);
-
-  // Keep Admin Panel lastActiveAt / isOnline fresh when APK or Desktop app resumes to foreground
-  useEffect(() => {
-    if (!activeSession || activeSession.isDemoGuest || !isSessionUnlocked) return;
-    const handleVisibilityResume = () => {
-      if (!document.hidden) {
-        void syncUserSessionPresence({
-          uid: activeSession.uid,
-          email: activeSession.email,
-          name: activeSession.displayName,
-          photoURL: firebaseUser?.photoURL || '',
-          authMethod: 'session_restore',
-        });
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityResume);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityResume);
-  }, [activeSession, isSessionUnlocked, firebaseUser?.photoURL, syncUserSessionPresence]);
 
   const showToast = useCallback((msg: string) => {
     setUiToast(msg);
@@ -538,7 +562,10 @@ export const App: React.FC = () => {
         ? canonicalUser.balancePKR
         : undefined,
     activeSection:
-      currentTab === 'EARN' || currentTab === 'PROMOTE' || currentTab === 'TEAM'
+      currentTab === 'EARN' ||
+      currentTab === 'PROMOTE' ||
+      currentTab === 'TEAM' ||
+      currentTab === 'WALLET'
         ? currentTab
         : 'WALLET_SUPPORT',
   });
@@ -569,7 +596,7 @@ export const App: React.FC = () => {
         activeSession.isFirebaseUser &&
         isSessionUnlocked
     ),
-    watchListings: currentTab === 'ESCROW',
+    watchListings: hasVisitedEscrow,
     onAlert: showToast,
   });
 
@@ -742,6 +769,9 @@ export const App: React.FC = () => {
       }
 
       clearSharedDocCache();
+      clearAuctionObserverCaches();
+      clearEscrowObserverCaches();
+      setHasVisitedEscrow(false);
       fsService.clearCanonicalSessionMapping();
       adminApi.setApiBearerToken(null);
       storage.clearBackendAuthSession(deleteAccount);

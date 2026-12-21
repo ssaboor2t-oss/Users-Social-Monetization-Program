@@ -76,7 +76,6 @@ import {
   sendListingInquiryMessage,
   submitEscrowDeliveryProof,
   submitSellerReview,
-  updateEscrowPresenceHeartbeat,
   updateMarketplaceListingStock,
 } from '../services/escrowService';
 import { fileToCompressedDataUrl, formatPkr } from '../utils/crypto';
@@ -611,35 +610,6 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
     activeDealId,
     activeInquiryTarget,
   ]);
-
-  // Quota-friendly Presence Heartbeat: ONLY runs once every 90 seconds while viewing Buy & Sell / Deal Room
-  useEffect(() => {
-    if (!isFirebaseUser || !currentUid) return;
-    if (document.visibilityState === 'visible') {
-      void updateEscrowPresenceHeartbeat(true);
-    }
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void updateEscrowPresenceHeartbeat(true);
-      }
-    }, 90_000);
-
-    const handleVisibility = () => {
-      void updateEscrowPresenceHeartbeat(document.visibilityState === 'visible');
-    };
-    const handleUnload = () => {
-      void updateEscrowPresenceHeartbeat(false);
-    };
-
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('beforeunload', handleUnload);
-    return () => {
-      window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('beforeunload', handleUnload);
-      void updateEscrowPresenceHeartbeat(false);
-    };
-  }, [isFirebaseUser, currentUid]);
 
   const unreadNotifications = useMemo(
     () => notifications.filter((n) => !n.read && !dismissedNotifIds[n.id]),
@@ -3581,10 +3551,15 @@ const EscrowDealRoomModal: React.FC<{
     flushRoomDraft();
   });
 
+  const syncedDealIdRef = useRef<string | null>(null);
+  const latestDealRef = useRef(deal);
+  latestDealRef.current = deal;
   useEffect(() => {
-    void claimSellerUidOnDeal(deal);
+    if (syncedDealIdRef.current === deal.id) return;
+    syncedDealIdRef.current = deal.id;
+    void claimSellerUidOnDeal(latestDealRef.current);
     void markDealNotificationsRead(deal.id);
-  }, [deal]);
+  }, [deal.id]);
 
   useEffect(() => {
     chatInitRef.current = false;

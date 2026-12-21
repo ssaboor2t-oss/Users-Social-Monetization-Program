@@ -526,24 +526,41 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
     return () => window.clearInterval(id);
   }, [auctions]);
 
+  const [hasOpenedWinnersHistory, setHasOpenedWinnersHistory] = useState(
+    () => filterTab === 'WINNERS_HISTORY' || Boolean(popupAuction) || Boolean(videoUploadTarget)
+  );
+  useEffect(() => {
+    if (filterTab === 'WINNERS_HISTORY' || popupAuction || videoUploadTarget) {
+      setHasOpenedWinnersHistory(true);
+    }
+  }, [filterTab, popupAuction, videoUploadTarget]);
+
   useEffect(() => {
     if (!authReadyUid && !auth.currentUser) {
       return;
     }
     const unsubAuctions = observeLiveAuctions(setAuctions);
-    const unsubHistory = observeCompletedAuctionsHistory(setEndedHistoryAuctions);
-    const unsubVideos = observeAuctionWinnerVideos(setWinnerVideos);
     const unsubBids =
       isFirebaseUser && currentUid
         ? observeUserAuctionBids(currentUid, setMyBids)
         : () => {};
     return () => {
       unsubAuctions();
-      unsubHistory();
-      unsubVideos();
       unsubBids();
     };
   }, [currentUid, isFirebaseUser, authReadyUid]);
+
+  useEffect(() => {
+    if (!hasOpenedWinnersHistory || (!authReadyUid && !auth.currentUser)) {
+      return;
+    }
+    const unsubHistory = observeCompletedAuctionsHistory(setEndedHistoryAuctions);
+    const unsubVideos = observeAuctionWinnerVideos(setWinnerVideos);
+    return () => {
+      unsubHistory();
+      unsubVideos();
+    };
+  }, [hasOpenedWinnersHistory, authReadyUid]);
 
   // Auto-settlement watcher: Automatically settles auctions when target bids are reached or timer expires
   const settlingAuctionIdsRef = useRef<Set<string>>(new Set());
@@ -615,10 +632,15 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
     }
   }, [auctions, currentUid, authUid, onNotify]);
 
-  // Fetch auction bids ONLY when live auction bid counts or round numbers change
+  // Fetch auction bids ONLY when user has active bids & needs badge status evaluation (tight limit 30)
   const liveAuctionsMetaRef = useRef<Array<{ id: string; roundNumber: number; restartedAtMillis?: number }>>([]);
   const liveBidSignature = useMemo(() => {
-    const live = auctions.filter((a) => a.status === 'LIVE');
+    if (myBids.length === 0) {
+      liveAuctionsMetaRef.current = [];
+      return '';
+    }
+    const myAuctionIds = new Set(myBids.map((b) => b.auctionId));
+    const live = auctions.filter((a) => a.status === 'LIVE' && myAuctionIds.has(a.id));
     liveAuctionsMetaRef.current = live.map((a) => ({
       id: a.id,
       roundNumber: Math.max(1, Math.floor(a.roundNumber ?? 1)),
@@ -627,10 +649,10 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
     return live
       .map((a) => `${a.id}:r${Math.max(1, Math.floor(a.roundNumber ?? 1))}:${a.totalBids}:${a.restartedAtMillis || 0}`)
       .join('|');
-  }, [auctions]);
+  }, [auctions, myBids]);
 
   useEffect(() => {
-    if (!isFirebaseUser || !liveBidSignature) return;
+    if (!isFirebaseUser || !liveBidSignature || myBids.length === 0) return;
     let cancelled = false;
     const liveAuctionsMeta = liveAuctionsMetaRef.current;
     if (liveAuctionsMeta.length === 0) return;
@@ -661,7 +683,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
           const auctionId = meta.id;
           try {
             const bidsSnap = await getDocs(
-              query(collection(db, 'auctions', auctionId, 'bids'), limit(150))
+              query(collection(db, 'auctions', auctionId, 'bids'), limit(30))
             );
             if (!bidsSnap.empty) {
               const rows = bidsSnap.docs
@@ -682,7 +704,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
           const qBidNums = query(
             collection(db, 'auctions', auctionId, 'bidNumbers'),
             where('auctionId', '==', auctionId),
-            limit(150)
+            limit(30)
           );
           const snap = await getDocs(qBidNums);
           const rows = snap.docs

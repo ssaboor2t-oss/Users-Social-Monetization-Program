@@ -18,6 +18,8 @@ import {
   initializeFirestore,
   memoryLocalCache,
   PartialWithFieldValue,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   setDoc,
   SetOptions,
   UpdateData,
@@ -36,17 +38,44 @@ const FIRESTORE_DATABASE_ID =
 const app = initializeApp(firebaseConfig);
 
 function createFirestoreInstance(): Firestore {
+  // Primary: IndexedDB persistent cache shared safely across browser tabs so refreshes
+  // only pay Firestore reads for changed delta documents.
   try {
     return initializeFirestore(
       app,
       {
         experimentalAutoDetectLongPolling: true,
-        localCache: memoryLocalCache(),
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
       },
       FIRESTORE_DATABASE_ID
     );
   } catch {
-    return getFirestore(app, FIRESTORE_DATABASE_ID);
+    // Fallback for restricted WebViews / single-tab private contexts
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalAutoDetectLongPolling: true,
+          localCache: persistentLocalCache({}),
+        },
+        FIRESTORE_DATABASE_ID
+      );
+    } catch {
+      try {
+        return initializeFirestore(
+          app,
+          {
+            experimentalAutoDetectLongPolling: true,
+            localCache: memoryLocalCache(),
+          },
+          FIRESTORE_DATABASE_ID
+        );
+      } catch {
+        return getFirestore(app, FIRESTORE_DATABASE_ID);
+      }
+    }
   }
 }
 
@@ -255,4 +284,3 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-void testConnection();

@@ -366,7 +366,7 @@ export function observeMarketplaceListings(
         query(
           collection(db, 'escrowListings'),
           where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
-          limit(50)
+          limit(30)
         )
       ),
       attachBucket(
@@ -1878,9 +1878,71 @@ export async function submitSellerReview(params: {
   });
 }
 
+interface EscrowPoolEntry<T> {
+  unsub: Unsubscribe;
+  subscribers: Set<(val: T) => void>;
+  hasData: boolean;
+  lastData: T;
+}
+
+const latchedEscrowPools = new Map<string, EscrowPoolEntry<unknown>>();
+
+function subscribeSessionLatchedEscrowPool<T>(
+  key: string,
+  initialValue: T,
+  startSource: (emit: (val: T) => void) => Unsubscribe,
+  onData: (val: T) => void
+): Unsubscribe {
+  let entry = latchedEscrowPools.get(key) as EscrowPoolEntry<T> | undefined;
+  if (!entry) {
+    const newEntry: EscrowPoolEntry<T> = {
+      unsub: () => {},
+      subscribers: new Set([onData]),
+      hasData: false,
+      lastData: initialValue,
+    };
+    latchedEscrowPools.set(key, newEntry as EscrowPoolEntry<unknown>);
+    newEntry.unsub = startSource((val) => {
+      newEntry.hasData = true;
+      newEntry.lastData = val;
+      newEntry.subscribers.forEach((cb) => {
+        try {
+          cb(val);
+        } catch {
+          // isolate subscriber errors
+        }
+      });
+    });
+    entry = newEntry;
+  } else {
+    entry.subscribers.add(onData);
+    if (entry.hasData) {
+      onData(entry.lastData);
+    }
+  }
+
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    const current = latchedEscrowPools.get(key) as EscrowPoolEntry<T> | undefined;
+    current?.subscribers.delete(onData);
+  };
+}
+
+export function clearEscrowObserverCaches(): void {
+  latchedEscrowPools.forEach((entry) => {
+    try {
+      entry.unsub();
+    } catch {
+      // ignore
+    }
+  });
+  latchedEscrowPools.clear();
+}
+
 /**
- * Single quota-friendly listener for all marketplace seller reviews (bounded to 200).
- * Used to compute live Seller Star Ratings, sort top-rated listings first, and check if a buyer rated a deal.
+ * Single quota-friendly, session-latched listener for marketplace seller reviews (limit 25).
  */
 export function observeAllSellerReviews(
   onReviews: (reviews: SellerReview[]) => void
@@ -1889,29 +1951,35 @@ export function observeAllSellerReviews(
     onReviews([]);
     return () => {};
   }
-  return onSnapshot(
-    query(collection(db, 'sellerReviews'), orderBy('createdAt', 'desc'), limit(25)),
-    (snap) => {
-      const list: SellerReview[] = snap.docs.map((d) => {
-        const raw = d.data();
-        return {
-          id: d.id,
-          sellerUid: safeStr(raw.sellerUid),
-          sellerEmail: safeStr(raw.sellerEmail).toLowerCase(),
-          buyerUid: safeStr(raw.buyerUid),
-          buyerName: safeStr(raw.buyerName, 'Buyer'),
-          buyerEmail: safeStr(raw.buyerEmail).toLowerCase(),
-          rating: Math.min(5, Math.max(1, Math.round(safeNum(raw.rating, 5)))),
-          comment: safeStr(raw.comment),
-          createdAtMillis: tsToMillis(raw.createdAt),
-        };
-      });
-      onReviews(list);
-    },
-    (err) => {
-      console.warn('sellerReviews observer notice:', err);
-      onReviews([]);
-    }
+  return subscribeSessionLatchedEscrowPool<SellerReview[]>(
+    'seller_reviews',
+    [],
+    (emit) =>
+      onSnapshot(
+        query(collection(db, 'sellerReviews'), orderBy('createdAt', 'desc'), limit(25)),
+        (snap) => {
+          const list: SellerReview[] = snap.docs.map((d) => {
+            const raw = d.data();
+            return {
+              id: d.id,
+              sellerUid: safeStr(raw.sellerUid),
+              sellerEmail: safeStr(raw.sellerEmail).toLowerCase(),
+              buyerUid: safeStr(raw.buyerUid),
+              buyerName: safeStr(raw.buyerName, 'Buyer'),
+              buyerEmail: safeStr(raw.buyerEmail).toLowerCase(),
+              rating: Math.min(5, Math.max(1, Math.round(safeNum(raw.rating, 5)))),
+              comment: safeStr(raw.comment),
+              createdAtMillis: tsToMillis(raw.createdAt),
+            };
+          });
+          emit(list);
+        },
+        (err) => {
+          console.warn('sellerReviews observer notice:', err);
+          emit([]);
+        }
+      ),
+    onReviews
   );
 }
 
@@ -2111,7 +2179,7 @@ export async function updateEscrowPresenceHeartbeat(isOnline: boolean): Promise<
 }
 
 /**
- * Single quota-friendly observer for PII-free `userPresence` collection (bounded to 100 active docs).
+ * Single quota-friendly, session-latched observer for PII-free `userPresence` collection (limit 30).
  */
 export function observeEscrowPresenceMap(
   onMap: (map: Record<string, UserPresenceInfo>) => void
@@ -2120,21 +2188,27 @@ export function observeEscrowPresenceMap(
     onMap({});
     return () => {};
   }
-  return onSnapshot(
-    query(collection(db, 'userPresence'), limit(30)),
-    (snap) => {
-      const next: Record<string, UserPresenceInfo> = {};
-      snap.docs.forEach((d) => {
-        const raw = d.data();
-        next[d.id] = {
-          uid: d.id,
-          isOnline: Boolean(raw.isOnline),
-          lastSeenAtMillis: tsToMillis(raw.lastSeenAt ?? raw.updatedAt),
-        };
-      });
-      onMap(next);
-    },
-    () => onMap({})
+  return subscribeSessionLatchedEscrowPool<Record<string, UserPresenceInfo>>(
+    'escrow_presence_map',
+    {},
+    (emit) =>
+      onSnapshot(
+        query(collection(db, 'userPresence'), limit(30)),
+        (snap) => {
+          const next: Record<string, UserPresenceInfo> = {};
+          snap.docs.forEach((d) => {
+            const raw = d.data();
+            next[d.id] = {
+              uid: d.id,
+              isOnline: Boolean(raw.isOnline),
+              lastSeenAtMillis: tsToMillis(raw.lastSeenAt ?? raw.updatedAt),
+            };
+          });
+          emit(next);
+        },
+        () => emit({})
+      ),
+    onMap
   );
 }
 

@@ -202,30 +202,32 @@ export async function checkForOtaUpdate(
   let vercelReachable = false;
   let freshLinks: ReleaseLinksConfig | null = null;
 
-  // 1. Check Firestore connectivity & Admin forceOtaRefreshAt
-  try {
-    freshLinks = await fetchPlatformReleaseLinksOnce(manual);
-    if (freshLinks) {
-      firestoreReachable = true;
-      onLinksUpdated?.(freshLinks);
-      const forceTag =
-        typeof freshLinks.forceOtaRefreshAt === 'number' ? String(freshLinks.forceOtaRefreshAt) : '';
-      if (
-        typeof freshLinks.forceOtaRefreshAt === 'number' &&
-        freshLinks.forceOtaRefreshAt > APP_START_TIME &&
-        (!isDevOrPreview || manual) &&
-        getLastReloadedVersion() !== forceTag
-      ) {
-        void clearCachesAndReload('Admin instant live update triggered', forceTag);
-        return {
-          hasUpdate: true,
-          message: 'New Over-The-Air update deployed! Reloading...',
-          remoteVersion: freshLinks.version,
-        };
+  // 1. Only hit Firestore getDoc for release links on explicit manual refresh
+  // (Background real-time updates already stream through observePlatformReleaseLinks)
+  if (manual) {
+    try {
+      freshLinks = await fetchPlatformReleaseLinksOnce(true);
+      if (freshLinks) {
+        firestoreReachable = true;
+        onLinksUpdated?.(freshLinks);
+        const forceTag =
+          typeof freshLinks.forceOtaRefreshAt === 'number' ? String(freshLinks.forceOtaRefreshAt) : '';
+        if (
+          typeof freshLinks.forceOtaRefreshAt === 'number' &&
+          freshLinks.forceOtaRefreshAt > APP_START_TIME &&
+          getLastReloadedVersion() !== forceTag
+        ) {
+          void clearCachesAndReload('Admin instant live update triggered', forceTag);
+          return {
+            hasUpdate: true,
+            message: 'New Over-The-Air update deployed! Reloading...',
+            remoteVersion: freshLinks.version,
+          };
+        }
       }
+    } catch (err) {
+      console.warn('[OTA Update] Firestore release links check:', err);
     }
-  } catch (err) {
-    console.warn('[OTA Update] Firestore release links check:', err);
   }
 
   // 2. Verify connectivity & check version.json for newer deployment
@@ -398,76 +400,13 @@ export function initOtaAutoUpdater(
     }
   };
 
-  // Immediate non-blocking boot check on app open
+  // Immediate non-blocking boot check on app open (/version.json only)
   const initialTimer = window.setTimeout(() => {
     void triggerCheck(false);
   }, 400);
 
-  // Check on tab visible
-  const handleVisibility = () => {
-    if (document.visibilityState === 'visible') {
-      void triggerCheck(false);
-    }
-  };
-  document.addEventListener('visibilitychange', handleVisibility);
-
-  // Check on window focus
-  const handleFocus = () => {
-    void triggerCheck(false);
-  };
-  window.addEventListener('focus', handleFocus);
-
-  // Check on pageshow (e.g. back/forward cache restore)
-  const handlePageShow = (e: PageTransitionEvent) => {
-    if (e.persisted) {
-      void triggerCheck(false);
-    }
-  };
-  window.addEventListener('pageshow', handlePageShow);
-
-  // Check on network online restoration
-  const handleOnline = () => {
-    void triggerCheck(false);
-  };
-  window.addEventListener('online', handleOnline);
-
-  // Check on Capacitor app resume
-  let capListener: { remove: () => void } | null = null;
-  try {
-    const cap = (window as unknown as { Capacitor?: { Plugins?: { App?: { addListener: (evt: string, cb: (state: unknown) => void) => Promise<{ remove: () => void }> } } } }).Capacitor;
-    if (cap?.Plugins?.App?.addListener) {
-      void cap.Plugins.App.addListener('appStateChange', (state: unknown) => {
-        const st = state as { isActive?: boolean };
-        if (st?.isActive) {
-          void triggerCheck(false);
-        }
-      }).then((l) => {
-        capListener = l;
-      }).catch(() => {});
-    }
-  } catch {
-    // Ignore capacitor errors
-  }
-
-  // Background interval every 5 minutes
-  const intervalTimer = window.setInterval(() => {
-    void triggerCheck(false);
-  }, 5 * 60 * 1000);
-
   return () => {
     window.clearTimeout(initialTimer);
-    window.clearInterval(intervalTimer);
-    document.removeEventListener('visibilitychange', handleVisibility);
-    window.removeEventListener('focus', handleFocus);
-    window.removeEventListener('pageshow', handlePageShow);
-    window.removeEventListener('online', handleOnline);
-    if (capListener && typeof capListener.remove === 'function') {
-      try {
-        capListener.remove();
-      } catch {
-        // ignore
-      }
-    }
     unsubscribeFs();
   };
 }

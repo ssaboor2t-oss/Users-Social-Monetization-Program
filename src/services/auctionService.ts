@@ -549,28 +549,97 @@ function attachWhenAuthReady(attach: () => Unsubscribe): Unsubscribe {
   };
 }
 
+interface AuctionPoolEntry<T> {
+  unsub: Unsubscribe;
+  subscribers: Set<(data: T) => void>;
+  hasData: boolean;
+  lastData: T;
+}
+
+const latchedAuctionLivePools = new Map<string, AuctionPoolEntry<unknown>>();
+
+function subscribeSessionLatchedAuctionPool<T>(
+  key: string,
+  initialValue: T,
+  startSource: (emit: (val: T) => void) => Unsubscribe,
+  onData: (val: T) => void
+): Unsubscribe {
+  let entry = latchedAuctionLivePools.get(key) as AuctionPoolEntry<T> | undefined;
+  if (!entry) {
+    const newEntry: AuctionPoolEntry<T> = {
+      unsub: () => {},
+      subscribers: new Set([onData]),
+      hasData: false,
+      lastData: initialValue,
+    };
+    latchedAuctionLivePools.set(key, newEntry as AuctionPoolEntry<unknown>);
+    newEntry.unsub = startSource((val) => {
+      newEntry.hasData = true;
+      newEntry.lastData = val;
+      newEntry.subscribers.forEach((cb) => {
+        try {
+          cb(val);
+        } catch {
+          // isolate subscriber errors
+        }
+      });
+    });
+    entry = newEntry;
+  } else {
+    entry.subscribers.add(onData);
+    if (entry.hasData) {
+      onData(entry.lastData);
+    }
+  }
+
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    const current = latchedAuctionLivePools.get(key) as AuctionPoolEntry<T> | undefined;
+    current?.subscribers.delete(onData);
+  };
+}
+
+export function clearAuctionObserverCaches(): void {
+  latchedAuctionLivePools.forEach((entry) => {
+    try {
+      entry.unsub();
+    } catch {
+      // ignore
+    }
+  });
+  latchedAuctionLivePools.clear();
+}
+
 export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): Unsubscribe {
   // Intentionally avoid orderBy('createdAt', 'desc') because Firestore silently excludes
   // restarted/cloned auction documents if createdAt is missing, null, or pending serverTimestamp.
-  return attachWhenAuthReady(() => {
-    const q = query(collection(db, 'auctions'), limit(80));
-    return onSnapshot(
-      q,
-      (snap) => {
-        const items = snap.docs
-          .map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>))
-          .sort(
-            (a, b) =>
-              Math.max(b.restartedAtMillis || 0, b.createdAtMillis || 0) -
-              Math.max(a.restartedAtMillis || 0, a.createdAtMillis || 0)
-          );
-        onData(items);
-      },
-      (err) => {
-        console.warn('observeLiveAuctions notice:', err?.message || err);
-      }
-    );
-  });
+  return subscribeSessionLatchedAuctionPool<AuctionItem[]>(
+    'auctions_live',
+    [],
+    (emit) =>
+      attachWhenAuthReady(() => {
+        const q = query(collection(db, 'auctions'), limit(15));
+        return onSnapshot(
+          q,
+          (snap) => {
+            const items = snap.docs
+              .map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>))
+              .sort(
+                (a, b) =>
+                  Math.max(b.restartedAtMillis || 0, b.createdAtMillis || 0) -
+                  Math.max(a.restartedAtMillis || 0, a.createdAtMillis || 0)
+              );
+            emit(items);
+          },
+          (err) => {
+            console.warn('observeLiveAuctions notice:', err?.message || err);
+          }
+        );
+      }),
+    onData
+  );
 }
 
 const COMPLETED_AUCTION_STATUSES = [
@@ -589,78 +658,90 @@ const COMPLETED_AUCTION_STATUSES = [
 export function observeCompletedAuctionsHistory(
   onData: (auctions: AuctionItem[]) => void
 ): Unsubscribe {
-  return attachWhenAuthReady(() => {
-    const q = query(
-      collection(db, 'auctions'),
-      where('status', 'in', COMPLETED_AUCTION_STATUSES),
-      limit(40)
-    );
-    return onSnapshot(
-      q,
-      (snap) => {
-        const items = snap.docs
-          .map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>))
-          .sort(
-            (a, b) =>
-              (b.settledAtMillis || b.createdAtMillis) - (a.settledAtMillis || a.createdAtMillis)
-          );
-        onData(items);
-      },
-      (err) => {
-        console.warn('observeCompletedAuctionsHistory notice:', err?.message || err);
-      }
-    );
-  });
+  return subscribeSessionLatchedAuctionPool<AuctionItem[]>(
+    'auctions_completed_history',
+    [],
+    (emit) =>
+      attachWhenAuthReady(() => {
+        const q = query(
+          collection(db, 'auctions'),
+          where('status', 'in', COMPLETED_AUCTION_STATUSES),
+          limit(15)
+        );
+        return onSnapshot(
+          q,
+          (snap) => {
+            const items = snap.docs
+              .map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>))
+              .sort(
+                (a, b) =>
+                  (b.settledAtMillis || b.createdAtMillis) - (a.settledAtMillis || a.createdAtMillis)
+              );
+            emit(items);
+          },
+          (err) => {
+            console.warn('observeCompletedAuctionsHistory notice:', err?.message || err);
+          }
+        );
+      }),
+    onData
+  );
 }
 
 export function observeAuctionWinnerVideos(
   onData: (videos: AuctionWinnerVideo[]) => void
 ): Unsubscribe {
-  return attachWhenAuthReady(() => {
-    const q = query(collection(db, 'auctionWinnerVideos'), limit(50));
-    return onSnapshot(
-      q,
-      (snap) => {
-        const videos: AuctionWinnerVideo[] = snap.docs
-          .map((d) => {
-            const raw = d.data() as Record<string, unknown>;
-            const videoUrl = safeStr(raw.videoUrl).trim();
-            if (!videoUrl || !/^https?:\/\//i.test(videoUrl)) return null;
-            const rawType = safeStr(raw.videoType).toLowerCase();
-            return {
-              id: d.id,
-              auctionId: safeStr(raw.auctionId),
-              auctionTitle: safeStr(raw.auctionTitle, 'Auction Prize'),
-              prizeTitle: safeStr(raw.prizeTitle, 'Winner Prize'),
-              prizeImageUrl:
-                typeof raw.prizeImageUrl === 'string' && raw.prizeImageUrl.trim()
-                  ? raw.prizeImageUrl.trim()
-                  : undefined,
-              rank: Math.max(1, Math.min(10, Math.floor(safeNum(raw.rank, 1)))),
-              winnerUid: safeStr(raw.winnerUid),
-              winnerName: safeStr(raw.winnerName, 'Boss Winner'),
-              winningBidAmount:
-                typeof raw.winningBidAmount === 'number' && Number.isFinite(raw.winningBidAmount)
-                  ? Math.floor(raw.winningBidAmount)
-                  : undefined,
-              videoUrl,
-              videoType: rawType === 'storage' ? 'storage' : 'link',
-              caption:
-                typeof raw.caption === 'string' && raw.caption.trim()
-                  ? raw.caption.trim()
-                  : undefined,
-              createdAtMillis: toMillis(raw.createdAt || raw.updatedAt),
-            } as AuctionWinnerVideo;
-          })
-          .filter((v): v is AuctionWinnerVideo => v !== null)
-          .sort((a, b) => b.createdAtMillis - a.createdAtMillis);
-        onData(videos);
-      },
-      (err) => {
-        console.warn('observeAuctionWinnerVideos notice:', err?.message || err);
-      }
-    );
-  });
+  return subscribeSessionLatchedAuctionPool<AuctionWinnerVideo[]>(
+    'auction_winner_videos',
+    [],
+    (emit) =>
+      attachWhenAuthReady(() => {
+        const q = query(collection(db, 'auctionWinnerVideos'), limit(20));
+        return onSnapshot(
+          q,
+          (snap) => {
+            const videos: AuctionWinnerVideo[] = snap.docs
+              .map((d) => {
+                const raw = d.data() as Record<string, unknown>;
+                const videoUrl = safeStr(raw.videoUrl).trim();
+                if (!videoUrl || !/^https?:\/\//i.test(videoUrl)) return null;
+                const rawType = safeStr(raw.videoType).toLowerCase();
+                return {
+                  id: d.id,
+                  auctionId: safeStr(raw.auctionId),
+                  auctionTitle: safeStr(raw.auctionTitle, 'Auction Prize'),
+                  prizeTitle: safeStr(raw.prizeTitle, 'Winner Prize'),
+                  prizeImageUrl:
+                    typeof raw.prizeImageUrl === 'string' && raw.prizeImageUrl.trim()
+                      ? raw.prizeImageUrl.trim()
+                      : undefined,
+                  rank: Math.max(1, Math.min(10, Math.floor(safeNum(raw.rank, 1)))),
+                  winnerUid: safeStr(raw.winnerUid),
+                  winnerName: safeStr(raw.winnerName, 'Boss Winner'),
+                  winningBidAmount:
+                    typeof raw.winningBidAmount === 'number' && Number.isFinite(raw.winningBidAmount)
+                      ? Math.floor(raw.winningBidAmount)
+                      : undefined,
+                  videoUrl,
+                  videoType: rawType === 'storage' ? 'storage' : 'link',
+                  caption:
+                    typeof raw.caption === 'string' && raw.caption.trim()
+                      ? raw.caption.trim()
+                      : undefined,
+                  createdAtMillis: toMillis(raw.createdAt || raw.updatedAt),
+                } as AuctionWinnerVideo;
+              })
+              .filter((v): v is AuctionWinnerVideo => v !== null)
+              .sort((a, b) => b.createdAtMillis - a.createdAtMillis);
+            emit(videos);
+          },
+          (err) => {
+            console.warn('observeAuctionWinnerVideos notice:', err?.message || err);
+          }
+        );
+      }),
+    onData
+  );
 }
 
 export function observeUserAuctionBids(
@@ -671,68 +752,77 @@ export function observeUserAuctionBids(
     onData([]);
     return () => {};
   }
-  const authUid = auth.currentUser?.uid;
+  const authUid = auth.currentUser?.uid || '';
   const queryUids = Array.from(new Set([uid, authUid].filter((v): v is string => Boolean(v && v.trim()))));
-  const buckets = new Map<string, Map<string, AuctionBid>>();
+  const poolKey = `user_bids_${queryUids.join('_')}`;
 
-  const emit = () => {
-    const merged = new Map<string, AuctionBid>();
-    buckets.forEach((b) => b.forEach((v, k) => merged.set(k, v)));
-    onData(Array.from(merged.values()).sort((a, b) => b.createdAtMillis - a.createdAtMillis));
-  };
+  return subscribeSessionLatchedAuctionPool<AuctionBid[]>(
+    poolKey,
+    [],
+    (emitData) => {
+      const buckets = new Map<string, Map<string, AuctionBid>>();
 
-  const unsubs = queryUids.map((qUid) => {
-    const bucket = new Map<string, AuctionBid>();
-    buckets.set(qUid, bucket);
-    return onSnapshot(
-      query(collection(db, 'auctionBids'), where('userId', '==', qUid), limit(25)),
-      (snap) => {
-        bucket.clear();
-        snap.docs.forEach((d) => {
-          const raw = d.data();
-          const stRaw = safeStr(raw.status, 'ACTIVE').toUpperCase();
-          const status: AuctionBid['status'] =
-            stRaw === 'WON'
-              ? 'WON'
-              : stRaw === 'LOST_REFUNDED_VOUCHER' || stRaw === 'REFUNDED'
-                ? 'LOST_REFUNDED_VOUCHER'
-                : stRaw === 'CANCELLED'
-                  ? 'CANCELLED'
-                  : 'ACTIVE';
-          bucket.set(d.id, {
-            id: d.id,
-            auctionId: safeStr(raw.auctionId),
-            auctionTitle: safeStr(raw.auctionTitle, 'Auction'),
-            mode: normalizeAuctionMode(raw.mode),
-            userId: safeStr(raw.userId, qUid),
-            ownerUid: safeStr(raw.ownerUid, qUid),
-            userName: safeStr(raw.userName),
-            userEmail: safeStr(raw.userEmail),
-            bidAmount: Math.floor(safeNum(raw.bidAmount, 0)),
-            bidFeePKR: safeNum(raw.bidFeePKR, 0),
-            entryFeePKR: safeNum(raw.entryFeePKR, 0),
-            status,
-            roundNumber: Math.max(1, Math.floor(safeNum(raw.roundNumber, 1))),
-            createdAtMillis: toMillis(raw.createdAt),
-          });
+      const emit = () => {
+        const merged = new Map<string, AuctionBid>();
+        buckets.forEach((b) => b.forEach((v, k) => merged.set(k, v)));
+        emitData(Array.from(merged.values()).sort((a, b) => b.createdAtMillis - a.createdAtMillis));
+      };
+
+      const unsubs = queryUids.map((qUid) => {
+        const bucket = new Map<string, AuctionBid>();
+        buckets.set(qUid, bucket);
+        return onSnapshot(
+          query(collection(db, 'auctionBids'), where('userId', '==', qUid), limit(25)),
+          (snap) => {
+            bucket.clear();
+            snap.docs.forEach((d) => {
+              const raw = d.data();
+              const stRaw = safeStr(raw.status, 'ACTIVE').toUpperCase();
+              const status: AuctionBid['status'] =
+                stRaw === 'WON'
+                  ? 'WON'
+                  : stRaw === 'LOST_REFUNDED_VOUCHER' || stRaw === 'REFUNDED'
+                    ? 'LOST_REFUNDED_VOUCHER'
+                    : stRaw === 'CANCELLED'
+                      ? 'CANCELLED'
+                      : 'ACTIVE';
+              bucket.set(d.id, {
+                id: d.id,
+                auctionId: safeStr(raw.auctionId),
+                auctionTitle: safeStr(raw.auctionTitle, 'Auction'),
+                mode: normalizeAuctionMode(raw.mode),
+                userId: safeStr(raw.userId, qUid),
+                ownerUid: safeStr(raw.ownerUid, qUid),
+                userName: safeStr(raw.userName),
+                userEmail: safeStr(raw.userEmail),
+                bidAmount: Math.floor(safeNum(raw.bidAmount, 0)),
+                bidFeePKR: safeNum(raw.bidFeePKR, 0),
+                entryFeePKR: safeNum(raw.entryFeePKR, 0),
+                status,
+                roundNumber: Math.max(1, Math.floor(safeNum(raw.roundNumber, 1))),
+                createdAtMillis: toMillis(raw.createdAt),
+              });
+            });
+            emit();
+          },
+          () => {
+            emit();
+          }
+        );
+      });
+
+      return () => {
+        unsubs.forEach((u) => {
+          try {
+            u();
+          } catch {
+            // ignore
+          }
         });
-        emit();
-      },
-      () => {
-        emit();
-      }
-    );
-  });
-
-  return () => {
-    unsubs.forEach((u) => {
-      try {
-        u();
-      } catch {
-        // ignore
-      }
-    });
-  };
+      };
+    },
+    onData
+  );
 }
 
 export async function placeAuctionBid(params: {

@@ -1123,37 +1123,60 @@ function startSharedRateListeners(): void {
     liveRateStopTimer = null;
   }
   if (liveRateUnsubs.length > 0) return;
-  const collectionsToWatch = [
-    'pricingCatalog',
-    'platformSettings',
-    'rates',
-    'configs',
-    'settings',
-  ];
 
-  liveRateUnsubs = collectionsToWatch.map((colName) =>
+  const notifyRateUpdate = () => {
+    const merged = mergeLiveRateCollections();
+    if (merged.length > 0) {
+      // Immediately overwrite any stale localStorage rate cache on live Admin update
+      savePricingCacheToStorage(merged);
+      liveRateSubscribers.forEach((cb) => cb(merged, { source: 'firestore' }));
+    }
+  };
+
+  let mainSettingsDoc: { id: string; data: () => Record<string, unknown> } | null = null;
+  let liveRatesSettingsDoc: { id: string; data: () => Record<string, unknown> } | null = null;
+
+  const emitPlatformSettingRates = () => {
+    const docs = [mainSettingsDoc, liveRatesSettingsDoc].filter(
+      (d): d is { id: string; data: () => Record<string, unknown> } => d !== null
+    );
+    const extracted = extractPlansFromCollectionSnapshot(docs);
+    if (extracted.length > 0) {
+      liveRateSnapshotCache.set('platformSettings', extracted);
+      notifyRateUpdate();
+    }
+  };
+
+  liveRateUnsubs = [
     onSnapshot(
-      query(collection(db, colName), limit(25)),
+      query(collection(db, 'pricingCatalog'), limit(25)),
       { includeMetadataChanges: false },
       (snapshot) => {
         const extracted = extractPlansFromCollectionSnapshot(snapshot.docs);
         if (extracted.length > 0) {
-          liveRateSnapshotCache.set(colName, extracted);
-          const merged = mergeLiveRateCollections();
-          if (merged.length > 0) {
-            // Immediately overwrite any stale localStorage rate cache on live Admin update
-            savePricingCacheToStorage(merged);
-            liveRateSubscribers.forEach((cb) => cb(merged, { source: 'firestore' }));
-          }
+          liveRateSnapshotCache.set('pricingCatalog', extracted);
+          notifyRateUpdate();
         }
       },
       (error) => {
         if (!isPermissionDeniedError(error)) {
-          handleFirestoreError(error, OperationType.LIST, colName, false);
+          handleFirestoreError(error, OperationType.LIST, 'pricingCatalog', false);
         }
       }
-    )
-  );
+    ),
+    subscribeSharedDoc('platformSettings', 'main', (snap) => {
+      mainSettingsDoc = snap.exists()
+        ? { id: snap.id, data: () => (snap.data() || {}) as Record<string, unknown> }
+        : null;
+      emitPlatformSettingRates();
+    }),
+    subscribeSharedDoc('platformSettings', 'live_rates', (snap) => {
+      liveRatesSettingsDoc = snap.exists()
+        ? { id: snap.id, data: () => (snap.data() || {}) as Record<string, unknown> }
+        : null;
+      emitPlatformSettingRates();
+    }),
+  ];
 }
 
 function stopSharedRateListeners(): void {
@@ -1257,7 +1280,7 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
     const q = query(
       collection(db, path),
       where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
-      limit(40)
+      limit(35)
     );
     const snapshot = await getDocs(q);
     return filterAndSortActiveFeedCampaigns(
@@ -1288,7 +1311,7 @@ export function observeActiveFeedCampaigns(
     const q = query(
       collection(db, 'activeFeedCampaigns'),
       where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
-      limit(40)
+      limit(35)
     );
     snapUnsub = onSnapshot(
       q,
@@ -1862,7 +1885,7 @@ export async function hasUserSubmittedCampaignOnce(params: {
       const uidQ = query(
         collection(db, 'taskSubmissions'),
         where('userId', '==', cleanUid),
-        limit(50)
+        limit(30)
       );
       const uidSnap = await getDocs(uidQ);
       const found = uidSnap.docs.some((d) => {
@@ -1884,7 +1907,7 @@ export async function hasUserSubmittedCampaignOnce(params: {
       const emailQ = query(
         collection(db, 'taskSubmissions'),
         where('userEmail', '==', cleanEmail),
-        limit(50)
+        limit(30)
       );
       const emailSnap = await getDocs(emailQ);
       const foundByEmail = emailSnap.docs.some((d) => {
@@ -1991,7 +2014,7 @@ export function observeUserCompletedTaskIds(
     // 1. Live taskSubmissions by userId
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'taskSubmissions'), where('userId', '==', ownerUid), limit(50)),
+        query(collection(db, 'taskSubmissions'), where('userId', '==', ownerUid), limit(30)),
         (snap) => {
           uidSubIds.clear();
           snap.docs.forEach((d) => {
@@ -2014,7 +2037,7 @@ export function observeUserCompletedTaskIds(
     if (cleanEmail) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'taskSubmissions'), where('userEmail', '==', cleanEmail), limit(50)),
+          query(collection(db, 'taskSubmissions'), where('userEmail', '==', cleanEmail), limit(30)),
           (snap) => {
             emailSubIds.clear();
             snap.docs.forEach((d) => {
@@ -5161,8 +5184,8 @@ export async function bindUserReferralInviter(params: {
 export async function fetchUserReferralsOnce(referrerUid: string): Promise<FsReferral[]> {
   if (!isCloudUserVerified(referrerUid)) return [];
   try {
-    const refQ = query(collection(db, 'referrals'), where('referrerUid', '==', referrerUid), limit(50));
-    const userQ = query(collection(db, 'users'), where('referrerUid', '==', referrerUid), limit(50));
+    const refQ = query(collection(db, 'referrals'), where('referrerUid', '==', referrerUid), limit(30));
+    const userQ = query(collection(db, 'users'), where('referrerUid', '==', referrerUid), limit(30));
     const [refSnap, userSnap] = await Promise.allSettled([getDocs(refQ), getDocs(userQ)]);
 
     const map = new Map<string, FsReferral>();

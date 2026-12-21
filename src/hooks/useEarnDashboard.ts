@@ -474,7 +474,7 @@ function mapFsPayout(fp: fsService.FsPayout): WithdrawalRequest {
   };
 }
 
-export type EarnDashboardSection = 'EARN' | 'PROMOTE' | 'TEAM' | 'WALLET_SUPPORT';
+export type EarnDashboardSection = 'EARN' | 'PROMOTE' | 'TEAM' | 'WALLET' | 'WALLET_SUPPORT';
 
 export function useEarnDashboard(params: {
   userId: string | null;
@@ -736,10 +736,29 @@ export function useEarnDashboard(params: {
   userNameRef.current = userName;
   const userEmailRef = useRef(userEmail);
   userEmailRef.current = userEmail;
+  const deviceIdRef = useRef(deviceId);
+  deviceIdRef.current = deviceId;
+  const computeLiveBalancePkrRef = useRef(computeLiveBalancePkr);
+  computeLiveBalancePkrRef.current = computeLiveBalancePkr;
+  const computeLiveWithdrawUnlockedRef = useRef(computeLiveWithdrawUnlocked);
+  computeLiveWithdrawUnlockedRef.current = computeLiveWithdrawUnlocked;
   const selectedCategoryRef = useRef(selectedCategory);
   selectedCategoryRef.current = selectedCategory;
   const activeTaskRef = useRef(activeTask);
   activeTaskRef.current = activeTask;
+
+  const [hasVisitedTeam, setHasVisitedTeam] = useState(() => activeSection === 'TEAM');
+  const [hasVisitedWallet, setHasVisitedWallet] = useState(
+    () => activeSection === 'WALLET' || showWithdrawalDialog
+  );
+  useEffect(() => {
+    if (activeSection === 'TEAM') {
+      setHasVisitedTeam(true);
+    }
+    if (activeSection === 'WALLET' || showWithdrawalDialog) {
+      setHasVisitedWallet(true);
+    }
+  }, [activeSection, showWithdrawalDialog]);
 
   const isUnsupportedStandaloneLikeTask = useCallback(
     (
@@ -1521,20 +1540,35 @@ export function useEarnDashboard(params: {
   }, [syncLimitsFromPricingPlans]);
 
   // Smart Firebase Sync:
-  // - Lightweight visibility+idle-aware onSnapshot for users/{uid}, userAccounts/{uid} & userWallets/{uid}
+  // - Single stable onSnapshot lifecycle keyed only on userId + auth readiness (0 visibility/focus restarts)
   useEffect(() => {
     if (!userId || !fsService.isCloudUserVerified(userId)) {
       return;
     }
     const unsubs: (() => void)[] = [];
+    const currentEmail = userEmailRef.current;
 
     if (isFirebaseUser && fsService.canWriteToTargetUid(userId)) {
-      void fsService.ensureUserWalletInitialized({
-        deviceId,
-        userName: userNameRef.current || 'Boss Earner',
-        userEmail: userEmailRef.current || '',
-        referredByCode: storage.getPendingReferralCode(),
-      });
+      const initKey = `boss_wallet_init_v1_${userId}`;
+      let alreadyInitInSession = false;
+      try {
+        alreadyInitInSession = sessionStorage.getItem(initKey) === '1';
+      } catch {
+        alreadyInitInSession = false;
+      }
+      if (!alreadyInitInSession) {
+        try {
+          sessionStorage.setItem(initKey, '1');
+        } catch {
+          // ignore
+        }
+        void fsService.ensureUserWalletInitialized({
+          deviceId: deviceIdRef.current,
+          userName: userNameRef.current || 'Boss Earner',
+          userEmail: currentEmail || '',
+          referredByCode: storage.getPendingReferralCode(),
+        });
+      }
     }
 
     unsubs.push(
@@ -1551,13 +1585,13 @@ export function useEarnDashboard(params: {
         accountDocBalUpdatedMsRef.current = account?.balanceUpdatedMs ?? 0;
         accountWithdrawFlagRef.current = account?.withdrawUnlocked;
         accountUnlockUpdatedMsRef.current = account?.unlockUpdatedMs ?? 0;
-        const liveUnlocked = computeLiveWithdrawUnlocked();
+        const liveUnlocked = computeLiveWithdrawUnlockedRef.current();
         setWalletState((prev) => ({
           ...prev,
           isSuspended: account?.isSuspended === true,
           hasPurchasedMin200Package: liveUnlocked,
           isDepositVerified: liveUnlocked,
-          balancePkr: computeLiveBalancePkr(),
+          balancePkr: computeLiveBalancePkrRef.current(),
         }));
         setFreeMonetizationEnabled(account?.freeMonetizationEnabled === true);
         setFreePackageLimit(account?.freePackageLimit);
@@ -1566,7 +1600,7 @@ export function useEarnDashboard(params: {
           totalSpentPKR: account?.totalSpentPKR || 0,
           isBuyer: account?.isBuyer === true,
         });
-      }, userEmail)
+      }, currentEmail)
     );
 
     unsubs.push(
@@ -1581,95 +1615,90 @@ export function useEarnDashboard(params: {
             walletExplicitBalWriteRef.current = false;
             walletWithdrawFlagRef.current = undefined;
             walletUnlockUpdatedMsRef.current = 0;
-            const liveUnlocked = computeLiveWithdrawUnlocked();
+            const liveUnlocked = computeLiveWithdrawUnlockedRef.current();
             setWalletState((current) => ({
               ...current,
               hasPurchasedMin200Package: liveUnlocked,
               isDepositVerified: liveUnlocked,
-              balancePkr: computeLiveBalancePkr(),
+              balancePkr: computeLiveBalancePkrRef.current(),
             }));
             return;
           }
-        hasWalletSnapRef.current = true;
-        walletHasBalFieldRef.current = fsWallet.hasBalanceField !== false;
-        walletExplicitBalWriteRef.current = fsWallet.hasExplicitBalanceWrite === true;
-        walletDocBalRef.current = Math.max(0, fsWallet.balancePKR);
-        walletDocBalUpdatedMsRef.current = fsWallet.balanceUpdatedMs ?? 0;
-        walletWithdrawFlagRef.current = fsWallet.withdrawUnlocked;
-        walletUnlockUpdatedMsRef.current = fsWallet.unlockUpdatedMs ?? 0;
-        const todayDate = currentPktDateString();
-        const isNewDay =
-          Boolean(fsWallet.todayLastActiveDate) && fsWallet.todayLastActiveDate !== todayDate;
-        const mappedCounts: Partial<Record<DailyLimitGroup, number>> = {};
-        if (!isNewDay) {
-          Object.entries(fsWallet.dailyTaskCounts || {}).forEach(([k, count]) => {
-            const g =
-              Object.values(DailyLimitGroup).find((dg) => dg.toLowerCase() === k.toLowerCase()) ||
-              mapSingleTaskPlanToGroup(k);
-            if (g) {
-              mappedCounts[g] = (mappedCounts[g] || 0) + count;
-            }
-          });
-        } else if (isFirebaseUser && fsService.canWriteToTargetUid(userId)) {
-          void fsService.updateUserWalletDailyActivity({
-            todayCompletedTasks: 0,
-            todayLastActiveDate: todayDate,
-            dailyTaskCounts: {},
-            deviceId,
-          });
-        }
-        setWalletState((current) => {
-          const nextTotalInvited = Math.max(fsWallet.totalReferralsCount, current.referralStatus.totalInvited);
-          const nextQualifiedBuyers = Math.max(
-            fsWallet.referredBuyersCount,
-            fsWallet.activeReferees,
-            current.referralStatus.qualifiedReferees,
-            current.referralStatus.invitedFriends.filter((f) => f.status === 'qualified').length
-          );
-          if (nextTotalInvited >= 20 && nextQualifiedBuyers >= 3) {
-            organicReferralUnlockRef.current = true;
+          hasWalletSnapRef.current = true;
+          walletHasBalFieldRef.current = fsWallet.hasBalanceField !== false;
+          walletExplicitBalWriteRef.current = fsWallet.hasExplicitBalanceWrite === true;
+          walletDocBalRef.current = Math.max(0, fsWallet.balancePKR);
+          walletDocBalUpdatedMsRef.current = fsWallet.balanceUpdatedMs ?? 0;
+          walletWithdrawFlagRef.current = fsWallet.withdrawUnlocked;
+          walletUnlockUpdatedMsRef.current = fsWallet.unlockUpdatedMs ?? 0;
+          const todayDate = currentPktDateString();
+          const isNewDay =
+            Boolean(fsWallet.todayLastActiveDate) && fsWallet.todayLastActiveDate !== todayDate;
+          const mappedCounts: Partial<Record<DailyLimitGroup, number>> = {};
+          if (!isNewDay) {
+            Object.entries(fsWallet.dailyTaskCounts || {}).forEach(([k, count]) => {
+              const g =
+                Object.values(DailyLimitGroup).find((dg) => dg.toLowerCase() === k.toLowerCase()) ||
+                mapSingleTaskPlanToGroup(k);
+              if (g) {
+                mappedCounts[g] = (mappedCounts[g] || 0) + count;
+              }
+            });
           }
-          const unlocked = computeLiveWithdrawUnlocked();
-          return {
-            ...current,
-            balancePkr: computeLiveBalancePkr(),
-            pendingEarningsPkr: fsWallet.pendingEarningsPKR,
-            totalLifetimeEarnedPkr: fsWallet.totalEarnedPKR,
-            completedTasksCount: fsWallet.approvedTasksCount,
-            hasPurchasedMin200Package: unlocked,
-            isDepositVerified: unlocked,
-            todayCompletedTasks: isNewDay ? 0 : fsWallet.todayCompletedTasks,
-            todayLastActiveDate: fsWallet.todayLastActiveDate || todayDate,
-            dailyTaskCounts: isNewDay
-              ? {}
-              : Object.keys(mappedCounts).length > 0
-                ? mappedCounts
-                : current.dailyTaskCounts,
-            unfollowPenaltyCount: fsWallet.unfollowPenaltyCount,
-            totalFinesDeductedPkr: fsWallet.totalFinesDeductedPKR,
-            returnVoucherBalancePKR: fsWallet.returnVoucherBalancePKR,
-            promo10kBonusClaimed: fsWallet.promo10kBonusClaimed,
-            referralStatus: {
-              ...current.referralStatus,
-              referralCode:
-                fsWallet.referralCode ||
-                current.referralStatus.referralCode ||
-                (userId ? `BOSS-${userId.slice(-6).toUpperCase()}` : 'BOSS-EARNER'),
-              totalInvited: nextTotalInvited,
-              qualifiedReferees: Math.max(fsWallet.activeReferees, current.referralStatus.qualifiedReferees),
-              joiningBonusUnlockedPkr: fsWallet.referralBonusEarnedPKR,
-              lifetimeCommissionPkr: fsWallet.referralCommissionPKR,
-              referredUsersCount: fsWallet.referredUsersCount,
-              referredBuyersCount: fsWallet.referredBuyersCount,
-              goldenCardTier: fsWallet.goldenCardTier,
-              goldenCardDiscountPct: fsWallet.goldenCardDiscountPct,
-              goldenCardShoppingLimitPKR: fsWallet.goldenCardShoppingLimitPKR,
-              goldenCardUsedShoppingPKR: fsWallet.goldenCardUsedShoppingPKR,
-            },
-          };
-        });
+          // NOTE: Never trigger Firestore writes inside an onSnapshot callback (UI handles day rollover
+          // locally and actual task completion persists daily counts in verifyAndCompleteTask).
+          setWalletState((current) => {
+            const nextTotalInvited = Math.max(fsWallet.totalReferralsCount, current.referralStatus.totalInvited);
+            const nextQualifiedBuyers = Math.max(
+              fsWallet.referredBuyersCount,
+              fsWallet.activeReferees,
+              current.referralStatus.qualifiedReferees,
+              current.referralStatus.invitedFriends.filter((f) => f.status === 'qualified').length
+            );
+            if (nextTotalInvited >= 20 && nextQualifiedBuyers >= 3) {
+              organicReferralUnlockRef.current = true;
+            }
+            const unlocked = computeLiveWithdrawUnlockedRef.current();
+            return {
+              ...current,
+              balancePkr: computeLiveBalancePkrRef.current(),
+              pendingEarningsPkr: fsWallet.pendingEarningsPKR,
+              totalLifetimeEarnedPkr: fsWallet.totalEarnedPKR,
+              completedTasksCount: fsWallet.approvedTasksCount,
+              hasPurchasedMin200Package: unlocked,
+              isDepositVerified: unlocked,
+              todayCompletedTasks: isNewDay ? 0 : fsWallet.todayCompletedTasks,
+              todayLastActiveDate: fsWallet.todayLastActiveDate || todayDate,
+              dailyTaskCounts: isNewDay
+                ? {}
+                : Object.keys(mappedCounts).length > 0
+                  ? mappedCounts
+                  : current.dailyTaskCounts,
+              unfollowPenaltyCount: fsWallet.unfollowPenaltyCount,
+              totalFinesDeductedPkr: fsWallet.totalFinesDeductedPKR,
+              returnVoucherBalancePKR: fsWallet.returnVoucherBalancePKR,
+              promo10kBonusClaimed: fsWallet.promo10kBonusClaimed,
+              referralStatus: {
+                ...current.referralStatus,
+                referralCode:
+                  fsWallet.referralCode ||
+                  current.referralStatus.referralCode ||
+                  (userId ? `BOSS-${userId.slice(-6).toUpperCase()}` : 'BOSS-EARNER'),
+                totalInvited: nextTotalInvited,
+                qualifiedReferees: Math.max(fsWallet.activeReferees, current.referralStatus.qualifiedReferees),
+                joiningBonusUnlockedPkr: fsWallet.referralBonusEarnedPKR,
+                lifetimeCommissionPkr: fsWallet.referralCommissionPKR,
+                referredUsersCount: fsWallet.referredUsersCount,
+                referredBuyersCount: fsWallet.referredBuyersCount,
+                goldenCardTier: fsWallet.goldenCardTier,
+                goldenCardDiscountPct: fsWallet.goldenCardDiscountPct,
+                goldenCardShoppingLimitPKR: fsWallet.goldenCardShoppingLimitPKR,
+                goldenCardUsedShoppingPKR: fsWallet.goldenCardUsedShoppingPKR,
+              },
+            };
+          });
         },
-        userEmail
+        currentEmail
       )
     );
 
@@ -1682,68 +1711,9 @@ export function useEarnDashboard(params: {
       );
 
       unsubs.push(
-        fsService.observeUserCompletedTaskIds(userId, userEmail, (ids) => {
+        fsService.observeUserCompletedTaskIds(userId, currentEmail, (ids) => {
+          fetchedSubmissionsUidRef.current = userId;
           mergeCompletedIdsRef.current(ids);
-        })
-      );
-
-      const activeRefCode =
-        walletRef.current.referralStatus.referralCode ||
-        (userId ? `BOSS-${userId.slice(-6).toUpperCase()}` : null);
-
-      unsubs.push(
-        fsService.observeUserReferrals(userId, activeRefCode, (fsReferrals) => {
-          fetchedReferralsUidRef.current = userId;
-          const mappedFriends: ReferralMember[] = fsReferrals.map((r) => ({
-            id: r.id,
-            name: r.refereeName || 'Boss Member',
-            status: r.status,
-            isActive: r.isActive,
-            referralBonusEarnedPKR: r.referralBonusEarnedPKR,
-            approvedTasksCount: r.approvedTasksCount,
-            joinedAtMillis: r.createdAt ? r.createdAt.toDate().getTime() : Date.now(),
-          }));
-          const qualifiedCount = mappedFriends.filter(
-            (m) => m.status === 'qualified' || m.approvedTasksCount >= 10
-          ).length;
-          const liveCommissionSum = mappedFriends.reduce(
-            (acc, m) => acc + (m.referralBonusEarnedPKR || 0),
-            0
-          );
-          setWalletState((current) => {
-            const nextTotalInvited = Math.max(current.referralStatus.totalInvited, mappedFriends.length);
-            const nextQualifiedReferees = Math.max(current.referralStatus.qualifiedReferees, qualifiedCount);
-            if (nextTotalInvited >= 20 && nextQualifiedReferees >= 3) {
-              organicReferralUnlockRef.current = true;
-            }
-            const liveUnlocked = computeLiveWithdrawUnlocked();
-            return {
-              ...current,
-              hasPurchasedMin200Package: liveUnlocked,
-              isDepositVerified: liveUnlocked,
-              referralStatus: {
-                ...current.referralStatus,
-                totalInvited: nextTotalInvited,
-                qualifiedReferees: nextQualifiedReferees,
-                lifetimeCommissionPkr: Math.max(current.referralStatus.lifetimeCommissionPkr, liveCommissionSum),
-                invitedFriends: mappedFriends,
-              },
-            };
-          });
-        })
-      );
-
-      unsubs.push(
-        fsService.observeUserWithdrawals(userId, userEmail, (fsPayouts) => {
-          fetchedPayoutsUidRef.current = userId;
-          const mapped = fsPayouts.map(mapFsPayout);
-          const activeBanner =
-            mapped.find((p) => p.status === WithdrawalStatus.PROCESSING) || null;
-          setWalletState((current) => ({
-            ...current,
-            withdrawalHistory: mapped,
-            pendingWithdrawal: activeBanner,
-          }));
         })
       );
     }
@@ -1751,36 +1721,75 @@ export function useEarnDashboard(params: {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [
-    userId,
-    userEmail,
-    authReadyUid,
-    deviceId,
-    isFirebaseUser,
-    computeLiveBalancePkr,
-    computeLiveWithdrawUnlocked,
-  ]);
+  }, [userId, isFirebaseUser, authReadyUid]);
 
-  // On-demand section hydration: fetch heavy lists only when user opens that tab/section
+  // Secondary TEAM listener: lazily attach ONLY when user opens TEAM tab and latch for the session
   useEffect(() => {
-    if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+    if (!hasVisitedTeam || !isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
       return;
     }
-    if (activeSection === 'EARN') {
-      void refreshEarnFeedAndSubmissions(false);
-    } else if (activeSection === 'TEAM') {
-      void refreshUserReferrals(false);
-    } else if (activeSection === 'WALLET_SUPPORT') {
-      void refreshUserPayouts(false);
+    const activeRefCode =
+      walletRef.current.referralStatus.referralCode ||
+      (userId ? `BOSS-${userId.slice(-6).toUpperCase()}` : null);
+
+    return fsService.observeUserReferrals(userId, activeRefCode, (fsReferrals) => {
+      fetchedReferralsUidRef.current = userId;
+      const mappedFriends: ReferralMember[] = fsReferrals.map((r) => ({
+        id: r.id,
+        name: r.refereeName || 'Boss Member',
+        status: r.status,
+        isActive: r.isActive,
+        referralBonusEarnedPKR: r.referralBonusEarnedPKR,
+        approvedTasksCount: r.approvedTasksCount,
+        joinedAtMillis: r.createdAt ? r.createdAt.toDate().getTime() : Date.now(),
+      }));
+      const qualifiedCount = mappedFriends.filter(
+        (m) => m.status === 'qualified' || m.approvedTasksCount >= 10
+      ).length;
+      const liveCommissionSum = mappedFriends.reduce(
+        (acc, m) => acc + (m.referralBonusEarnedPKR || 0),
+        0
+      );
+      setWalletState((current) => {
+        const nextTotalInvited = Math.max(current.referralStatus.totalInvited, mappedFriends.length);
+        const nextQualifiedReferees = Math.max(current.referralStatus.qualifiedReferees, qualifiedCount);
+        if (nextTotalInvited >= 20 && nextQualifiedReferees >= 3) {
+          organicReferralUnlockRef.current = true;
+        }
+        const liveUnlocked = computeLiveWithdrawUnlockedRef.current();
+        return {
+          ...current,
+          hasPurchasedMin200Package: liveUnlocked,
+          isDepositVerified: liveUnlocked,
+          referralStatus: {
+            ...current.referralStatus,
+            totalInvited: nextTotalInvited,
+            qualifiedReferees: nextQualifiedReferees,
+            lifetimeCommissionPkr: Math.max(current.referralStatus.lifetimeCommissionPkr, liveCommissionSum),
+            invitedFriends: mappedFriends,
+          },
+        };
+      });
+    });
+  }, [hasVisitedTeam, isFirebaseUser, userId, authReadyUid]);
+
+  // Secondary WALLET payouts/withdrawals listener: lazily attach ONLY when WALLET opens and latch for session
+  useEffect(() => {
+    if (!hasVisitedWallet || !isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+      return;
     }
-  }, [
-    activeSection,
-    isFirebaseUser,
-    userId,
-    refreshEarnFeedAndSubmissions,
-    refreshUserReferrals,
-    refreshUserPayouts,
-  ]);
+    return fsService.observeUserWithdrawals(userId, userEmailRef.current, (fsPayouts) => {
+      fetchedPayoutsUidRef.current = userId;
+      const mapped = fsPayouts.map(mapFsPayout);
+      const activeBanner =
+        mapped.find((p) => p.status === WithdrawalStatus.PROCESSING) || null;
+      setWalletState((current) => ({
+        ...current,
+        withdrawalHistory: mapped,
+        pendingWithdrawal: activeBanner,
+      }));
+    });
+  }, [hasVisitedWallet, isFirebaseUser, userId, authReadyUid]);
 
   // Real-time onSnapshot listener on platformSettings/main merged with platformSettings/live_rates
   useEffect(() => {
@@ -2739,10 +2748,6 @@ export function useEarnDashboard(params: {
         setToastMessage(successHeadline);
       }
 
-      if (isFirebaseUser && fsService.isCloudUserVerified(userId)) {
-        void refreshEarnFeedAndSubmissions(true);
-      }
-
       return true;
     },
     [
@@ -2753,7 +2758,6 @@ export function useEarnDashboard(params: {
       isFirebaseUser,
       supportInfo,
       rolloverDailyLimitsIfNeeded,
-      refreshEarnFeedAndSubmissions,
       mergeCompletedIds,
     ]
   );
