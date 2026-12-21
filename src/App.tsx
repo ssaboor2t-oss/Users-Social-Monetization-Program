@@ -36,6 +36,7 @@ import { useEarnDashboard } from './hooks/useEarnDashboard';
 import { useClientCampaigns } from './hooks/useClientCampaigns';
 import { useEscrowLiveAlerts } from './hooks/useEscrowLiveAlerts';
 import { EarnDashboard } from './components/EarnDashboard';
+import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { registerNotificationAudioUnlock } from './utils/notificationSound';
 import { loadSessionString, saveSessionString } from './utils/draftPersistence';
 import { clearSharedDocCache } from './utils/sharedDocSnapshot';
@@ -964,6 +965,8 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-[100dvh] w-full bg-[#020617] text-slate-50 flex flex-col">
+      {/* Top Mandatory / Available EXE & APK Update Notification Banner + Popup */}
+      <AppUpdateBanner releaseLinks={releaseLinks} onNotify={setUiToast} />
       {/* Balanced & Clean Top Fintech Header */}
       <header className="sticky top-0 z-30 min-h-[64px] py-2.5 bg-[#070D19]/90 backdrop-blur-xl border-b border-white/[0.08]">
         <div className="max-w-7xl mx-auto px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">

@@ -6009,6 +6009,13 @@ export async function fetchPlatformReleaseLinksOnce(
           : rawExe,
         webAppUrl: safeStr(raw.webAppUrl) || DEFAULT_RELEASE_LINKS.webAppUrl,
         version: safeStr(raw.latestVersion || raw.version) || DEFAULT_RELEASE_LINKS.version,
+        latestApkVersion: safeStr(raw.latestApkVersion || raw.apkVersion || raw.latestVersion || raw.version) || undefined,
+        latestExeVersion: safeStr(raw.latestExeVersion || raw.exeVersion || raw.latestVersion || raw.version) || undefined,
+        minRequiredApkVersion: safeStr(raw.minRequiredApkVersion || raw.minApkVersion) || undefined,
+        minRequiredExeVersion: safeStr(raw.minRequiredExeVersion || raw.minExeVersion) || undefined,
+        forceNativeUpdate: Boolean(raw.forceNativeUpdate || raw.forceUpdate),
+        forceApkUpdate: Boolean(raw.forceApkUpdate),
+        forceExeUpdate: Boolean(raw.forceExeUpdate),
         buildTime: safeStr(raw.buildTime),
         forceOtaRefreshAt: forceAt,
         releaseNotes: safeStr(raw.releaseNotes) || DEFAULT_RELEASE_LINKS.releaseNotes,
@@ -6033,14 +6040,62 @@ export async function fetchPlatformReleaseLinksOnce(
 export function observePlatformReleaseLinks(
   onData: (links: ReleaseLinksConfig) => void
 ): Unsubscribe {
-  let cancelled = false;
-  void fetchPlatformReleaseLinksOnce(false).then((links) => {
-    if (!cancelled) {
-      onData(links);
+  let active = true;
+  const docRef = doc(db, 'platformConfig', 'release_links');
+  const unsub = onSnapshot(
+    docRef,
+    (snap) => {
+      if (!active) return;
+      if (!snap.exists()) {
+        onData(DEFAULT_RELEASE_LINKS);
+        return;
+      }
+      const raw = snap.data();
+      const forceAt =
+        raw.forceOtaRefreshAt instanceof Timestamp
+          ? raw.forceOtaRefreshAt.toMillis()
+          : typeof raw.forceOtaRefreshAt === 'number'
+            ? raw.forceOtaRefreshAt
+            : null;
+      const rawApk = safeStr(raw.androidApkUrl).trim();
+      const rawExe = safeStr(raw.windowsExeUrl).trim();
+      const isLegacyPlaceholder = (u: string) =>
+        !u ||
+        u.includes('github.com/bosssocial/') ||
+        u.includes('github.com/ssaboor2t/boss-social/');
+      const resolved: ReleaseLinksConfig = {
+        androidApkUrl: isLegacyPlaceholder(rawApk)
+          ? DEFAULT_RELEASE_LINKS.androidApkUrl
+          : rawApk,
+        windowsExeUrl: isLegacyPlaceholder(rawExe)
+          ? DEFAULT_RELEASE_LINKS.windowsExeUrl
+          : rawExe,
+        webAppUrl: safeStr(raw.webAppUrl) || DEFAULT_RELEASE_LINKS.webAppUrl,
+        version: safeStr(raw.latestVersion || raw.version) || DEFAULT_RELEASE_LINKS.version,
+        latestApkVersion: safeStr(raw.latestApkVersion || raw.apkVersion || raw.latestVersion || raw.version) || undefined,
+        latestExeVersion: safeStr(raw.latestExeVersion || raw.exeVersion || raw.latestVersion || raw.version) || undefined,
+        minRequiredApkVersion: safeStr(raw.minRequiredApkVersion || raw.minApkVersion) || undefined,
+        minRequiredExeVersion: safeStr(raw.minRequiredExeVersion || raw.minExeVersion) || undefined,
+        forceNativeUpdate: Boolean(raw.forceNativeUpdate || raw.forceUpdate),
+        forceApkUpdate: Boolean(raw.forceApkUpdate),
+        forceExeUpdate: Boolean(raw.forceExeUpdate),
+        buildTime: safeStr(raw.buildTime),
+        forceOtaRefreshAt: forceAt,
+        releaseNotes: safeStr(raw.releaseNotes) || DEFAULT_RELEASE_LINKS.releaseNotes,
+        updatedAtMillis: raw.updatedAt instanceof Timestamp ? raw.updatedAt.toMillis() : Date.now(),
+      };
+      saveReleaseLinksCacheToStorage(resolved);
+      onData(resolved);
+    },
+    () => {
+      if (!active) return;
+      const cached = getReleaseLinksCacheFromStorage() ?? DEFAULT_RELEASE_LINKS;
+      onData(cached);
     }
-  });
+  );
   return () => {
-    cancelled = true;
+    active = false;
+    unsub();
   };
 }
 

@@ -1165,11 +1165,13 @@ service cloud.firestore {
         allow get, list: if isSignedIn() && resource.data.auctionId == auctionId;
         allow create: if isSignedIn()
           && exists(/databases/$(database)/documents/auctions/$(auctionId))
-          && request.resource.data.keys().hasOnly(['auctionId', 'bidAmount', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['auctionId', 'bidAmount', 'roundNumber', 'createdAt'])
           && request.resource.data.auctionId == auctionId
           && request.resource.data.bidAmount is int
           && request.resource.data.bidAmount >= 1
-          && request.resource.data.bidAmount <= 1000000;
+          && request.resource.data.bidAmount <= 1000000
+          && (!('roundNumber' in request.resource.data)
+              || (request.resource.data.roundNumber is int && request.resource.data.roundNumber >= 1));
         allow update, delete: if false;
       }
 

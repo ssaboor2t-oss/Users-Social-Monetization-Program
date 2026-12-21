@@ -589,7 +589,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
                 (authUid && a.winnerUids.includes(authUid)))
           );
         triggerRealtimeAlert('win');
-        markSeenWinnerPopupId(a.id);
+        markSeenWinnerPopupId(`${a.id}_r${Math.max(1, Math.floor(a.roundNumber ?? 1))}`);
         setPopupAuction(a);
         onNotify(
           userWon
@@ -600,41 +600,65 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
     }
   }, [auctions, currentUid, authUid, onNotify]);
 
-  // Fetch auction bids ONLY when live auction bid counts change (zero polling interval to protect free-tier quota)
-  const liveAuctionIdsRef = useRef<string[]>([]);
+  // Fetch auction bids ONLY when live auction bid counts or round numbers change
+  const liveAuctionsMetaRef = useRef<Array<{ id: string; roundNumber: number; restartedAtMillis?: number }>>([]);
   const liveBidSignature = useMemo(() => {
     const live = auctions.filter((a) => a.status === 'LIVE');
-    liveAuctionIdsRef.current = live.map((a) => a.id);
-    return live.map((a) => `${a.id}:${a.totalBids}`).join('|');
+    liveAuctionsMetaRef.current = live.map((a) => ({
+      id: a.id,
+      roundNumber: Math.max(1, Math.floor(a.roundNumber ?? 1)),
+      restartedAtMillis: a.restartedAtMillis,
+    }));
+    return live
+      .map((a) => `${a.id}:r${Math.max(1, Math.floor(a.roundNumber ?? 1))}:${a.totalBids}:${a.restartedAtMillis || 0}`)
+      .join('|');
   }, [auctions]);
 
   useEffect(() => {
     if (!isFirebaseUser || !liveBidSignature) return;
     let cancelled = false;
-    const liveAuctionIds = liveAuctionIdsRef.current;
-    if (liveAuctionIds.length === 0) return;
+    const liveAuctionsMeta = liveAuctionsMetaRef.current;
+    if (liveAuctionsMeta.length === 0) return;
+
+    const toMsSafe = (val: unknown): number => {
+      if (val && typeof val === 'object' && typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+        return (val as { toMillis: () => number }).toMillis();
+      }
+      if (typeof val === 'number' && Number.isFinite(val)) return val;
+      return 0;
+    };
+
+    const matchesRound = (data: Record<string, unknown>, targetRound: number, restartedAtMs?: number): boolean => {
+      const bidRound = Math.max(1, Math.floor(Number(data.roundNumber) || 1));
+      if (bidRound !== targetRound) return false;
+      const createdMs = toMsSafe(data.createdAt);
+      if (restartedAtMs && restartedAtMs > 0 && createdMs > 0 && createdMs < restartedAtMs) {
+        return false;
+      }
+      return true;
+    };
 
     const fetchAllBids = async () => {
       try {
         const map: Record<string, Array<{ bidAmount: number; userId: string }>> = {};
-        for (const auctionId of liveAuctionIds) {
+        for (const meta of liveAuctionsMeta) {
           if (cancelled) return;
+          const auctionId = meta.id;
           try {
             const bidsSnap = await getDocs(
-              query(collection(db, 'auctions', auctionId, 'bids'), limit(100))
+              query(collection(db, 'auctions', auctionId, 'bids'), limit(150))
             );
             if (!bidsSnap.empty) {
-              const rows = bidsSnap.docs.map((d) => {
-                const data = d.data();
-                return {
+              const rows = bidsSnap.docs
+                .map((d) => d.data() as Record<string, unknown>)
+                .filter((data) => matchesRound(data, meta.roundNumber, meta.restartedAtMillis))
+                .map((data) => ({
                   bidAmount: Math.floor(Number(data.bidAmount) || 0),
                   userId: String(data.userId || data.ownerUid || ''),
-                };
-              });
-              if (rows.length > 0) {
-                map[auctionId] = rows;
-                continue;
-              }
+                }))
+                .filter((r) => r.bidAmount >= 1);
+              map[auctionId] = rows;
+              continue;
             }
           } catch {
             // fallback to bidNumbers below
@@ -643,19 +667,18 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
           const qBidNums = query(
             collection(db, 'auctions', auctionId, 'bidNumbers'),
             where('auctionId', '==', auctionId),
-            limit(100)
+            limit(150)
           );
           const snap = await getDocs(qBidNums);
-          const rows = snap.docs.map((d: { data: () => Record<string, unknown> }) => {
-            const data = d.data();
-            return {
+          const rows = snap.docs
+            .map((d) => d.data() as Record<string, unknown>)
+            .filter((data) => matchesRound(data, meta.roundNumber, meta.restartedAtMillis))
+            .map((data) => ({
               bidAmount: Math.floor(Number(data.bidAmount) || 0),
               userId: '',
-            };
-          });
-          if (rows.length > 0) {
-            map[auctionId] = rows;
-          }
+            }))
+            .filter((r) => r.bidAmount >= 1);
+          map[auctionId] = rows;
         }
         if (!cancelled) {
           setAuctionAllBidsMap(map);
@@ -724,12 +747,14 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
     return map;
   }, [winnerVideos]);
 
-  // Show the big attractive Winner Announcement Popup once per unseen ended auction (prioritizing user's own win)
+  // Show the big attractive Winner Announcement Popup once per unseen ended auction round (prioritizing user's own win)
   const autoPopupCheckedRef = useRef(false);
   useEffect(() => {
     if (autoPopupCheckedRef.current || completedAuctions.length === 0 || popupAuction) return;
     const seenIds = readSeenWinnerPopupIds();
-    const unseen = completedAuctions.filter((a) => !seenIds.has(a.id));
+    const unseen = completedAuctions.filter(
+      (a) => !seenIds.has(`${a.id}_r${Math.max(1, Math.floor(a.roundNumber ?? 1))}`)
+    );
     if (unseen.length === 0) {
       autoPopupCheckedRef.current = true;
       return;
@@ -749,7 +774,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
     const pick = myWinUnseen || unseen[0];
     if (pick) {
       autoPopupCheckedRef.current = true;
-      markSeenWinnerPopupId(pick.id);
+      markSeenWinnerPopupId(`${pick.id}_r${Math.max(1, Math.floor(pick.roundNumber ?? 1))}`);
       setPopupAuction(pick);
       triggerRealtimeAlert('win');
     }
@@ -1453,6 +1478,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
                       />
                       <span className="absolute top-2.5 left-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md border backdrop-blur-md bg-amber-400/15 border-amber-400/40 text-amber-300">
                         {modeDisplayLabel}
+                        {currentRound > 1 ? ` • R${currentRound}` : ''}
                       </span>
                       <span className="absolute top-2.5 right-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-emerald-950/90 text-emerald-300 border border-emerald-400/45">
                         {auction.entryFeePKR > 0

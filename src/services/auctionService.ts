@@ -401,6 +401,10 @@ function mapAuctionDoc(id: string, raw: Record<string, unknown>): AuctionItem {
       ? toMillis(raw.updatedAt, 0) || undefined
       : undefined;
 
+  const normalizedStatus = normalizeAuctionStatus(raw.status);
+  const isFreshLive = normalizedStatus === 'LIVE';
+  const restartedAtMillis = raw.restartedAt ? toMillis(raw.restartedAt, 0) || undefined : undefined;
+
   return {
     id,
     title: safeStr(raw.title, 'Boss Social Gift Auction'),
@@ -414,13 +418,13 @@ function mapAuctionDoc(id: string, raw: Record<string, unknown>): AuctionItem {
           ? raw.prizeImageUrl.trim()
           : undefined,
     prizes,
-    winners,
+    winners: isFreshLive ? undefined : winners,
     winnerCount: inferredWinnerCount,
-    winnerUids,
-    winnerClaims,
+    winnerUids: isFreshLive ? undefined : winnerUids,
+    winnerClaims: isFreshLive ? undefined : winnerClaims,
     comboPackDiscountPercent,
     mode,
-    status: normalizeAuctionStatus(raw.status),
+    status: normalizedStatus,
     entryFeePKR: Math.max(0, safeNum(raw.entryFeePKR, 0)),
     bidFeePKR: Math.max(1, safeNum(raw.bidFeePKR, defaultFee)),
     minBidNumber: minBid,
@@ -448,25 +452,31 @@ function mapAuctionDoc(id: string, raw: Record<string, unknown>): AuctionItem {
         : typeof raw.highestBidNumber === 'number' && Number.isFinite(raw.highestBidNumber)
           ? Math.floor(raw.highestBidNumber)
           : undefined,
-    winnerName: typeof raw.winnerName === 'string' ? raw.winnerName : undefined,
-    winnerId:
-      typeof raw.winnerId === 'string' && raw.winnerId.trim()
+    winnerName: isFreshLive ? undefined : typeof raw.winnerName === 'string' ? raw.winnerName : undefined,
+    winnerId: isFreshLive
+      ? undefined
+      : typeof raw.winnerId === 'string' && raw.winnerId.trim()
         ? raw.winnerId.trim()
         : typeof raw.winnerUid === 'string' && raw.winnerUid.trim()
           ? raw.winnerUid.trim()
           : undefined,
-    winnerUid:
-      typeof raw.winnerUid === 'string' && raw.winnerUid.trim()
+    winnerUid: isFreshLive
+      ? undefined
+      : typeof raw.winnerUid === 'string' && raw.winnerUid.trim()
         ? raw.winnerUid.trim()
         : typeof raw.winnerId === 'string' && raw.winnerId.trim()
           ? raw.winnerId.trim()
           : undefined,
-    winningBidAmount:
-      typeof raw.winningBidAmount === 'number' ? Math.floor(raw.winningBidAmount) : undefined,
-    winnerClaimDetails: parseClaimDetails(raw.winnerClaimDetails),
-    vouchersDistributed: Boolean(raw.vouchersDistributed),
+    winningBidAmount: isFreshLive
+      ? undefined
+      : typeof raw.winningBidAmount === 'number'
+        ? Math.floor(raw.winningBidAmount)
+        : undefined,
+    winnerClaimDetails: isFreshLive ? undefined : parseClaimDetails(raw.winnerClaimDetails),
+    vouchersDistributed: isFreshLive ? false : Boolean(raw.vouchersDistributed),
     roundNumber: Math.max(1, Math.floor(safeNum(raw.roundNumber, 1))),
-    settledAtMillis,
+    restartedAtMillis,
+    settledAtMillis: isFreshLive ? undefined : settledAtMillis,
     createdAtMillis: toMillis(raw.createdAt),
   };
 }
@@ -1261,19 +1271,22 @@ export async function uploadAuctionWinnerVideoFile(params: {
   if (!file.type.startsWith('video/')) {
     throw new Error('Sirf video file (MP4, MOV, WebM) select karein.');
   }
-  const maxBytes = 50 * 1024 * 1024;
+  const maxBytes = 15 * 1024 * 1024;
   if (file.size > maxBytes) {
-    throw new Error('Video 50MB se chhoti honi chahiye. Badi video ke liye YouTube/Drive link paste karein.');
+    throw new Error(
+      'Compress hone ke baad bhi video 15MB se badi hai — barah-e-karam YouTube ya Google Drive link paste karein.'
+    );
   }
 
-  const rawExt = (file.name.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const ext = rawExt || 'mp4';
+  const rawExt = (file.name.split('.').pop() || 'webm').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const ext = rawExt || 'webm';
   const path = `auctionWinnerVideos/${auctionId}/${authUid}_${Date.now()}.${ext}`;
   const fileRef = storageRef(storage, path);
 
   return new Promise<string>((resolve, reject) => {
     const task = uploadBytesResumable(fileRef, file, {
-      contentType: file.type || 'video/mp4',
+      contentType: file.type || (ext === 'mp4' ? 'video/mp4' : 'video/webm'),
+      cacheControl: 'public, max-age=31536000, immutable',
     });
     task.on(
       'state_changed',
@@ -1407,11 +1420,23 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
       return { settled: false, auctionId, reason: 'Neither target reached nor timer expired' };
     }
 
-    // 1. Fetch all bids from both subcollection and top-level auctionBids
+    const currentRound = Math.max(1, Math.floor(safeNum(data.roundNumber, 1)));
+    const restartedAtMillis = data.restartedAt ? toMillis(data.restartedAt, 0) : 0;
+
+    // 1. Fetch all bids from both subcollection and top-level auctionBids (filtered strictly to currentRound)
     const [subSnap, topSnap] = await Promise.allSettled([
       getDocs(query(collection(db, 'auctions', auctionId, 'bids'), limit(250))),
       getDocs(query(collection(db, 'auctionBids'), where('auctionId', '==', auctionId), limit(250))),
     ]);
+
+    const belongsToCurrentRound = (raw: Record<string, unknown>, createdAtMs: number): boolean => {
+      const bidRound = Math.max(1, Math.floor(safeNum(raw.roundNumber, 1)));
+      if (bidRound !== currentRound) return false;
+      if (restartedAtMillis > 0 && createdAtMs > 0 && createdAtMs < restartedAtMillis) {
+        return false;
+      }
+      return true;
+    };
 
     interface RawBidDoc {
       id: string;
@@ -1430,7 +1455,9 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
 
     if (subSnap.status === 'fulfilled') {
       subSnap.value.docs.forEach((d) => {
-        const raw = d.data();
+        const raw = d.data() as Record<string, unknown>;
+        const createdAtMs = toMillis(raw.createdAt);
+        if (!belongsToCurrentRound(raw, createdAtMs)) return;
         const amt = Math.floor(safeNum(raw.bidAmount, 0));
         if (amt >= 1) {
           bidsMap.set(d.id, {
@@ -1441,7 +1468,7 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
             bidAmount: amt,
             bidFeePKR: safeNum(raw.bidFeePKR, 0),
             entryFeePKR: safeNum(raw.entryFeePKR, 0),
-            createdAtMillis: toMillis(raw.createdAt),
+            createdAtMillis: createdAtMs,
             inSubcollection: true,
             status: safeStr(raw.status, 'ACTIVE'),
           });
@@ -1451,7 +1478,9 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
 
     if (topSnap.status === 'fulfilled') {
       topSnap.value.docs.forEach((d) => {
-        const raw = d.data();
+        const raw = d.data() as Record<string, unknown>;
+        const createdAtMs = toMillis(raw.createdAt);
+        if (!belongsToCurrentRound(raw, createdAtMs)) return;
         const amt = Math.floor(safeNum(raw.bidAmount, 0));
         if (amt >= 1) {
           const existing = bidsMap.get(d.id);
@@ -1468,7 +1497,7 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
               bidAmount: amt,
               bidFeePKR: safeNum(raw.bidFeePKR, 0),
               entryFeePKR: safeNum(raw.entryFeePKR, 0),
-              createdAtMillis: toMillis(raw.createdAt),
+              createdAtMillis: createdAtMs,
               inSubcollection: false,
               status: safeStr(raw.status, 'ACTIVE'),
             });
@@ -1500,6 +1529,7 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
               bidAmount: b.bidAmount,
               bidFeePKR: b.bidFeePKR,
               entryFeePKR: b.entryFeePKR,
+              roundNumber: currentRound,
               status: b.status || 'ACTIVE',
               createdAt: Timestamp.fromMillis(b.createdAtMillis || Date.now()),
             },

@@ -1860,6 +1860,13 @@ export interface ReleaseLinksConfig {
   windowsExeUrl: string;
   webAppUrl: string;
   version: string;
+  latestApkVersion?: string;
+  latestExeVersion?: string;
+  minRequiredApkVersion?: string;
+  minRequiredExeVersion?: string;
+  forceNativeUpdate?: boolean;
+  forceApkUpdate?: boolean;
+  forceExeUpdate?: boolean;
   buildTime?: string;
   forceOtaRefreshAt?: number | null;
   releaseNotes?: string;
@@ -2460,6 +2467,7 @@ export interface AuctionItem {
   winnerClaimDetails?: AuctionWinnerClaimDetails;
   vouchersDistributed?: boolean;
   roundNumber?: number;
+  restartedAtMillis?: number;
   settledAtMillis?: number;
   createdAtMillis: number;
 }
