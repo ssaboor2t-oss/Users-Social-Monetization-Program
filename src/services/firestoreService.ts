@@ -827,6 +827,16 @@ function createVisibilityAwareObserver(
     }
   };
 
+  const handleWindowWake = () => {
+    if (document.hidden) return;
+    lastActivityAt = Date.now();
+    if (isDetached) {
+      start();
+    } else {
+      scheduleIdleDetach();
+    }
+  };
+
   const activityEvents: (keyof WindowEventMap)[] = [
     'pointerdown',
     'keydown',
@@ -834,6 +844,8 @@ function createVisibilityAwareObserver(
     'scroll',
   ];
   document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener('focus', handleWindowWake);
+  window.addEventListener('pageshow', handleWindowWake);
   activityEvents.forEach((evt) =>
     window.addEventListener(evt, handleUserActivity, { passive: true })
   );
@@ -842,6 +854,8 @@ function createVisibilityAwareObserver(
     disposed = true;
     clearIdleTimer();
     document.removeEventListener('visibilitychange', handleVisibility);
+    window.removeEventListener('focus', handleWindowWake);
+    window.removeEventListener('pageshow', handleWindowWake);
     activityEvents.forEach((evt) => window.removeEventListener(evt, handleUserActivity));
     stop();
   };
@@ -2446,7 +2460,9 @@ export function observeUserWallet(
   return createVisibilityAwareObserver(() => {
     const path = `userWallets/${ownerUid}`;
     const authUid = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
-    const emailLower = (ownerEmail || auth.currentUser?.email || '').trim().toLowerCase();
+    const providerEmail =
+      auth.currentUser?.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email || '';
+    const emailLower = (ownerEmail || auth.currentUser?.email || providerEmail || '').trim().toLowerCase();
 
     let primaryRaw: Record<string, unknown> | null = null;
     let legacyRaw: Record<string, unknown> | null = null;
@@ -3654,9 +3670,12 @@ export async function syncAndMergeCanonicalUserAccount(
   params: CanonicalSyncAndMergeParams
 ): Promise<CanonicalSyncAndMergeResult> {
   const incomingUid = params.fbUser.uid;
+  const providerEmail =
+    auth.currentUser?.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email || '';
   const cleanEmail = (
     params.fbUser.email ||
     auth.currentUser?.email ||
+    providerEmail ||
     ''
   )
     .trim()
@@ -4455,13 +4474,19 @@ export async function syncAndMergeCanonicalUserAccount(
   };
 }
 
-export function observeUserAccount(ownerUid: string, onData: (account: FsUserAccount | null) => void): Unsubscribe {
+export function observeUserAccount(
+  ownerUid: string,
+  onData: (account: FsUserAccount | null) => void,
+  ownerEmail?: string | null
+): Unsubscribe {
   return createVisibilityAwareObserver(() => {
     if (!isCloudUserVerified(ownerUid)) {
       return () => {};
     }
     const authUid = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
-    const authEmailLower = (auth.currentUser?.email || '').trim().toLowerCase();
+    const providerEmail =
+      auth.currentUser?.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email || '';
+    const authEmailLower = (ownerEmail || auth.currentUser?.email || providerEmail || '').trim().toLowerCase();
 
     let accRaw: Record<string, unknown> | null = null;
     let userRaw: Record<string, unknown> | null = null;

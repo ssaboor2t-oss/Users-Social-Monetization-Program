@@ -536,13 +536,23 @@ export function useEarnDashboard(params: {
       const wTs = walletDocBalUpdatedMsRef.current;
       if (aTs > wTs + 800) {
         if (aBal === 0 && wBal > 0 && !accountExplicitBalWriteRef.current) return wBal;
+        if (aBal === 0 && wBal === 0 && cBal > 0 && !accountExplicitBalWriteRef.current && !walletExplicitBalWriteRef.current) {
+          return cBal;
+        }
         return aBal;
       }
       if (wTs > aTs + 800) {
         if (wBal === 0 && aBal > 0 && !walletExplicitBalWriteRef.current) return aBal;
+        if (wBal === 0 && aBal === 0 && cBal > 0 && !accountExplicitBalWriteRef.current && !walletExplicitBalWriteRef.current) {
+          return cBal;
+        }
         return wBal;
       }
-      return Math.max(0, aBal, wBal);
+      const maxDoc = Math.max(0, aBal, wBal);
+      if (maxDoc === 0 && cBal > 0 && !accountExplicitBalWriteRef.current && !walletExplicitBalWriteRef.current) {
+        return cBal;
+      }
+      return maxDoc;
     }
 
     if (hasAcc) {
@@ -1540,7 +1550,7 @@ export function useEarnDashboard(params: {
           totalSpentPKR: account?.totalSpentPKR || 0,
           isBuyer: account?.isBuyer === true,
         });
-      })
+      }, userEmail)
     );
 
     unsubs.push(
@@ -1548,6 +1558,7 @@ export function useEarnDashboard(params: {
         userId,
         (fsWallet) => {
           if (!fsWallet) {
+            hasWalletSnapRef.current = false;
             walletDocBalRef.current = 0;
             walletDocBalUpdatedMsRef.current = 0;
             walletHasBalFieldRef.current = false;

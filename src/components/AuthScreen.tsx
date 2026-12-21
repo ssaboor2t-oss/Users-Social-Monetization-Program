@@ -103,7 +103,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const priorSession = storage.getBackendAuthSession();
       const result = await signInWithGooglePopup(loginHint);
       const fbUser = result.user;
-      const resolvedEmail = (fbUser.email || '').trim().toLowerCase();
+      const providerEmail =
+        fbUser.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email || '';
+      const resolvedEmail = (fbUser.email || providerEmail || '').trim().toLowerCase();
       const priorEmail = (priorSession?.email || savedGoogleAcc?.email || '').trim().toLowerCase();
       const isSwitchingAccount = Boolean(priorEmail && resolvedEmail && priorEmail !== resolvedEmail);
       if (isSwitchingAccount) {
@@ -143,7 +145,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       );
 
       const mergeRes = await syncAndMergeCanonicalUserAccount({
-        fbUser,
+        fbUser: {
+          uid: fbUser.uid,
+          email: resolvedEmail || fbUser.email,
+          displayName: fbUser.displayName,
+          photoURL: fbUser.photoURL,
+          emailVerified: fbUser.emailVerified,
+        },
         hintName,
         previousShadowUid,
         platform: adminApi.detectClientPlatform(),
@@ -180,6 +188,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         photoUrl: fbUser.photoURL || undefined,
       });
 
+      let finalUid = canonicalUid;
+      let finalRole = mergeRes.role || 'user';
       try {
         const idToken = await fbUser.getIdToken();
         const apiAuth = await adminApi.verifyGoogleSignIn({
@@ -194,20 +204,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           deviceId,
         });
         const authoritativeUid = apiAuth.user?.ownerUid || apiAuth.user?.userId || canonicalUid;
+        finalUid = authoritativeUid;
+        finalRole = apiAuth.user?.role || mergeRes.role || 'user';
         setCanonicalSessionMapping(
-          authoritativeUid,
-          Array.from(new Set([...(mergeRes.linkedUids || []), authoritativeUid, fbUser.uid])),
+          finalUid,
+          Array.from(new Set([...(mergeRes.linkedUids || []), finalUid, canonicalUid, fbUser.uid])),
           finalEmail
         );
+        if (finalEmail) {
+          storage.mapEmailToUid(finalEmail, finalUid);
+        }
+        storage.saveLastSavedGoogleAccount({
+          uid: finalUid,
+          name: finalName,
+          email: finalEmail,
+          photoUrl: fbUser.photoURL || undefined,
+        });
         if (apiAuth.token) {
           adminApi.setApiBearerToken(apiAuth.token);
           storage.saveBackendAuthSession({
             token: apiAuth.token,
-            userId: authoritativeUid,
-            ownerUid: authoritativeUid,
+            userId: finalUid,
+            ownerUid: finalUid,
             email: finalEmail,
             name: finalName,
-            role: apiAuth.user?.role || mergeRes.role || 'member',
+            role: finalRole,
             emailVerified: fbUser.emailVerified,
           });
         }
@@ -222,7 +243,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       }
 
       void syncUserSessionPresence({
-        uid: canonicalUid,
+        uid: finalUid,
         email: finalEmail,
         name: finalName,
         photoURL: fbUser.photoURL || '',
@@ -230,24 +251,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       });
 
       setCanonicalUser({
-        uid: canonicalUid,
+        uid: finalUid,
         name: finalName,
         email: finalEmail,
         walletBalance: mergeRes.walletBalancePKR || 0,
         balancePKR: mergeRes.walletBalancePKR || 0,
         isVerified: true,
-        role: mergeRes.role || 'user',
+        role: finalRole,
         photoURL: fbUser.photoURL || undefined,
       });
 
       setIsSigningIn(false);
       onGoogleFirebaseSuccess({
-        uid: canonicalUid,
+        uid: finalUid,
         name: finalName,
         email: finalEmail,
         photoUrl: fbUser.photoURL || undefined,
         balancePKR: mergeRes.walletBalancePKR || 0,
-        role: mergeRes.role || 'user',
+        role: finalRole,
       });
     } catch (err) {
       setIsSigningIn(false);

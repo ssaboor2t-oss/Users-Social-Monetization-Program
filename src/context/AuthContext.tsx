@@ -114,7 +114,10 @@ function ensureNativeGoogleAuthInitialized(): Promise<void> {
   return googleAuthInitPromise;
 }
 
-async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<string> {
+async function syncFirebaseUserToFirestore(
+  fbUser: FirebaseUser,
+  hints?: { email?: string | null; name?: string | null }
+): Promise<string> {
   if (!fbUser || !fbUser.emailVerified) return fbUser?.uid || '';
   const uid = fbUser.uid;
   const existingPromise = inFlightUserDocSync.get(uid);
@@ -126,7 +129,9 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<string
     const deviceId = storage.getOrCreateDeviceId();
     const platform = getRuntimePlatform();
     const priorSession = storage.getBackendAuthSession();
-    const fbEmailLower = (fbUser.email || '').trim().toLowerCase();
+    const providerEmail =
+      fbUser.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email || '';
+    const fbEmailLower = (fbUser.email || hints?.email || providerEmail || '').trim().toLowerCase();
     const priorEmailLower = (priorSession?.email || '').trim().toLowerCase();
     const isSameEmailPriorSession = Boolean(
       fbEmailLower && priorEmailLower && priorEmailLower === fbEmailLower
@@ -144,15 +149,21 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<string
 
     try {
       const mergeRes = await syncAndMergeCanonicalUserAccount({
-        fbUser,
-        hintName: isSameEmailPriorSession ? priorSession?.name || null : null,
+        fbUser: {
+          uid: fbUser.uid,
+          email: fbEmailLower || fbUser.email,
+          displayName: fbUser.displayName || hints?.name || null,
+          photoURL: fbUser.photoURL,
+          emailVerified: fbUser.emailVerified,
+        },
+        hintName: hints?.name || (isSameEmailPriorSession ? priorSession?.name || null : null),
         previousShadowUid,
         platform,
         deviceId,
         authProvider: 'google',
       });
       const canonicalUid = mergeRes.uid || uid;
-      const mergedEmail = (mergeRes.email || fbUser.email || '').trim().toLowerCase();
+      const mergedEmail = (mergeRes.email || fbEmailLower || fbUser.email || '').trim().toLowerCase();
       setCanonicalSessionMapping(
         canonicalUid,
         mergeRes.linkedUids || [canonicalUid, uid],
@@ -756,7 +767,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const cred = await signInWithCredential(auth, credential);
       if (cred.user?.emailVerified) {
         setFirebaseUser(cred.user);
-        const canonical = await syncFirebaseUserToFirestore(cred.user);
+        const canonical = await syncFirebaseUserToFirestore(cred.user, {
+          email: googleUser?.email || null,
+          name: googleUser?.name || googleUser?.givenName || null,
+        });
         setResolvedCanonicalUid(canonical || cred.user.uid);
       }
       return cred;
