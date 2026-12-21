@@ -16,6 +16,7 @@ import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebas
 import {
   auth,
   db,
+  ensureFirebaseAuth,
   storage,
   safeSetDoc as setDoc,
   safeUpdateDoc as updateDoc,
@@ -500,26 +501,76 @@ function mapAuctionDoc(id: string, raw: Record<string, unknown>): AuctionItem {
   };
 }
 
+function attachWhenAuthReady(attach: () => Unsubscribe): Unsubscribe {
+  let disposed = false;
+  let snapUnsub: Unsubscribe | null = null;
+  let authUnsub: Unsubscribe | null = null;
+
+  const start = () => {
+    if (disposed || snapUnsub || !auth.currentUser) return;
+    snapUnsub = attach();
+  };
+
+  if (auth.currentUser) {
+    start();
+  } else {
+    authUnsub = auth.onAuthStateChanged((fbUser) => {
+      if (fbUser && !disposed) {
+        start();
+        if (authUnsub) {
+          authUnsub();
+          authUnsub = null;
+        }
+      }
+    });
+    void ensureFirebaseAuth().then((u) => {
+      if (u && !disposed) start();
+    });
+  }
+
+  return () => {
+    disposed = true;
+    if (authUnsub) {
+      try {
+        authUnsub();
+      } catch {
+        // ignore
+      }
+      authUnsub = null;
+    }
+    if (snapUnsub) {
+      try {
+        snapUnsub();
+      } catch {
+        // ignore
+      }
+      snapUnsub = null;
+    }
+  };
+}
+
 export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): Unsubscribe {
   // Intentionally avoid orderBy('createdAt', 'desc') because Firestore silently excludes
   // restarted/cloned auction documents if createdAt is missing, null, or pending serverTimestamp.
-  const q = query(collection(db, 'auctions'), limit(80));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const items = snap.docs
-        .map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>))
-        .sort(
-          (a, b) =>
-            Math.max(b.restartedAtMillis || 0, b.createdAtMillis || 0) -
-            Math.max(a.restartedAtMillis || 0, a.createdAtMillis || 0)
-        );
-      onData(items);
-    },
-    (err) => {
-      console.warn('observeLiveAuctions notice:', err?.message || err);
-    }
-  );
+  return attachWhenAuthReady(() => {
+    const q = query(collection(db, 'auctions'), limit(80));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>))
+          .sort(
+            (a, b) =>
+              Math.max(b.restartedAtMillis || 0, b.createdAtMillis || 0) -
+              Math.max(a.restartedAtMillis || 0, a.createdAtMillis || 0)
+          );
+        onData(items);
+      },
+      (err) => {
+        console.warn('observeLiveAuctions notice:', err?.message || err);
+      }
+    );
+  });
 }
 
 const COMPLETED_AUCTION_STATUSES = [
@@ -538,77 +589,78 @@ const COMPLETED_AUCTION_STATUSES = [
 export function observeCompletedAuctionsHistory(
   onData: (auctions: AuctionItem[]) => void
 ): Unsubscribe {
-  let cancelled = false;
-  const q = query(
-    collection(db, 'auctions'),
-    where('status', 'in', COMPLETED_AUCTION_STATUSES),
-    limit(40)
-  );
-  void getDocs(q)
-    .then((snap) => {
-      if (cancelled) return;
-      const items = snap.docs
-        .map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>))
-        .sort(
-          (a, b) =>
-            (b.settledAtMillis || b.createdAtMillis) - (a.settledAtMillis || a.createdAtMillis)
-        );
-      onData(items);
-    })
-    .catch(() => {
-      if (!cancelled) onData([]);
-    });
-  return () => {
-    cancelled = true;
-  };
+  return attachWhenAuthReady(() => {
+    const q = query(
+      collection(db, 'auctions'),
+      where('status', 'in', COMPLETED_AUCTION_STATUSES),
+      limit(40)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>))
+          .sort(
+            (a, b) =>
+              (b.settledAtMillis || b.createdAtMillis) - (a.settledAtMillis || a.createdAtMillis)
+          );
+        onData(items);
+      },
+      (err) => {
+        console.warn('observeCompletedAuctionsHistory notice:', err?.message || err);
+      }
+    );
+  });
 }
 
 export function observeAuctionWinnerVideos(
   onData: (videos: AuctionWinnerVideo[]) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'auctionWinnerVideos'), limit(50));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const videos: AuctionWinnerVideo[] = snap.docs
-        .map((d) => {
-          const raw = d.data() as Record<string, unknown>;
-          const videoUrl = safeStr(raw.videoUrl).trim();
-          if (!videoUrl || !/^https?:\/\//i.test(videoUrl)) return null;
-          const rawType = safeStr(raw.videoType).toLowerCase();
-          return {
-            id: d.id,
-            auctionId: safeStr(raw.auctionId),
-            auctionTitle: safeStr(raw.auctionTitle, 'Auction Prize'),
-            prizeTitle: safeStr(raw.prizeTitle, 'Winner Prize'),
-            prizeImageUrl:
-              typeof raw.prizeImageUrl === 'string' && raw.prizeImageUrl.trim()
-                ? raw.prizeImageUrl.trim()
-                : undefined,
-            rank: Math.max(1, Math.min(10, Math.floor(safeNum(raw.rank, 1)))),
-            winnerUid: safeStr(raw.winnerUid),
-            winnerName: safeStr(raw.winnerName, 'Boss Winner'),
-            winningBidAmount:
-              typeof raw.winningBidAmount === 'number' && Number.isFinite(raw.winningBidAmount)
-                ? Math.floor(raw.winningBidAmount)
-                : undefined,
-            videoUrl,
-            videoType: rawType === 'storage' ? 'storage' : 'link',
-            caption:
-              typeof raw.caption === 'string' && raw.caption.trim()
-                ? raw.caption.trim()
-                : undefined,
-            createdAtMillis: toMillis(raw.createdAt || raw.updatedAt),
-          } as AuctionWinnerVideo;
-        })
-        .filter((v): v is AuctionWinnerVideo => v !== null)
-        .sort((a, b) => b.createdAtMillis - a.createdAtMillis);
-      onData(videos);
-    },
-    () => {
-      onData([]);
-    }
-  );
+  return attachWhenAuthReady(() => {
+    const q = query(collection(db, 'auctionWinnerVideos'), limit(50));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const videos: AuctionWinnerVideo[] = snap.docs
+          .map((d) => {
+            const raw = d.data() as Record<string, unknown>;
+            const videoUrl = safeStr(raw.videoUrl).trim();
+            if (!videoUrl || !/^https?:\/\//i.test(videoUrl)) return null;
+            const rawType = safeStr(raw.videoType).toLowerCase();
+            return {
+              id: d.id,
+              auctionId: safeStr(raw.auctionId),
+              auctionTitle: safeStr(raw.auctionTitle, 'Auction Prize'),
+              prizeTitle: safeStr(raw.prizeTitle, 'Winner Prize'),
+              prizeImageUrl:
+                typeof raw.prizeImageUrl === 'string' && raw.prizeImageUrl.trim()
+                  ? raw.prizeImageUrl.trim()
+                  : undefined,
+              rank: Math.max(1, Math.min(10, Math.floor(safeNum(raw.rank, 1)))),
+              winnerUid: safeStr(raw.winnerUid),
+              winnerName: safeStr(raw.winnerName, 'Boss Winner'),
+              winningBidAmount:
+                typeof raw.winningBidAmount === 'number' && Number.isFinite(raw.winningBidAmount)
+                  ? Math.floor(raw.winningBidAmount)
+                  : undefined,
+              videoUrl,
+              videoType: rawType === 'storage' ? 'storage' : 'link',
+              caption:
+                typeof raw.caption === 'string' && raw.caption.trim()
+                  ? raw.caption.trim()
+                  : undefined,
+              createdAtMillis: toMillis(raw.createdAt || raw.updatedAt),
+            } as AuctionWinnerVideo;
+          })
+          .filter((v): v is AuctionWinnerVideo => v !== null)
+          .sort((a, b) => b.createdAtMillis - a.createdAtMillis);
+        onData(videos);
+      },
+      (err) => {
+        console.warn('observeAuctionWinnerVideos notice:', err?.message || err);
+      }
+    );
+  });
 }
 
 export function observeUserAuctionBids(

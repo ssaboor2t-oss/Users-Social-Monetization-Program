@@ -601,6 +601,9 @@ export function useEarnDashboard(params: {
     return base;
   });
 
+  const canonicalBalancePropRef = useRef<number | undefined>(canonicalBalancePkr);
+  canonicalBalancePropRef.current = canonicalBalancePkr;
+
   useEffect(() => {
     accountDocBalRef.current = 0;
     accountDocBalUpdatedMsRef.current = 0;
@@ -619,13 +622,18 @@ export function useEarnDashboard(params: {
     organicMin200CampaignRef.current = false;
     organicMin200DepositRef.current = false;
     organicReferralUnlockRef.current = false;
-    canonicalBalanceRef.current = 0;
+    const initialCanon =
+      typeof canonicalBalancePropRef.current === 'number' &&
+      Number.isFinite(canonicalBalancePropRef.current)
+        ? Math.max(0, canonicalBalancePropRef.current)
+        : 0;
+    canonicalBalanceRef.current = initialCanon;
     if (!userId) {
       setWalletState(buildDefaultWalletState(false, null));
     } else {
       setWalletState((prev) => ({
         ...prev,
-        balancePkr: 0,
+        balancePkr: initialCanon,
       }));
     }
   }, [userId]);
@@ -1420,6 +1428,9 @@ export function useEarnDashboard(params: {
       if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
         return;
       }
+      if (!auth.currentUser) {
+        return;
+      }
       const needFeed = force || fetchedFeedUidRef.current !== userId;
       const needSubs = force || fetchedSubmissionsUidRef.current !== userId;
       if (!needFeed && !needSubs) return;
@@ -1437,6 +1448,11 @@ export function useEarnDashboard(params: {
     },
     [isFirebaseUser, userId, applyActiveFeedCampaigns, applyTaskSubmissions]
   );
+
+  const mergeCompletedIdsRef = useRef(mergeCompletedIds);
+  mergeCompletedIdsRef.current = mergeCompletedIds;
+  const applyActiveFeedCampaignsRef = useRef(applyActiveFeedCampaigns);
+  applyActiveFeedCampaignsRef.current = applyActiveFeedCampaigns;
 
   const refreshUserReferrals = useCallback(
     async (force = false) => {
@@ -1659,13 +1675,20 @@ export function useEarnDashboard(params: {
 
     if (isFirebaseUser) {
       unsubs.push(
+        fsService.observeActiveFeedCampaigns((feedItems) => {
+          fetchedFeedUidRef.current = userId;
+          applyActiveFeedCampaignsRef.current(feedItems);
+        })
+      );
+
+      unsubs.push(
         fsService.observeUserCompletedTaskIds(userId, userEmail, (ids) => {
-          mergeCompletedIds(ids);
+          mergeCompletedIdsRef.current(ids);
         })
       );
 
       const activeRefCode =
-        walletState.referralStatus.referralCode ||
+        walletRef.current.referralStatus.referralCode ||
         (userId ? `BOSS-${userId.slice(-6).toUpperCase()}` : null);
 
       unsubs.push(
@@ -1734,9 +1757,8 @@ export function useEarnDashboard(params: {
     authReadyUid,
     deviceId,
     isFirebaseUser,
-    syncLimitsFromPricingPlans,
-    mergeCompletedIds,
     computeLiveBalancePkr,
+    computeLiveWithdrawUnlocked,
   ]);
 
   // On-demand section hydration: fetch heavy lists only when user opens that tab/section
@@ -1938,7 +1960,7 @@ export function useEarnDashboard(params: {
           setTasks(
             mappedTasks.sort((a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign))
           );
-        } else {
+        } else if (!isFirebaseUser) {
           setTasks([]);
         }
       }

@@ -330,6 +330,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     sanitizeTargetUid(firebaseUser?.uid) ||
     sanitizeTargetUid(canonicalUser?.uid);
 
+  const fbDisplayNameRef = React.useRef<string | null>(firebaseUser?.displayName ?? null);
+  fbDisplayNameRef.current = firebaseUser?.displayName ?? null;
+  const fbPhotoUrlRef = React.useRef<string | null>(firebaseUser?.photoURL ?? null);
+  fbPhotoUrlRef.current = firebaseUser?.photoURL ?? null;
+
   // Live canonical account listener across users/{uid}, userAccounts/{uid}, userWallets/{uid}, and adminRoles/{uid}
   // Computes active walletBalance in memory without client-side balance writes or upward-only session latching
   useEffect(() => {
@@ -351,6 +356,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let authAdminRoleRaw: Record<string, unknown> | null = null;
     let emailAdminRoleRaw: Record<string, unknown> | null = null;
     let hasAnySnapshot = false;
+    const receivedBalSources = new Set<string>();
+    let expectedBalSourcesCount = 4;
 
     const readActiveAdminRole = (rawDoc: Record<string, unknown> | null): string | null => {
       if (!rawDoc) return null;
@@ -407,6 +414,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         safeAuthLw,
         safeEmailLw,
       ]);
+      // Avoid flashing 0 while sibling wallet/account snapshots are still in flight
+      if (maxBal === 0 && receivedBalSources.size < expectedBalSourcesCount) {
+        return;
+      }
 
       const stored = storage.getUser();
       const backendSess = storage.getBackendAuthSession();
@@ -446,7 +457,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           safeW?.userName,
           safeAuthU?.name,
           safeAuthA?.name,
-          firebaseUser?.displayName,
+          fbDisplayNameRef.current,
           matchingBackend?.name,
         ],
         bestEmail
@@ -463,7 +474,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         safeU?.isAdmin === true || safeA?.isAdmin === true ? 'admin' : undefined,
         safeStr(matchingBackend?.role)
       );
-      const bestPhoto = safeStr(safeU?.photoURL || safeAuthU?.photoURL || firebaseUser?.photoURL) || undefined;
+      const bestPhoto = safeStr(safeU?.photoURL || safeAuthU?.photoURL || fbPhotoUrlRef.current) || undefined;
 
       const referredBy = safeStr(safeU?.referredBy || safeA?.referredBy || safeW?.referredBy) || undefined;
       const referredByUid =
@@ -499,16 +510,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (cancelled || !auth.currentUser) return;
 
+      const authUid = auth.currentUser?.uid;
+      const authEmailLower = (
+        firebaseUser?.email ||
+        auth.currentUser?.email ||
+        (!auth.currentUser && !firebaseUser?.uid
+          ? storage.getBackendAuthSession()?.email || storage.getUser()?.identifier
+          : '') ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
+      expectedBalSourcesCount =
+        4 +
+        (authUid && authUid !== targetUid ? 4 : 0) +
+        (authEmailLower && authEmailLower !== targetUid && authEmailLower !== authUid ? 1 : 0);
+
       unsubs.push(
         subscribeSharedDoc(
           'users',
           targetUid,
           (snap) => {
             hasAnySnapshot = true;
+            receivedBalSources.add('u');
             uRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
             emitCanonical();
           },
-          () => {}
+          () => {
+            receivedBalSources.add('u');
+            emitCanonical();
+          }
         )
       );
       unsubs.push(
@@ -517,10 +548,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           targetUid,
           (snap) => {
             hasAnySnapshot = true;
+            receivedBalSources.add('a');
             aRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
             emitCanonical();
           },
-          () => {}
+          () => {
+            receivedBalSources.add('a');
+            emitCanonical();
+          }
         )
       );
       unsubs.push(
@@ -529,10 +564,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           targetUid,
           (snap) => {
             hasAnySnapshot = true;
+            receivedBalSources.add('w');
             wRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
             emitCanonical();
           },
-          () => {}
+          () => {
+            receivedBalSources.add('w');
+            emitCanonical();
+          }
         )
       );
       unsubs.push(
@@ -541,10 +580,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           targetUid,
           (snap) => {
             hasAnySnapshot = true;
+            receivedBalSources.add('lw');
             lwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
             emitCanonical();
           },
-          () => {}
+          () => {
+            receivedBalSources.add('lw');
+            emitCanonical();
+          }
         )
       );
       unsubs.push(
@@ -558,7 +601,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           () => {}
         )
       );
-      const authUid = auth.currentUser?.uid;
       if (authUid && authUid !== targetUid) {
         unsubs.push(
           subscribeSharedDoc(
@@ -566,40 +608,56 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             authUid,
             (snap) => {
               hasAnySnapshot = true;
+              receivedBalSources.add('auth_u');
               authURaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
-            () => {}
+            () => {
+              receivedBalSources.add('auth_u');
+              emitCanonical();
+            }
           ),
           subscribeSharedDoc(
             'userAccounts',
             authUid,
             (snap) => {
               hasAnySnapshot = true;
+              receivedBalSources.add('auth_a');
               authARaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
-            () => {}
+            () => {
+              receivedBalSources.add('auth_a');
+              emitCanonical();
+            }
           ),
           subscribeSharedDoc(
             'userWallets',
             authUid,
             (snap) => {
               hasAnySnapshot = true;
+              receivedBalSources.add('auth_w');
               authWRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
-            () => {}
+            () => {
+              receivedBalSources.add('auth_w');
+              emitCanonical();
+            }
           ),
           subscribeSharedDoc(
             'wallets',
             authUid,
             (snap) => {
               hasAnySnapshot = true;
+              receivedBalSources.add('auth_lw');
               authLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
-            () => {}
+            () => {
+              receivedBalSources.add('auth_lw');
+              emitCanonical();
+            }
           ),
           subscribeSharedDoc(
             'adminRoles',
@@ -612,16 +670,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           )
         );
       }
-      const authEmailLower = (
-        firebaseUser?.email ||
-        auth.currentUser?.email ||
-        (!auth.currentUser && !firebaseUser?.uid
-          ? storage.getBackendAuthSession()?.email || storage.getUser()?.identifier
-          : '') ||
-        ''
-      )
-        .trim()
-        .toLowerCase();
       if (authEmailLower && authEmailLower !== targetUid && authEmailLower !== authUid) {
         unsubs.push(
           subscribeSharedDoc(
@@ -629,10 +677,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             authEmailLower,
             (snap) => {
               hasAnySnapshot = true;
+              receivedBalSources.add('email_lw');
               emailLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
-            () => {}
+            () => {
+              receivedBalSources.add('email_lw');
+              emitCanonical();
+            }
           ),
           subscribeSharedDoc(
             'adminRoles',
@@ -651,7 +703,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cancelled = true;
       unsubs.forEach((u) => u());
     };
-  }, [targetCanonicalUid, firebaseUser?.uid, firebaseUser?.email, firebaseUser?.displayName, firebaseUser?.photoURL, isAuthLoading]);
+  }, [targetCanonicalUid, firebaseUser?.uid, firebaseUser?.email, isAuthLoading]);
 
   // Secondary 1-click Google One-Tap (gsi/client) on Web & Electron over HTTPS when signed out
   useEffect(() => {

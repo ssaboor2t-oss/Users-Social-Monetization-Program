@@ -752,112 +752,32 @@ export function resetUserAccountsPermissionCache(): void {
   userAccountsPermissionDenied = false;
 }
 
-const DEFAULT_IDLE_DETACH_MS = 2 * 60 * 1000; // Detach lightweight listeners after 2 mins of user inactivity
-
-// Helper to pause/resume lightweight snapshot listeners when tab is hidden OR user is idle
+// Keep snapshot listeners stably mounted for the component lifecycle without tearing down and
+// recreating watch targets on every focus/visibility/idle event (which triggers Firestore ca9/b815
+// watch-target races and delays Admin updates on APK/EXE/Web).
 function createVisibilityAwareObserver(
-  factory: () => Unsubscribe | null,
-  idleTimeoutMs = DEFAULT_IDLE_DETACH_MS
+  factory: () => Unsubscribe | null
 ): Unsubscribe {
   let currentUnsub: Unsubscribe | null = null;
-  let isDetached = false;
-  let idleTimer: number | null = null;
-  let lastActivityAt = Date.now();
   let disposed = false;
 
-  const stop = () => {
-    if (currentUnsub) {
-      currentUnsub();
-      currentUnsub = null;
-    }
-  };
-
-  const clearIdleTimer = () => {
-    if (idleTimer !== null) {
-      window.clearTimeout(idleTimer);
-      idleTimer = null;
-    }
-  };
-
-  const scheduleIdleDetach = () => {
-    clearIdleTimer();
-    if (disposed || document.hidden) return;
-    idleTimer = window.setTimeout(() => {
-      if (disposed) return;
-      stop();
-      isDetached = true;
-    }, idleTimeoutMs);
-  };
-
-  const start = () => {
-    if (disposed || document.hidden) {
-      isDetached = true;
-      return;
-    }
-    isDetached = false;
-    if (!currentUnsub) {
-      currentUnsub = factory();
-    }
-    scheduleIdleDetach();
-  };
-
-  start();
-
-  const handleVisibility = () => {
-    if (document.hidden) {
-      clearIdleTimer();
-      stop();
-      isDetached = true;
-    } else if (isDetached) {
-      lastActivityAt = Date.now();
-      start();
-    }
-  };
-
-  const handleUserActivity = () => {
-    const now = Date.now();
-    // Throttle timer resets while active to avoid overhead on scroll/mousemove
-    if (!isDetached && now - lastActivityAt < 10_000) return;
-    lastActivityAt = now;
-    if (document.hidden) return;
-    if (isDetached) {
-      start();
-    } else {
-      scheduleIdleDetach();
-    }
-  };
-
-  const handleWindowWake = () => {
-    if (document.hidden) return;
-    lastActivityAt = Date.now();
-    if (isDetached) {
-      start();
-    } else {
-      scheduleIdleDetach();
-    }
-  };
-
-  const activityEvents: (keyof WindowEventMap)[] = [
-    'pointerdown',
-    'keydown',
-    'touchstart',
-    'scroll',
-  ];
-  document.addEventListener('visibilitychange', handleVisibility);
-  window.addEventListener('focus', handleWindowWake);
-  window.addEventListener('pageshow', handleWindowWake);
-  activityEvents.forEach((evt) =>
-    window.addEventListener(evt, handleUserActivity, { passive: true })
-  );
+  try {
+    currentUnsub = factory();
+  } catch {
+    currentUnsub = null;
+  }
 
   return () => {
+    if (disposed) return;
     disposed = true;
-    clearIdleTimer();
-    document.removeEventListener('visibilitychange', handleVisibility);
-    window.removeEventListener('focus', handleWindowWake);
-    window.removeEventListener('pageshow', handleWindowWake);
-    activityEvents.forEach((evt) => window.removeEventListener(evt, handleUserActivity));
-    stop();
+    if (currentUnsub) {
+      try {
+        currentUnsub();
+      } catch {
+        // ignore unsubscribe errors
+      }
+      currentUnsub = null;
+    }
   };
 }
 
@@ -1149,6 +1069,7 @@ type PricingCatalogListener = (
 const liveRateSubscribers = new Set<PricingCatalogListener>();
 let liveRateSnapshotCache: Map<string, FsPricingPlan[]> = new Map();
 let liveRateUnsubs: Unsubscribe[] = [];
+let liveRateStopTimer: number | null = null;
 
 function mergeLiveRateCollections(): FsPricingPlan[] {
   const merged = new Map<string, FsPricingPlan>();
@@ -1197,6 +1118,10 @@ function mergeLiveRateCollections(): FsPricingPlan[] {
 }
 
 function startSharedRateListeners(): void {
+  if (liveRateStopTimer !== null) {
+    window.clearTimeout(liveRateStopTimer);
+    liveRateStopTimer = null;
+  }
   if (liveRateUnsubs.length > 0) return;
   const collectionsToWatch = [
     'pricingCatalog',
@@ -1254,13 +1179,78 @@ export function observePricingCatalog(onData: PricingCatalogListener): Unsubscri
 
   return () => {
     liveRateSubscribers.delete(onData);
-    if (liveRateSubscribers.size === 0) {
-      stopSharedRateListeners();
+    if (liveRateSubscribers.size === 0 && liveRateStopTimer === null) {
+      liveRateStopTimer = window.setTimeout(() => {
+        liveRateStopTimer = null;
+        if (liveRateSubscribers.size === 0) {
+          stopSharedRateListeners();
+        }
+      }, 2500);
     }
   };
 }
 
+function mapRawActiveFeedCampaignDoc(
+  id: string,
+  raw: Record<string, unknown>
+): FsActiveFeedCampaign {
+  const parsedUrls = Array.isArray(raw.targetUrls)
+    ? raw.targetUrls
+        .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+        .map((u) => u.trim().slice(0, 1000))
+        .slice(0, 10)
+    : undefined;
+  const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
+  return {
+    id,
+    ownerUid: safeStr(raw.ownerUid || raw.creatorUid) || undefined,
+    clientEmail: safeStr(raw.clientEmail || raw.creatorEmail).toLowerCase() || undefined,
+    title: sanitizeServiceLabel(safeStr(raw.title)),
+    channelOrAppName: safeStr(raw.channelOrAppName),
+    targetUrl: primaryUrl,
+    targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
+    serviceId: safeStr(raw.serviceId),
+    platform: safeStr(raw.platform, 'youtube'),
+    targetQuantity: safeNum(raw.targetQuantity, 1000),
+    currentProgress: safeNum(raw.currentProgress ?? raw.completedCount, 0),
+    userRewardPKR: safeNum(raw.userRewardPKR ?? raw.rewardPKR ?? raw.earnerRewardPKR, 0),
+    status: safeStr(raw.status, 'active'),
+    autoHidden: Boolean(raw.autoHidden),
+    isBoostedCampaign: Boolean(raw.isBoostedCampaign),
+    isGiftCampaign: Boolean(raw.isGiftCampaign),
+    paymentMethod: safeStr(raw.paymentMethod),
+    chargedAmountPKR: typeof raw.chargedAmountPKR === 'number' ? raw.chargedAmountPKR : undefined,
+    durationSeconds:
+      typeof raw.durationSeconds === 'number' && Number.isFinite(raw.durationSeconds) && raw.durationSeconds > 0
+        ? Math.round(raw.durationSeconds)
+        : undefined,
+    createdAt: (raw.createdAt as Timestamp | null) ?? null,
+  };
+}
+
+function filterAndSortActiveFeedCampaigns(
+  items: FsActiveFeedCampaign[]
+): FsActiveFeedCampaign[] {
+  return items
+    .filter(
+      (i) =>
+        ['active', 'approved', 'live'].includes(i.status.toLowerCase()) &&
+        !i.autoHidden &&
+        i.targetUrl.trim().length > 0 &&
+        (i.targetQuantity <= 0 || i.currentProgress < i.targetQuantity)
+    )
+    .sort((a, b) => {
+      if (a.isBoostedCampaign !== b.isBoostedCampaign) {
+        return a.isBoostedCampaign ? -1 : 1;
+      }
+      return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
+    });
+}
+
 export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampaign[]> {
+  if (!auth.currentUser) {
+    await ensureFirebaseAuth().catch(() => null);
+  }
   if (!auth.currentUser) return [];
   const path = 'activeFeedCampaigns';
   try {
@@ -1270,61 +1260,89 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
       limit(40)
     );
     const snapshot = await getDocs(q);
-    return snapshot.docs
-      .map((d) => {
-        const raw = d.data();
-        const parsedUrls = Array.isArray(raw.targetUrls)
-          ? raw.targetUrls
-              .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
-              .map((u) => u.trim().slice(0, 1000))
-              .slice(0, 10)
-          : undefined;
-        const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
-        return {
-          id: d.id,
-          ownerUid: safeStr(raw.ownerUid || raw.creatorUid) || undefined,
-          clientEmail: safeStr(raw.clientEmail || raw.creatorEmail).toLowerCase() || undefined,
-          title: sanitizeServiceLabel(safeStr(raw.title)),
-          channelOrAppName: safeStr(raw.channelOrAppName),
-          targetUrl: primaryUrl,
-          targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
-          serviceId: safeStr(raw.serviceId),
-          platform: safeStr(raw.platform, 'youtube'),
-          targetQuantity: safeNum(raw.targetQuantity, 1000),
-          currentProgress: safeNum(raw.currentProgress ?? raw.completedCount, 0),
-          userRewardPKR: safeNum(raw.userRewardPKR ?? raw.rewardPKR ?? raw.earnerRewardPKR, 0),
-          status: safeStr(raw.status, 'active'),
-          autoHidden: Boolean(raw.autoHidden),
-          isBoostedCampaign: Boolean(raw.isBoostedCampaign),
-          isGiftCampaign: Boolean(raw.isGiftCampaign),
-          paymentMethod: safeStr(raw.paymentMethod),
-          chargedAmountPKR: typeof raw.chargedAmountPKR === 'number' ? raw.chargedAmountPKR : undefined,
-          durationSeconds:
-            typeof raw.durationSeconds === 'number' && Number.isFinite(raw.durationSeconds) && raw.durationSeconds > 0
-              ? Math.round(raw.durationSeconds)
-              : undefined,
-          createdAt: (raw.createdAt as Timestamp | null) ?? null,
-        };
-      })
-      .filter(
-        (i) =>
-          ['active', 'approved', 'live'].includes(i.status.toLowerCase()) &&
-          !i.autoHidden &&
-          i.targetUrl.trim().length > 0 &&
-          (i.targetQuantity <= 0 || i.currentProgress < i.targetQuantity)
-      )
-      .sort((a, b) => {
-        if (a.isBoostedCampaign !== b.isBoostedCampaign) {
-          return a.isBoostedCampaign ? -1 : 1;
-        }
-        return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
-      });
+    return filterAndSortActiveFeedCampaigns(
+      snapshot.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
+    );
   } catch (error) {
     if (!isPermissionDeniedError(error)) {
       handleFirestoreError(error, OperationType.LIST, path, false);
     }
     return [];
   }
+}
+
+/**
+ * Real-time onSnapshot observer for `activeFeedCampaigns`.
+ * Automatically waits for Firebase Auth readiness so Earner tasks hydrate immediately and
+ * stay synchronized whenever Admin launches, approves, boosts, pauses, or updates campaigns.
+ */
+export function observeActiveFeedCampaigns(
+  onData: (campaigns: FsActiveFeedCampaign[]) => void
+): Unsubscribe {
+  let disposed = false;
+  let snapUnsub: Unsubscribe | null = null;
+  let authUnsub: Unsubscribe | null = null;
+
+  const attachFeed = () => {
+    if (disposed || snapUnsub || !auth.currentUser) return;
+    const q = query(
+      collection(db, 'activeFeedCampaigns'),
+      where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
+      limit(40)
+    );
+    snapUnsub = onSnapshot(
+      q,
+      (snapshot) => {
+        if (disposed) return;
+        const items = filterAndSortActiveFeedCampaigns(
+          snapshot.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
+        );
+        onData(items);
+      },
+      (error) => {
+        if (!disposed && !isPermissionDeniedError(error)) {
+          handleFirestoreError(error, OperationType.LIST, 'activeFeedCampaigns', false);
+        }
+      }
+    );
+  };
+
+  if (auth.currentUser) {
+    attachFeed();
+  } else {
+    authUnsub = auth.onAuthStateChanged((fbUser) => {
+      if (fbUser && !disposed) {
+        attachFeed();
+        if (authUnsub) {
+          authUnsub();
+          authUnsub = null;
+        }
+      }
+    });
+    void ensureFirebaseAuth().then((u) => {
+      if (u && !disposed) attachFeed();
+    });
+  }
+
+  return () => {
+    disposed = true;
+    if (authUnsub) {
+      try {
+        authUnsub();
+      } catch {
+        // ignore
+      }
+      authUnsub = null;
+    }
+    if (snapUnsub) {
+      try {
+        snapUnsub();
+      } catch {
+        // ignore
+      }
+      snapUnsub = null;
+    }
+  };
 }
 
 export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampaign[]> {
@@ -2469,7 +2487,11 @@ export function observeUserWallet(
     let emailLegacyRaw: Record<string, unknown> | null = null;
     let authPrimaryRaw: Record<string, unknown> | null = null;
     let authLegacyRaw: Record<string, unknown> | null = null;
-    let hasReceivedPrimary = false;
+    const receivedSources = new Set<string>();
+    const expectedSourceCount =
+      2 +
+      (emailLower && emailLower !== ownerUid ? 1 : 0) +
+      (authUid && authUid !== ownerUid ? 2 : 0);
 
     const emitMerged = () => {
       const safePrimary = docMatchesExpectedEmail(primaryRaw, emailLower) ? primaryRaw : null;
@@ -2480,7 +2502,7 @@ export function observeUserWallet(
 
       const baseRaw = safePrimary || safeAuthPrimary || safeLegacy || safeAuthLegacy || safeEmailLegacy;
       if (!baseRaw) {
-        if (hasReceivedPrimary) {
+        if (receivedSources.size >= expectedSourceCount) {
           onData(null);
         }
         return;
@@ -2624,14 +2646,16 @@ export function observeUserWallet(
         'userWallets',
         ownerUid,
         (snapshot) => {
-          hasReceivedPrimary = true;
+          receivedSources.add('primary');
           primaryRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
           emitMerged();
         },
         (error) => {
+          receivedSources.add('primary');
           if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
             handleFirestoreError(error, OperationType.GET, path, false);
           }
+          emitMerged();
         }
       )
     );
@@ -2640,10 +2664,14 @@ export function observeUserWallet(
         'wallets',
         ownerUid,
         (snapshot) => {
+          receivedSources.add('legacy');
           legacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
           emitMerged();
         },
-        () => {}
+        () => {
+          receivedSources.add('legacy');
+          emitMerged();
+        }
       )
     );
     if (emailLower && emailLower !== ownerUid) {
@@ -2652,10 +2680,14 @@ export function observeUserWallet(
           'wallets',
           emailLower,
           (snapshot) => {
+            receivedSources.add('email_legacy');
             emailLegacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
-          () => {}
+          () => {
+            receivedSources.add('email_legacy');
+            emitMerged();
+          }
         )
       );
     }
@@ -2665,19 +2697,27 @@ export function observeUserWallet(
           'userWallets',
           authUid,
           (snapshot) => {
+            receivedSources.add('auth_primary');
             authPrimaryRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
-          () => {}
+          () => {
+            receivedSources.add('auth_primary');
+            emitMerged();
+          }
         ),
         subscribeSharedDoc(
           'wallets',
           authUid,
           (snapshot) => {
+            receivedSources.add('auth_legacy');
             authLegacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
-          () => {}
+          () => {
+            receivedSources.add('auth_legacy');
+            emitMerged();
+          }
         )
       );
     }
@@ -4495,6 +4535,11 @@ export function observeUserAccount(
     let adminRoleRaw: Record<string, unknown> | null = null;
     let authAdminRoleRaw: Record<string, unknown> | null = null;
     let emailAdminRoleRaw: Record<string, unknown> | null = null;
+    const receivedAccountSources = new Set<string>();
+    const expectedAccountSourceCount =
+      1 +
+      (!userAccountsPermissionDenied ? 1 : 0) +
+      (authUid && authUid !== ownerUid ? 2 : 0);
 
     const emitMerged = () => {
       const safeAcc = docMatchesExpectedEmail(accRaw, authEmailLower) ? accRaw : null;
@@ -4503,7 +4548,9 @@ export function observeUserAccount(
       const safeAuthUser = docMatchesExpectedEmail(authUserRaw, authEmailLower) ? authUserRaw : null;
 
       if (!safeAcc && !safeUser && !safeAuthAcc && !safeAuthUser) {
-        onData(null);
+        if (receivedAccountSources.size >= expectedAccountSourceCount) {
+          onData(null);
+        }
         return;
       }
       const primary = safeUser || safeAcc || safeAuthUser || safeAuthAcc || {};
@@ -4605,10 +4652,12 @@ export function observeUserAccount(
           'userAccounts',
           ownerUid,
           (snapshot) => {
+            receivedAccountSources.add('acc');
             accRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
           (error) => {
+            receivedAccountSources.add('acc');
             if (isPermissionDeniedError(error)) {
               userAccountsPermissionDenied = true;
               accRaw = null;
@@ -4618,6 +4667,7 @@ export function observeUserAccount(
             if (auth.currentUser?.uid === ownerUid) {
               handleFirestoreError(error, OperationType.GET, `userAccounts/${ownerUid}`, false);
             }
+            emitMerged();
           }
         )
       );
@@ -4628,11 +4678,13 @@ export function observeUserAccount(
         'users',
         ownerUid,
         (snapshot) => {
+          receivedAccountSources.add('user');
           userRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
           emitMerged();
         },
         () => {
-          // Non-fatal fallback to userAccounts
+          receivedAccountSources.add('user');
+          emitMerged();
         }
       )
     );
@@ -4657,19 +4709,27 @@ export function observeUserAccount(
           'users',
           authUid,
           (snapshot) => {
+            receivedAccountSources.add('auth_user');
             authUserRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
-          () => {}
+          () => {
+            receivedAccountSources.add('auth_user');
+            emitMerged();
+          }
         ),
         subscribeSharedDoc(
           'userAccounts',
           authUid,
           (snapshot) => {
+            receivedAccountSources.add('auth_acc');
             authAccRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
-          () => {}
+          () => {
+            receivedAccountSources.add('auth_acc');
+            emitMerged();
+          }
         ),
         subscribeSharedDoc(
           'adminRoles',
@@ -6632,8 +6692,9 @@ export function observePlatformMainSettings(
   };
 
   let hasEmitted = false;
-  const unsubMain = onSnapshot(
-    doc(db, 'platformSettings', 'main'),
+  const unsubMain = subscribeSharedDoc(
+    'platformSettings',
+    'main',
     (snap) => {
       mainData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
       hasEmitted = true;
@@ -6647,8 +6708,9 @@ export function observePlatformMainSettings(
     }
   );
 
-  const unsubRates = onSnapshot(
-    doc(db, 'platformSettings', 'live_rates'),
+  const unsubRates = subscribeSharedDoc(
+    'platformSettings',
+    'live_rates',
     (snap) => {
       liveRatesData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
       emitMerged();

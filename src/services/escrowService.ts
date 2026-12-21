@@ -17,6 +17,7 @@ import {
 import {
   auth,
   db,
+  ensureFirebaseAuth,
   handleFirestoreError,
   OperationType,
   safeSetDoc as setDoc,
@@ -322,6 +323,8 @@ export function observeMarketplaceListings(
 ): Unsubscribe {
   const buckets = new Map<string, Map<string, MarketplaceListing>>();
   let cancelled = false;
+  let started = false;
+  let authUnsub: Unsubscribe | null = null;
   const unsubs: Unsubscribe[] = [];
 
   const emit = () => {
@@ -354,35 +357,27 @@ export function observeMarketplaceListings(
   };
 
   const startListeners = () => {
-    if (cancelled || !auth.currentUser) return;
+    if (cancelled || started || !auth.currentUser) return;
+    started = true;
 
-    const escrowPublicStatuses = ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE'];
-    escrowPublicStatuses.forEach((statusVal) => {
-      unsubs.push(
-        attachBucket(
-          `escrow_public_${statusVal}`,
-          query(
-            collection(db, 'escrowListings'),
-            where('status', '==', statusVal),
-            limit(30)
-          )
+    unsubs.push(
+      attachBucket(
+        'escrow_public_active',
+        query(
+          collection(db, 'escrowListings'),
+          where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
+          limit(50)
         )
-      );
-    });
-
-    const legacyPublicStatuses = ['ACTIVE', 'active', 'approved', 'APPROVED'];
-    legacyPublicStatuses.forEach((statusVal) => {
-      unsubs.push(
-        attachBucket(
-          `legacy_public_${statusVal}`,
-          query(
-            collection(db, 'marketplaceListings'),
-            where('status', '==', statusVal),
-            limit(25)
-          )
+      ),
+      attachBucket(
+        'legacy_public_active',
+        query(
+          collection(db, 'marketplaceListings'),
+          where('status', 'in', ['ACTIVE', 'active', 'approved', 'APPROVED']),
+          limit(30)
         )
-      );
-    });
+      )
+    );
 
     if (currentUid && isCloudUserVerified(currentUid)) {
       const queryUids = Array.from(
@@ -412,20 +407,32 @@ export function observeMarketplaceListings(
   if (auth.currentUser) {
     startListeners();
   } else {
-    void (async () => {
-      if (typeof auth.authStateReady === 'function') {
-        await auth.authStateReady().catch(() => {});
-      }
-      if (!cancelled && auth.currentUser) {
+    authUnsub = auth.onAuthStateChanged((fbUser) => {
+      if (fbUser && !cancelled) {
         startListeners();
-      } else if (!cancelled) {
-        onListings([]);
+        if (authUnsub) {
+          authUnsub();
+          authUnsub = null;
+        }
       }
-    })();
+    });
+    void ensureFirebaseAuth().then((u) => {
+      if (u && !cancelled) {
+        startListeners();
+      }
+    });
   }
 
   return () => {
     cancelled = true;
+    if (authUnsub) {
+      try {
+        authUnsub();
+      } catch {
+        // ignore
+      }
+      authUnsub = null;
+    }
     unsubs.forEach((u) => {
       try {
         u();
