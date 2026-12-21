@@ -10,6 +10,26 @@ const FALLBACK_ANDROID_APK_URL =
 const FALLBACK_WINDOWS_EXE_URL =
   'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/download/latest-build/BossSocial-Setup.exe';
 
+const COMPLETED_UPDATE_PREFIX = 'boss_completed_native_update_v2_';
+const POPUP_SHOWN_PREFIX = 'boss_shown_native_popup_v2_';
+const DISMISSED_BANNER_PREFIX = 'boss_dismissed_native_banner_v2_';
+
+function readStoredFlag(key: string): string {
+  try {
+    return window.localStorage.getItem(key) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredFlag(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function parseSemverParts(raw?: string): [number, number, number] | null {
   const clean = (raw || '').trim().replace(/^v/i, '');
   if (!clean) return null;
@@ -42,12 +62,14 @@ function resolveDownloadUrl(rawUrl: string | undefined, fallbackUrl: string): st
   return trimmed;
 }
 
-function getInstalledNativeVersion(): string {
-  if (typeof window === 'undefined') return APP_VERSION;
+function getInstalledNativeVersion(): { version: string; isNativeReported: boolean } {
+  if (typeof window === 'undefined') return { version: APP_VERSION, isNativeReported: false };
   try {
-    const urlVer = new URLSearchParams(window.location.search).get('nativeVer') ||
-      new URLSearchParams(window.location.search).get('app_version');
-    if (urlVer && urlVer.trim()) return urlVer.trim();
+    const params = new URLSearchParams(window.location.search);
+    const urlVer = params.get('nativeVer') || params.get('app_version');
+    if (urlVer && urlVer.trim()) {
+      return { version: urlVer.trim(), isNativeReported: true };
+    }
   } catch {
     // ignore URL parse error
   }
@@ -62,12 +84,12 @@ function getInstalledNativeVersion(): string {
       win.electronAPI?.appVersion ||
       (typeof win.electronAPI?.getVersion === 'function' ? win.electronAPI.getVersion() : '');
     if (nativeVer && typeof nativeVer === 'string' && nativeVer.trim()) {
-      return nativeVer.trim();
+      return { version: nativeVer.trim(), isNativeReported: true };
     }
   } catch {
     // ignore native bridge error
   }
-  return APP_VERSION;
+  return { version: APP_VERSION, isNativeReported: false };
 }
 
 interface AppUpdateBannerProps {
@@ -80,25 +102,30 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
   onNotify,
 }) => {
   const platform = useMemo(() => detectClientPlatform(), []);
-  const installedVersion = useMemo(() => getInstalledNativeVersion(), []);
+  const installedInfo = useMemo(() => getInstalledNativeVersion(), []);
 
   const updateInfo = useMemo(() => {
     const isApk = platform === 'android_apk';
     const isExe = platform === 'windows_exe';
-    const targetVersion = isApk
-      ? releaseLinks.latestApkVersion || releaseLinks.version
-      : isExe
-        ? releaseLinks.latestExeVersion || releaseLinks.version
-        : releaseLinks.version;
+    const targetVersion = (
+      isApk
+        ? releaseLinks.latestApkVersion || releaseLinks.version
+        : isExe
+          ? releaseLinks.latestExeVersion || releaseLinks.version
+          : releaseLinks.version
+    )?.trim() || APP_VERSION;
+
     const minRequiredVersion = isApk
       ? releaseLinks.minRequiredApkVersion
       : isExe
         ? releaseLinks.minRequiredExeVersion
         : undefined;
 
-    const isBelowLatest = Boolean(targetVersion && compareSemver(installedVersion, targetVersion) < 0);
+    const versionCompare = compareSemver(installedInfo.version, targetVersion);
+    const isAlreadyUpToDate = versionCompare >= 0;
+    const isBelowLatest = versionCompare < 0;
     const isBelowMinRequired = Boolean(
-      minRequiredVersion && compareSemver(installedVersion, minRequiredVersion) < 0
+      minRequiredVersion && compareSemver(installedInfo.version, minRequiredVersion) < 0
     );
 
     const forceFlag = Boolean(
@@ -107,14 +134,29 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
         (isExe && releaseLinks.forceExeUpdate)
     );
 
-    // Show on APK/EXE whenever forced, below minRequired, or newer version exists.
-    // On Web, show a gentle top banner only if Admin explicitly forced a native update so everyone stays aware.
-    const shouldShow =
-      (isApk || isExe)
-        ? Boolean(forceFlag || isBelowMinRequired || isBelowLatest)
-        : Boolean(forceFlag);
+    // Unique stable key for this exact release update (changes only when Admin publishes a newer version/buildTime)
+    const releaseKey = `${targetVersion}_${(releaseLinks.buildTime || '').trim() || 'v1'}`;
 
-    const isMandatory = Boolean(forceFlag || isBelowMinRequired);
+    // If native shell reports it's already >= targetVersion AND not forced with a newer buildTime, never nag!
+    // Also never show again if the user already clicked Update / Installed for this exact releaseKey.
+    const completedKey = `${COMPLETED_UPDATE_PREFIX}${platform}`;
+    const alreadyCompletedThisRelease = readStoredFlag(completedKey) === releaseKey;
+
+    const needsUpdate =
+      isApk || isExe
+        ? !alreadyCompletedThisRelease && (isBelowMinRequired || isBelowLatest || (forceFlag && !isAlreadyUpToDate))
+        : !alreadyCompletedThisRelease && forceFlag && !isAlreadyUpToDate;
+
+    // Special case: Admin flipped forceFlag on an APK/EXE shell whose binary doesn't report its own version
+    const forcedWithoutNativeVer =
+      (isApk || isExe) &&
+      forceFlag &&
+      !installedInfo.isNativeReported &&
+      !alreadyCompletedThisRelease;
+
+    const shouldShow = needsUpdate || forcedWithoutNativeVer;
+    const isMandatory = Boolean(isBelowMinRequired || forcedWithoutNativeVer || (forceFlag && isBelowLatest));
+
     const downloadUrl = isExe
       ? resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL)
       : resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL);
@@ -124,16 +166,21 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
       isMandatory,
       isApk,
       isExe,
+      releaseKey,
       platformLabel: isExe ? 'Windows (.exe)' : isApk ? 'Android (.apk)' : 'App Update (APK / EXE)',
-      targetVersion: targetVersion || APP_VERSION,
+      targetVersion,
       downloadUrl,
       notes:
         releaseLinks.releaseNotes ||
         'Nayi features, speed improvements aur zaroori bug fixes ke liye latest version install karein.',
     };
-  }, [platform, installedVersion, releaseLinks]);
+  }, [platform, installedInfo.version, installedInfo.isNativeReported, releaseLinks]);
 
-  const dismissKey = `boss_dismissed_native_update_${platform}_${updateInfo.targetVersion}`;
+  const completedStorageKey = `${COMPLETED_UPDATE_PREFIX}${platform}`;
+  const popupShownStorageKey = `${POPUP_SHOWN_PREFIX}${platform}`;
+  const dismissedBannerStorageKey = `${DISMISSED_BANNER_PREFIX}${platform}`;
+
+  const [completedLocally, setCompletedLocally] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [popupOpen, setPopupOpen] = useState(false);
 
@@ -142,28 +189,58 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
       setPopupOpen(false);
       return;
     }
-    if (updateInfo.isMandatory) {
-      setBannerDismissed(false);
-      setPopupOpen(true);
+
+    if (readStoredFlag(completedStorageKey) === updateInfo.releaseKey) {
+      setCompletedLocally(true);
+      setPopupOpen(false);
+      setBannerDismissed(true);
       return;
     }
-    try {
-      const seen = window.localStorage.getItem(dismissKey) === '1';
-      setBannerDismissed(seen);
-      setPopupOpen(!seen);
-    } catch {
-      setBannerDismissed(false);
-      setPopupOpen(true);
-    }
-  }, [updateInfo.shouldShow, updateInfo.isMandatory, dismissKey]);
 
-  if (!updateInfo.shouldShow) return null;
+    setCompletedLocally(false);
+
+    // Show the popup modal ONLY ONCE per update releaseKey (so reopening the app never spams the popup again!)
+    const alreadyShownPopup = readStoredFlag(popupShownStorageKey) === updateInfo.releaseKey;
+    if (!alreadyShownPopup) {
+      setPopupOpen(true);
+      writeStoredFlag(popupShownStorageKey, updateInfo.releaseKey);
+    } else {
+      setPopupOpen(false);
+    }
+
+    // Top bar stays visible until the user installs/clicks update (for mandatory) or dismisses (for optional)
+    const alreadyDismissedBanner =
+      !updateInfo.isMandatory &&
+      readStoredFlag(dismissedBannerStorageKey) === updateInfo.releaseKey;
+    setBannerDismissed(alreadyDismissedBanner);
+  }, [
+    updateInfo.shouldShow,
+    updateInfo.releaseKey,
+    updateInfo.isMandatory,
+    completedStorageKey,
+    popupShownStorageKey,
+    dismissedBannerStorageKey,
+  ]);
+
+  if (!updateInfo.shouldShow || completedLocally) return null;
+
+  const markUpdateCompleted = () => {
+    writeStoredFlag(completedStorageKey, updateInfo.releaseKey);
+    writeStoredFlag(popupShownStorageKey, updateInfo.releaseKey);
+    writeStoredFlag(dismissedBannerStorageKey, updateInfo.releaseKey);
+    setCompletedLocally(true);
+    setPopupOpen(false);
+    setBannerDismissed(true);
+  };
 
   const triggerDownload = (type: 'android' | 'windows' = updateInfo.isExe ? 'windows' : 'android') => {
     const url =
       type === 'windows'
         ? resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL)
         : resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL);
+
+    // Mark this release as updated/acknowledged so this exact popup & banner never repeat again
+    markUpdateCompleted();
 
     onNotify?.(
       type === 'windows'
@@ -189,11 +266,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
     setPopupOpen(false);
     if (!updateInfo.isMandatory) {
       setBannerDismissed(true);
-      try {
-        window.localStorage.setItem(dismissKey, '1');
-      } catch {
-        // ignore storage errors
-      }
+      writeStoredFlag(dismissedBannerStorageKey, updateInfo.releaseKey);
     }
   };
 
@@ -248,6 +321,13 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
                 <Download className="w-3.5 h-3.5" />
                 Update Install Karein
               </button>
+              <button
+                type="button"
+                onClick={markUpdateCompleted}
+                className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-slate-100 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+              >
+                Already Updated
+              </button>
               {!updateInfo.isMandatory && (
                 <button
                   type="button"
@@ -263,7 +343,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
         </div>
       )}
 
-      {/* PROMINENT UPDATE POPUP MODAL */}
+      {/* ONE-TIME PER-VERSION UPDATE POPUP MODAL */}
       {popupOpen && (
         <div
           className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md"
@@ -344,13 +424,22 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => (updateInfo.isMandatory ? setPopupOpen(false) : handleDismissOptional())}
-                className="w-full py-2 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-300 text-xs font-bold cursor-pointer"
-              >
-                {updateInfo.isMandatory ? 'Abhi Band Karein (Top Bar Rahegi)' : 'Baad Mein'}
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={markUpdateCompleted}
+                  className="py-2 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold cursor-pointer"
+                >
+                  Already Updated
+                </button>
+                <button
+                  type="button"
+                  onClick={() => (updateInfo.isMandatory ? setPopupOpen(false) : handleDismissOptional())}
+                  className="py-2 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-300 text-[11px] font-bold cursor-pointer"
+                >
+                  {updateInfo.isMandatory ? 'Close Popup' : 'Baad Mein'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

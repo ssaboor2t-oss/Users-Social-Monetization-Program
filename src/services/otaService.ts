@@ -64,7 +64,11 @@ export function isPreviewOrDevEnvironment(): boolean {
 
 function getLastReloadedVersion(): string {
   try {
-    return sessionStorage.getItem(LAST_RELOADED_VERSION_KEY) || '';
+    return (
+      localStorage.getItem(LAST_RELOADED_VERSION_KEY) ||
+      sessionStorage.getItem(LAST_RELOADED_VERSION_KEY) ||
+      ''
+    );
   } catch {
     return '';
   }
@@ -72,6 +76,11 @@ function getLastReloadedVersion(): string {
 
 function markReloadedVersion(versionKey: string): void {
   if (!versionKey) return;
+  try {
+    localStorage.setItem(LAST_RELOADED_VERSION_KEY, versionKey);
+  } catch {
+    // Ignore storage errors
+  }
   try {
     sessionStorage.setItem(LAST_RELOADED_VERSION_KEY, versionKey);
   } catch {

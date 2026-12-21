@@ -510,14 +510,15 @@ const COMPLETED_AUCTION_STATUSES = [
 export function observeCompletedAuctionsHistory(
   onData: (auctions: AuctionItem[]) => void
 ): Unsubscribe {
+  let cancelled = false;
   const q = query(
     collection(db, 'auctions'),
     where('status', 'in', COMPLETED_AUCTION_STATUSES),
     limit(40)
   );
-  return onSnapshot(
-    q,
-    (snap) => {
+  void getDocs(q)
+    .then((snap) => {
+      if (cancelled) return;
       const items = snap.docs
         .map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>))
         .sort(
@@ -525,11 +526,13 @@ export function observeCompletedAuctionsHistory(
             (b.settledAtMillis || b.createdAtMillis) - (a.settledAtMillis || a.createdAtMillis)
         );
       onData(items);
-    },
-    () => {
-      onData([]);
-    }
-  );
+    })
+    .catch(() => {
+      if (!cancelled) onData([]);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 export function observeAuctionWinnerVideos(

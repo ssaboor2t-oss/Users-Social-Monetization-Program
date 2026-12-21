@@ -6041,9 +6041,9 @@ export function observePlatformReleaseLinks(
   onData: (links: ReleaseLinksConfig) => void
 ): Unsubscribe {
   let active = true;
-  const docRef = doc(db, 'platformConfig', 'release_links');
-  const unsub = onSnapshot(
-    docRef,
+  const unsub = subscribeSharedDoc(
+    'platformConfig',
+    'release_links',
     (snap) => {
       if (!active) return;
       if (!snap.exists()) {
