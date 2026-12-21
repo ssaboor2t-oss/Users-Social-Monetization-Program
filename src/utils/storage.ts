@@ -877,6 +877,18 @@ export function setDismissedReferralModal(uid: string): void {
   writeItem(`dismissed_ref_modal_${uid}`, '1');
 }
 
+export function setSessionLocked(locked: boolean): void {
+  if (locked) {
+    writeItem('boss_session_locked_v1', '1');
+  } else {
+    removeItem('boss_session_locked_v1');
+  }
+}
+
+export function isSessionLocked(): boolean {
+  return readItem('boss_session_locked_v1') === '1';
+}
+
 export interface SavedGoogleAccount {
   uid: string;
   name: string;
@@ -892,11 +904,19 @@ export function saveLastSavedGoogleAccount(account: {
   photoUrl?: string;
 }): void {
   const cleanUid = (account.uid || '').trim();
+  const cleanEmail = (account.email || '').trim().toLowerCase();
+  const existing = getLastSavedGoogleAccount();
+  const preservedPhoto =
+    account.photoUrl !== undefined
+      ? account.photoUrl
+      : existing && existing.email === cleanEmail
+        ? existing.photoUrl
+        : undefined;
   const payload: SavedGoogleAccount = {
     uid: cleanUid.includes('@') ? '' : cleanUid,
     name: account.name || 'Verified User',
-    email: (account.email || '').trim().toLowerCase(),
-    photoUrl: account.photoUrl,
+    email: cleanEmail,
+    photoUrl: preservedPhoto,
     savedAtMillis: Date.now(),
   };
   writeItem('boss_saved_google_account_v1', JSON.stringify(payload));

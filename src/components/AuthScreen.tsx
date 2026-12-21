@@ -9,20 +9,25 @@ import { KycRegistrationData, ReleaseLinksConfig } from '../types/models';
 import * as storage from '../utils/storage';
 import * as adminApi from '../services/adminApi';
 import {
+  clearCanonicalSessionMapping,
   resolveBestRealUserName,
   setCanonicalSessionMapping,
   syncAndMergeCanonicalUserAccount,
 } from '../services/firestoreService';
+import { clearSharedDocCache } from '../utils/sharedDocSnapshot';
+import { ensureFirebaseAuth } from '../firebase';
 import { NativeAppDownloads } from './NativeAppDownloads';
 
 interface AuthScreenProps {
   lockedName?: string | null;
   lockedEmail?: string | null;
   deviceId?: string;
+  onQuickResumeSavedAccount?: () => boolean;
   onGoogleFirebaseSuccess: (params: {
     uid: string;
     name: string;
     email: string;
+    photoUrl?: string;
     kycData?: KycRegistrationData | null;
     balancePKR?: number;
     role?: string;
@@ -35,11 +40,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   lockedName,
   lockedEmail,
   deviceId,
+  onQuickResumeSavedAccount,
   onGoogleFirebaseSuccess,
   blockedNotice,
   releaseLinks,
 }) => {
   const {
+    firebaseUser,
     signInWithGooglePopup,
     signOutFirebase,
     syncUserSessionPresence,
@@ -65,6 +72,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const savedGoogleAcc = storage.getLastSavedGoogleAccount();
   const displayLockedName = lockedName || savedGoogleAcc?.name || null;
   const displayLockedEmail = lockedEmail || savedGoogleAcc?.email || null;
+  const displayLockedPhotoUrl = firebaseUser?.photoURL || savedGoogleAcc?.photoUrl || null;
+  const isSavedAccountConnected = Boolean(
+    !blockedNotice &&
+      firebaseUser &&
+      firebaseUser.emailVerified &&
+      (!displayLockedEmail ||
+        (firebaseUser.email || '').trim().toLowerCase() === displayLockedEmail.trim().toLowerCase())
+  );
 
   useEffect(() => {
     if (!authRedirectError) return;
@@ -89,11 +104,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const result = await signInWithGooglePopup(loginHint);
       const fbUser = result.user;
       const resolvedEmail = (fbUser.email || '').trim().toLowerCase();
+      const priorEmail = (priorSession?.email || savedGoogleAcc?.email || '').trim().toLowerCase();
+      const isSwitchingAccount = Boolean(priorEmail && resolvedEmail && priorEmail !== resolvedEmail);
+      if (isSwitchingAccount) {
+        clearSharedDocCache();
+        clearCanonicalSessionMapping();
+        storage.clearBackendAuthSession();
+        storage.clearUser();
+        try {
+          window.sessionStorage.clear();
+        } catch {
+          // ignore
+        }
+      }
+      const isSameEmailPrior = Boolean(
+        priorSession?.email && resolvedEmail && priorSession.email.trim().toLowerCase() === resolvedEmail
+      );
       const rawShadowUid =
-        (priorSession?.ownerUid && priorSession.ownerUid !== fbUser.uid
+        isSameEmailPrior && priorSession?.ownerUid && priorSession.ownerUid !== fbUser.uid
           ? priorSession.ownerUid
-          : null) ||
-        (resolvedEmail ? storage.findUidByEmail(resolvedEmail) : null);
+          : resolvedEmail
+            ? storage.findUidByEmail(resolvedEmail)
+            : null;
       const previousShadowUid =
         rawShadowUid && !rawShadowUid.includes('@') ? rawShadowUid : null;
 
@@ -129,9 +161,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       }
 
       const canonicalUid = mergeRes.uid || fbUser.uid;
-      setCanonicalSessionMapping(canonicalUid, mergeRes.linkedUids || [canonicalUid, fbUser.uid]);
       const finalName = mergeRes.name || hintName;
       const finalEmail = mergeRes.email || resolvedEmail;
+      setCanonicalSessionMapping(
+        canonicalUid,
+        mergeRes.linkedUids || [canonicalUid, fbUser.uid],
+        finalEmail
+      );
 
       if (finalEmail) {
         storage.mapEmailToUid(finalEmail, canonicalUid);
@@ -160,7 +196,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         const authoritativeUid = apiAuth.user?.ownerUid || apiAuth.user?.userId || canonicalUid;
         setCanonicalSessionMapping(
           authoritativeUid,
-          Array.from(new Set([...(mergeRes.linkedUids || []), authoritativeUid, fbUser.uid]))
+          Array.from(new Set([...(mergeRes.linkedUids || []), authoritativeUid, fbUser.uid])),
+          finalEmail
         );
         if (apiAuth.token) {
           adminApi.setApiBearerToken(apiAuth.token);
@@ -208,6 +245,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         uid: canonicalUid,
         name: finalName,
         email: finalEmail,
+        photoUrl: fbUser.photoURL || undefined,
         balancePKR: mergeRes.walletBalancePKR || 0,
         role: mergeRes.role || 'user',
       });
@@ -224,6 +262,35 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setErrorMessage(rawMsg || 'Google Sign-In failed.');
       }
     }
+  };
+
+  const handleSavedAccountTap = async () => {
+    if (isSigningIn) return;
+    setErrorMessage(null);
+    setInfoMessage(null);
+
+    if (!blockedNotice && onQuickResumeSavedAccount) {
+      if (isSavedAccountConnected && onQuickResumeSavedAccount()) {
+        return;
+      }
+      setIsSigningIn(true);
+      setBusyLabel('Opening your account...');
+      const restoredFb = await ensureFirebaseAuth().catch(() => null);
+      const targetEmail = (displayLockedEmail || '').trim().toLowerCase();
+      const restoredEmail = (restoredFb?.email || '').trim().toLowerCase();
+      if (
+        restoredFb &&
+        restoredFb.emailVerified &&
+        (!targetEmail || restoredEmail === targetEmail) &&
+        onQuickResumeSavedAccount()
+      ) {
+        setIsSigningIn(false);
+        return;
+      }
+      setIsSigningIn(false);
+    }
+
+    await handleGoogleSignIn(displayLockedEmail || undefined);
   };
 
   return (
@@ -254,18 +321,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         )}
 
-        {/* Saved Google Account Card if returning — tap to sign right back in */}
+        {/* Saved Google Account Card if returning — instant 1-tap login when already connected */}
         {(displayLockedEmail || displayLockedName) && (
           <button
             type="button"
             disabled={isSigningIn}
-            onClick={() => void handleGoogleSignIn(displayLockedEmail || undefined)}
+            onClick={() => void handleSavedAccountTap()}
             className="w-full text-left rounded-xl bg-[#1E293B] hover:bg-[#253349] active:scale-[0.99] disabled:opacity-60 border border-emerald-400/50 hover:border-emerald-400 px-3.5 py-3 flex items-center justify-between gap-2.5 shadow-md transition cursor-pointer"
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-emerald-400/15 border border-emerald-400/40 flex items-center justify-center text-emerald-300 font-extrabold text-xs shrink-0">
-                {(displayLockedName || 'B').charAt(0).toUpperCase()}
-              </div>
+              {displayLockedPhotoUrl ? (
+                <img
+                  src={displayLockedPhotoUrl}
+                  alt={displayLockedName || 'Account'}
+                  referrerPolicy="no-referrer"
+                  className="w-8 h-8 rounded-lg object-cover border border-emerald-400/40 shrink-0 bg-[#0B1221]"
+                />
+              ) : (
+                <div className="w-8 h-8 rounded-lg bg-emerald-400/15 border border-emerald-400/40 flex items-center justify-center text-emerald-300 font-extrabold text-xs shrink-0">
+                  {(displayLockedName || 'B').charAt(0).toUpperCase()}
+                </div>
+              )}
               <div className="min-w-0">
                 <p className="text-xs font-extrabold text-white truncate">
                   {displayLockedName || 'Welcome Back'}
@@ -274,7 +350,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
             </div>
             <span className="text-[10px] font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-400/40 px-2.5 py-1 rounded-full shrink-0">
-              {isSigningIn ? 'Signing in...' : 'Tap to Login'}
+              {isSigningIn
+                ? 'Opening...'
+                : isSavedAccountConnected
+                  ? 'Connected • Login'
+                  : 'Tap to Login'}
             </span>
           </button>
         )}

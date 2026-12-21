@@ -361,7 +361,7 @@ export async function syncAdminUserPresence(payload: {
           platform: clientPlatform,
           isOnline: true,
           lastActiveAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+          metadataUpdatedAt: serverTimestamp(),
         };
         if (payload.deviceId) {
           patch.deviceId = payload.deviceId;
@@ -469,7 +469,7 @@ export async function verifyGoogleSignIn(payload: {
       resolvedName = resolveBestRealUserName([resolution.bestName, payload.name], cleanEmail);
       resolvedEmail = resolution.bestEmail || cleanEmail;
       resolvedRole = resolution.role || 'member';
-      setCanonicalSessionMapping(resolvedUid, resolution.allLinkedUids);
+      setCanonicalSessionMapping(resolvedUid, resolution.allLinkedUids, resolvedEmail);
     }
     void syncAdminUserPresence({
       uid: resolvedUid,
@@ -1263,14 +1263,22 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
     }
 
     const storedUser = storage.getUser();
+    const backendSess = storage.getBackendAuthSession();
     const initialEmailHint = (
-      auth.currentUser?.email ||
+      (auth.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser.email : '') ||
+      backendSess?.email ||
       storedUser?.identifier ||
-      storage.getBackendAuthSession()?.email ||
       ''
     )
       .trim()
       .toLowerCase();
+
+    const matchesEmail = (d: Record<string, unknown> | null, expectedEmail: string): boolean => {
+      if (!d) return false;
+      if (!expectedEmail) return true;
+      const docEmail = safeStr(d.email || d.userEmail).trim().toLowerCase();
+      return !docEmail || docEmail === expectedEmail;
+    };
 
     const fetchBundleForUid = async (targetUid: string, emailHint?: string) => {
       const authUid =
@@ -1287,10 +1295,11 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
       ]);
       const readData = (
         res: PromiseSettledResult<Awaited<ReturnType<typeof getDoc>> | null>
-      ): Record<string, unknown> | null =>
-        res.status === 'fulfilled' && res.value && res.value.exists()
-          ? (res.value.data() as Record<string, unknown>)
-          : null;
+      ): Record<string, unknown> | null => {
+        if (res.status !== 'fulfilled' || !res.value || !res.value.exists()) return null;
+        const data = res.value.data() as Record<string, unknown>;
+        return matchesEmail(data, cleanHint) ? data : null;
+      };
 
       const wData = readData(wRes);
       const lwData = readData(lwRes);
@@ -1321,9 +1330,8 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
         bundle.aData?.email ||
         bundle.lwData?.userEmail ||
         bundle.emailLwData?.userEmail;
-      const cleanEmail = String(
-        rawEmail || initialEmailHint || storage.getLastRegisteredEmail() || ''
-      )
+      // STRICT GMAIL ISOLATION: Never fall back to global device last_registered_email
+      const cleanEmail = String(rawEmail || initialEmailHint || '')
         .trim()
         .toLowerCase();
       const resolution = cleanEmail
@@ -1334,7 +1342,11 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
         : null;
       const mappedAlt = cleanEmail ? storage.findUidByEmail(cleanEmail) : null;
       const altUid =
-        (resolution?.canonicalUid && !resolution.canonicalUid.includes('@')
+        (resolution?.canonicalUid &&
+        !resolution.canonicalUid.includes('@') &&
+        (!cleanEmail ||
+          !resolution.bestEmail ||
+          resolution.bestEmail.toLowerCase() === cleanEmail)
           ? resolution.canonicalUid
           : null) ||
         (mappedAlt && !mappedAlt.includes('@') ? mappedAlt : null);

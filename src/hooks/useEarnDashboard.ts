@@ -579,8 +579,14 @@ export function useEarnDashboard(params: {
     organicMin200CampaignRef.current = false;
     organicMin200DepositRef.current = false;
     organicReferralUnlockRef.current = false;
+    canonicalBalanceRef.current = 0;
     if (!userId) {
       setWalletState(buildDefaultWalletState(false, null));
+    } else {
+      setWalletState((prev) => ({
+        ...prev,
+        balancePkr: 0,
+      }));
     }
   }, [userId]);
 
@@ -595,7 +601,7 @@ export function useEarnDashboard(params: {
         balancePkr: computeLiveBalancePkr(),
       }));
     }
-  }, [canonicalBalancePkr, computeLiveBalancePkr]);
+  }, [userId, canonicalBalancePkr, computeLiveBalancePkr]);
   const [platformSettings, setPlatformSettings] = useState<PlatformMainSettings>(
     DEFAULT_PLATFORM_MAIN_SETTINGS
   );

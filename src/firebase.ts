@@ -26,6 +26,7 @@ import {
   WriteBatch,
   writeBatch,
 } from 'firebase/firestore';
+import { getStorage, FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const FIRESTORE_DATABASE_ID =
@@ -52,6 +53,15 @@ function createFirestoreInstance(): Firestore {
 export const db: Firestore = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+export const storage: FirebaseStorage | null = (() => {
+  try {
+    return firebaseConfig.storageBucket
+      ? getStorage(app, `gs://${firebaseConfig.storageBucket}`)
+      : getStorage(app);
+  } catch {
+    return null;
+  }
+})();
 
 export async function ensureFirebaseAuth(): Promise<FirebaseUser | null> {
   if (auth.currentUser) return auth.currentUser;

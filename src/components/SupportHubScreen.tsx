@@ -44,6 +44,7 @@ interface SupportHubScreenProps {
   onCheckUpdates?: () => void;
   isCheckingUpdates?: boolean;
   onSignOut: () => void;
+  onDeleteAccount?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -63,6 +64,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   onCheckUpdates,
   isCheckingUpdates,
   onSignOut,
+  onDeleteAccount,
   onNotify,
 }) => {
   const activeGateways = gateways && gateways.length > 0 ? gateways : LOCKED_OFFICIAL_GATEWAYS;
@@ -305,15 +307,23 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
                   onClick={() => {
                     storage.clearBackendAuthSession(true);
                     storage.clearUser();
+                    storage.clearLastSavedGoogleAccount();
+                    storage.setSessionLocked(false);
                     try {
                       window.localStorage.removeItem(`boss_social_v2_kyc_profile_${userId}`);
                     } catch {
                       // ignore
                     }
                     storage.clearSecurityPassword(userId);
+                    storage.clearQuickPin(userId);
+                    storage.clearWebAuthnCredentialId(userId);
                     setConfirmDelete(false);
-                    onSignOut();
-                    onNotify('Account successfully delete kar diya gaya.');
+                    if (onDeleteAccount) {
+                      onDeleteAccount();
+                    } else {
+                      onSignOut();
+                    }
+                    onNotify('Account successfully disconnect aur delete kar diya gaya.');
                   }}
                   className="flex items-center justify-center gap-1.5 rounded-xl bg-red-500 hover:bg-red-400 text-white font-extrabold text-xs py-2 px-3 transition-colors cursor-pointer"
                 >

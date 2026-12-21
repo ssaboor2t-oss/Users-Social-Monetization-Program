@@ -15,7 +15,7 @@ import {
   UserCredential,
 } from 'firebase/auth';
 import { auth, authPersistenceReady, ensureFirebaseAuth, googleProvider } from '../firebase';
-import { subscribeSharedDoc } from '../utils/sharedDocSnapshot';
+import { clearSharedDocCache, subscribeSharedDoc } from '../utils/sharedDocSnapshot';
 import {
   clearCanonicalSessionMapping,
   resetUserAccountsPermissionCache,
@@ -126,34 +126,40 @@ async function syncFirebaseUserToFirestore(fbUser: FirebaseUser): Promise<string
     const deviceId = storage.getOrCreateDeviceId();
     const platform = getRuntimePlatform();
     const priorSession = storage.getBackendAuthSession();
-    const rawShadowUid =
-      priorSession?.ownerUid && priorSession.ownerUid !== uid
+    const fbEmailLower = (fbUser.email || '').trim().toLowerCase();
+    const priorEmailLower = (priorSession?.email || '').trim().toLowerCase();
+    const isSameEmailPriorSession = Boolean(
+      fbEmailLower && priorEmailLower && priorEmailLower === fbEmailLower
+    );
+    // STRICT GMAIL ISOLATION: Never pass another Gmail's UID as previousShadowUid on a shared device
+    const rawShadowUid = isSameEmailPriorSession
+      ? priorSession?.ownerUid && priorSession.ownerUid !== uid
         ? priorSession.ownerUid
         : priorSession?.userId && priorSession.userId !== uid
           ? priorSession.userId
-          : null;
+          : null
+      : null;
     const previousShadowUid =
       rawShadowUid && !rawShadowUid.includes('@') ? rawShadowUid : null;
 
     try {
       const mergeRes = await syncAndMergeCanonicalUserAccount({
         fbUser,
-        hintName:
-          priorSession &&
-          priorSession.email &&
-          fbUser.email &&
-          priorSession.email.toLowerCase() === fbUser.email.toLowerCase()
-            ? priorSession.name
-            : null,
+        hintName: isSameEmailPriorSession ? priorSession?.name || null : null,
         previousShadowUid,
         platform,
         deviceId,
         authProvider: 'google',
       });
       const canonicalUid = mergeRes.uid || uid;
-      setCanonicalSessionMapping(canonicalUid, mergeRes.linkedUids || [canonicalUid, uid]);
-      if (mergeRes.email) {
-        storage.mapEmailToUid(mergeRes.email, canonicalUid);
+      const mergedEmail = (mergeRes.email || fbUser.email || '').trim().toLowerCase();
+      setCanonicalSessionMapping(
+        canonicalUid,
+        mergeRes.linkedUids || [canonicalUid, uid],
+        mergedEmail
+      );
+      if (mergedEmail) {
+        storage.mapEmailToUid(mergedEmail, canonicalUid);
       }
       return canonicalUid;
     } catch (err) {
@@ -268,6 +274,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const verified = fb && fb.emailVerified ? fb : null;
           setFirebaseUser(verified);
           if (verified) {
+            const verifiedEmail = (verified.email || '').trim().toLowerCase();
+            const storedBackend = storage.getBackendAuthSession();
+            if (
+              storedBackend?.email &&
+              verifiedEmail &&
+              storedBackend.email.trim().toLowerCase() !== verifiedEmail
+            ) {
+              clearSharedDocCache();
+              clearCanonicalSessionMapping();
+              storage.clearBackendAuthSession();
+              storage.clearUser();
+              setCanonicalUser(null);
+              setResolvedCanonicalUid(null);
+            }
             void syncFirebaseUserToFirestore(verified).then((canonical) => {
               if (active) setResolvedCanonicalUid(canonical || verified.uid);
             });
@@ -276,19 +296,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               candidate && !candidate.startsWith('guest_') && !candidate.includes('@')
                 ? candidate
                 : null;
-            const canonical = sanitizeUid(resolveActiveCanonicalUid());
             const stored = storage.getBackendAuthSession();
             const storedUser = storage.getUser();
             const fallbackUid =
-              canonical ||
               sanitizeUid(stored?.ownerUid) ||
               sanitizeUid(stored?.userId) ||
               sanitizeUid(storedUser?.userId) ||
+              sanitizeUid(resolveActiveCanonicalUid()) ||
               null;
             if (fallbackUid) {
               setResolvedCanonicalUid(fallbackUid);
             } else {
               setResolvedCanonicalUid(null);
+              setCanonicalUser(null);
             }
           }
           setIsAuthLoading(false);
@@ -348,47 +368,88 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return r || 'admin';
     };
 
+    const expectedEmailLower = (
+      firebaseUser?.email ||
+      auth.currentUser?.email ||
+      storage.getBackendAuthSession()?.email ||
+      storage.getUser()?.identifier ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+
+    const docMatchesEmail = (docData: Record<string, unknown> | null): boolean => {
+      if (!docData) return false;
+      if (!expectedEmailLower) return true;
+      const docEmail = safeStr(docData.email || docData.userEmail).trim().toLowerCase();
+      return !docEmail || docEmail === expectedEmailLower;
+    };
+
     const emitCanonical = () => {
       if (cancelled || !hasAnySnapshot) return;
-      if (!uRaw && !aRaw && !wRaw && !lwRaw && !authURaw && !authARaw && !authWRaw && !authLwRaw && !emailLwRaw) return;
+      const safeU = docMatchesEmail(uRaw) ? uRaw : null;
+      const safeA = docMatchesEmail(aRaw) ? aRaw : null;
+      const safeW = docMatchesEmail(wRaw) ? wRaw : null;
+      const safeLw = docMatchesEmail(lwRaw) ? lwRaw : null;
+      const safeAuthU = docMatchesEmail(authURaw) ? authURaw : null;
+      const safeAuthA = docMatchesEmail(authARaw) ? authARaw : null;
+      const safeAuthW = docMatchesEmail(authWRaw) ? authWRaw : null;
+      const safeAuthLw = docMatchesEmail(authLwRaw) ? authLwRaw : null;
+      const safeEmailLw = docMatchesEmail(emailLwRaw) ? emailLwRaw : null;
+
+      if (!safeU && !safeA && !safeW && !safeLw && !safeAuthU && !safeAuthA && !safeAuthW && !safeAuthLw && !safeEmailLw) return;
       const { balancePKR: maxBal } = resolveAuthoritativeBalanceFromDocs([
-        uRaw,
-        aRaw,
-        wRaw,
-        lwRaw,
-        authURaw,
-        authARaw,
-        authWRaw,
-        authLwRaw,
-        emailLwRaw,
+        safeU,
+        safeA,
+        safeW,
+        safeLw,
+        safeAuthU,
+        safeAuthA,
+        safeAuthW,
+        safeAuthLw,
+        safeEmailLw,
       ]);
 
       const stored = storage.getUser();
       const backendSess = storage.getBackendAuthSession();
+      const matchingBackend =
+        backendSess &&
+        (!expectedEmailLower ||
+          !backendSess.email ||
+          backendSess.email.trim().toLowerCase() === expectedEmailLower)
+          ? backendSess
+          : null;
+      const matchingStored =
+        stored &&
+        (!expectedEmailLower ||
+          !stored.identifier ||
+          stored.identifier.trim().toLowerCase() === expectedEmailLower)
+          ? stored
+          : null;
       const bestEmail = safeStr(
-        uRaw?.email ||
-          aRaw?.email ||
-          wRaw?.userEmail ||
-          lwRaw?.userEmail ||
-          emailLwRaw?.userEmail ||
-          authURaw?.email ||
-          authARaw?.email ||
-          authWRaw?.userEmail ||
-          firebaseUser?.email ||
-          backendSess?.email ||
-          stored?.identifier
+        firebaseUser?.email ||
+          safeU?.email ||
+          safeA?.email ||
+          safeW?.userEmail ||
+          safeLw?.userEmail ||
+          safeEmailLw?.userEmail ||
+          safeAuthU?.email ||
+          safeAuthA?.email ||
+          safeAuthW?.userEmail ||
+          matchingBackend?.email ||
+          matchingStored?.identifier
       )
         .trim()
         .toLowerCase();
       const bestName = resolveBestRealUserName(
         [
-          uRaw?.name,
-          aRaw?.name,
-          wRaw?.userName,
-          authURaw?.name,
-          authARaw?.name,
+          safeU?.name,
+          safeA?.name,
+          safeW?.userName,
+          safeAuthU?.name,
+          safeAuthA?.name,
           firebaseUser?.displayName,
-          backendSess?.name,
+          matchingBackend?.name,
         ],
         bestEmail
       );
@@ -396,25 +457,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         readActiveAdminRole(adminRoleRaw),
         readActiveAdminRole(authAdminRoleRaw),
         readActiveAdminRole(emailAdminRoleRaw),
-        safeStr(uRaw?.role),
-        safeStr(aRaw?.role),
-        safeStr(authURaw?.role),
-        safeStr(authARaw?.role),
-        uRaw?.isOwner === true || aRaw?.isOwner === true ? 'owner' : undefined,
-        uRaw?.isAdmin === true || aRaw?.isAdmin === true ? 'admin' : undefined,
-        safeStr(backendSess?.role)
+        safeStr(safeU?.role),
+        safeStr(safeA?.role),
+        safeStr(safeAuthU?.role),
+        safeStr(safeAuthA?.role),
+        safeU?.isOwner === true || safeA?.isOwner === true ? 'owner' : undefined,
+        safeU?.isAdmin === true || safeA?.isAdmin === true ? 'admin' : undefined,
+        safeStr(matchingBackend?.role)
       );
-      const bestPhoto = safeStr(uRaw?.photoURL || authURaw?.photoURL || firebaseUser?.photoURL) || undefined;
+      const bestPhoto = safeStr(safeU?.photoURL || safeAuthU?.photoURL || firebaseUser?.photoURL) || undefined;
 
-      const referredBy = safeStr(uRaw?.referredBy || aRaw?.referredBy || wRaw?.referredBy) || undefined;
+      const referredBy = safeStr(safeU?.referredBy || safeA?.referredBy || safeW?.referredBy) || undefined;
       const referredByUid =
-        safeStr(uRaw?.referredByUid || aRaw?.referredByUid || wRaw?.referredByUid) || undefined;
+        safeStr(safeU?.referredByUid || safeA?.referredByUid || safeW?.referredByUid) || undefined;
       const referrerUid =
-        safeStr(uRaw?.referrerUid || aRaw?.referrerUid || wRaw?.referrerUid) || undefined;
+        safeStr(safeU?.referrerUid || safeA?.referrerUid || safeW?.referrerUid) || undefined;
       const referrerCode =
-        safeStr(uRaw?.referrerCode || aRaw?.referrerCode || wRaw?.referrerCode) || undefined;
+        safeStr(safeU?.referrerCode || safeA?.referrerCode || safeW?.referrerCode) || undefined;
       const referralCode =
-        safeStr(uRaw?.referralCode || aRaw?.referralCode || wRaw?.referralCode) ||
+        safeStr(safeU?.referralCode || safeA?.referralCode || safeW?.referralCode) ||
         `BOSS-${targetUid.slice(-6).toUpperCase()}`;
 
       setCanonicalUser(() => ({
@@ -554,10 +615,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
       const authEmailLower = (
-        auth.currentUser?.email ||
         firebaseUser?.email ||
-        storage.getBackendAuthSession()?.email ||
-        storage.getUser()?.identifier ||
+        auth.currentUser?.email ||
+        (!auth.currentUser && !firebaseUser?.uid
+          ? storage.getBackendAuthSession()?.email || storage.getUser()?.identifier
+          : '') ||
         ''
       )
         .trim()
@@ -683,13 +745,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await setPersistence(auth, browserLocalPersistence).catch(() => {});
     const cleanHint = (loginHint || '').trim().toLowerCase();
     const activeProvider = (() => {
-      if (!cleanHint || !cleanHint.includes('@')) return googleProvider;
       const p = new GoogleAuthProvider();
       p.addScope('email');
       p.addScope('profile');
-      p.setCustomParameters({ login_hint: cleanHint });
+      if (cleanHint && cleanHint.includes('@')) {
+        p.setCustomParameters({ login_hint: cleanHint });
+      } else {
+        p.setCustomParameters({ prompt: 'select_account' });
+      }
       return p;
     })();
+    void googleProvider;
 
     // 1. Native Android APK (Capacitor): Native 1-Tap Android Account Picker -> Firebase signInWithCredential
     if (isCapacitorNativeAndroid()) {
@@ -776,6 +842,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOutFirebase = useCallback(async () => {
     resetUserAccountsPermissionCache();
+    clearSharedDocCache();
     clearCanonicalSessionMapping();
     setResolvedCanonicalUid(null);
     setCanonicalUser(null);

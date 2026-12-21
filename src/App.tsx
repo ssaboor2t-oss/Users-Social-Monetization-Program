@@ -38,6 +38,7 @@ import { useEscrowLiveAlerts } from './hooks/useEscrowLiveAlerts';
 import { EarnDashboard } from './components/EarnDashboard';
 import { registerNotificationAudioUnlock } from './utils/notificationSound';
 import { loadSessionString, saveSessionString } from './utils/draftPersistence';
+import { clearSharedDocCache } from './utils/sharedDocSnapshot';
 
 const AuthScreen = lazy(() =>
   import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
@@ -195,7 +196,9 @@ export const App: React.FC = () => {
     sanitizeAppUid(cachedGoogleUser?.userId) ||
     null;
 
-  const [isSessionUnlocked, setIsSessionUnlocked] = useState<boolean>(() => Boolean(initialUid));
+  const [isSessionUnlocked, setIsSessionUnlocked] = useState<boolean>(
+    () => !storage.isSessionLocked() && Boolean(initialUid)
+  );
 
   const [pendingKycData, setPendingKycData] = useState<KycRegistrationData | null>(null);
   const [currentTab, setCurrentTab] = useState<AppTab>(() => {
@@ -245,11 +248,13 @@ export const App: React.FC = () => {
     saveSessionString('boss_show_deposit_modal_v1', showDepositModal ? '1' : null);
   }, [showDepositModal]);
 
-  // Unlock app cleanly once persisted Firebase Auth session restores
+  // Unlock app cleanly once persisted Firebase Auth session restores (unless user soft-locked via Sign Out)
   useEffect(() => {
     if (firebaseUser) {
       setGuestProfile(null);
-      setIsSessionUnlocked(true);
+      if (!storage.isSessionLocked()) {
+        setIsSessionUnlocked(true);
+      }
     }
   }, [firebaseUser]);
 
@@ -291,7 +296,7 @@ export const App: React.FC = () => {
           adminApi.setApiBearerToken(null);
           storage.clearBackendAuthSession();
           setBackendSession(null);
-          if (!isAuthLoading && !firebaseUser) {
+          if (!isAuthLoading && !firebaseUser && !auth.currentUser) {
             setIsSessionUnlocked(false);
           }
         }
@@ -307,6 +312,14 @@ export const App: React.FC = () => {
       u && !u.startsWith('guest_') && !u.includes('@') ? u : null;
 
     if (firebaseUser) {
+      const fbEmailLower = (firebaseUser.email || '').trim().toLowerCase();
+      const matchingBackend =
+        backendSession &&
+        (!fbEmailLower ||
+          !backendSession.email ||
+          backendSession.email.trim().toLowerCase() === fbEmailLower)
+          ? backendSession
+          : null;
       const uid =
         cleanUid(resolvedCanonicalUid) ||
         cleanUid(fsService.resolveActiveCanonicalUid(firebaseUser.uid)) ||
@@ -314,18 +327,29 @@ export const App: React.FC = () => {
       const savedKyc =
         storage.getUserKycProfile(uid) ||
         (uid !== firebaseUser.uid ? storage.getUserKycProfile(firebaseUser.uid) : null);
-      const resolvedEmail = firebaseUser.email || backendSession?.email || '';
-      const canonMatch = canonicalUser && canonicalUser.uid === uid ? canonicalUser : null;
+      const safeKyc =
+        savedKyc && (!fbEmailLower || !savedKyc.email || savedKyc.email.trim().toLowerCase() === fbEmailLower)
+          ? savedKyc
+          : null;
+      const resolvedEmail = firebaseUser.email || matchingBackend?.email || '';
+      const canonMatch =
+        canonicalUser &&
+        canonicalUser.uid === uid &&
+        (!fbEmailLower ||
+          !canonicalUser.email ||
+          canonicalUser.email.trim().toLowerCase() === fbEmailLower)
+          ? canonicalUser
+          : null;
       return {
         uid,
         userId: uid,
         email: resolvedEmail,
         displayName: fsService.resolveBestRealUserName(
-          [canonMatch?.name, savedKyc?.fullName, firebaseUser.displayName, backendSession?.name],
+          [canonMatch?.name, safeKyc?.fullName, firebaseUser.displayName, matchingBackend?.name],
           resolvedEmail
         ),
         bearerToken:
-          backendSession?.token ||
+          matchingBackend?.token ||
           storage.getSavedTokenForUid(uid) ||
           (uid !== firebaseUser.uid ? storage.getSavedTokenForUid(firebaseUser.uid) : null),
         isFirebaseUser: true,
@@ -489,8 +513,11 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [uiToast]);
 
-  // Hooks (passing null userId when guest/demo or unauthenticated)
-  const effectiveUserId = activeSession && !activeSession.isDemoGuest ? activeSession.userId : null;
+  // Hooks (passing null userId when guest/demo, unauthenticated, or locked on AuthScreen)
+  const effectiveUserId =
+    isSessionUnlocked && activeSession && !activeSession.isDemoGuest
+      ? activeSession.userId
+      : null;
 
   const earn = useEarnDashboard({
     userId: effectiveUserId,
@@ -501,10 +528,12 @@ export const App: React.FC = () => {
     canonicalBalancePkr:
       canonicalUser &&
       activeSession &&
-      (canonicalUser.uid === activeSession.uid ||
-        (Boolean(canonicalUser.email) &&
-          Boolean(activeSession.email) &&
-          canonicalUser.email.toLowerCase() === activeSession.email.toLowerCase()))
+      (() => {
+        const cEmail = (canonicalUser.email || '').trim().toLowerCase();
+        const aEmail = (activeSession.email || '').trim().toLowerCase();
+        if (cEmail && aEmail) return cEmail === aEmail;
+        return canonicalUser.uid === activeSession.uid;
+      })()
         ? canonicalUser.balancePKR
         : undefined,
     activeSection:
@@ -698,26 +727,70 @@ export const App: React.FC = () => {
     }
   }, [refreshAllLiveData]);
 
-  const handleSignOut = useCallback(async () => {
-    fsService.clearCanonicalSessionMapping();
-    adminApi.setApiBearerToken(null);
-    storage.clearBackendAuthSession();
-    storage.clearUser();
-    setCanonicalUser(null);
-    setBackendSession(null);
-    setGuestProfile(null);
-    setCachedGoogleUser(null);
-    setIsSessionUnlocked(false);
-    try {
-      await signOutFirebase();
-    } catch {
-      // ignore if not signed into firebase
+  const handleSignOut = useCallback(
+    async (options?: { hardDisconnect?: boolean; deleteAccount?: boolean }) => {
+      const hardDisconnect = Boolean(options?.hardDisconnect);
+      const deleteAccount = Boolean(options?.deleteAccount);
+
+      if (!hardDisconnect) {
+        // Soft lock: keep Gmail / Firebase Auth connected so tapping the saved account card logs straight back in
+        storage.setSessionLocked(true);
+        setIsSessionUnlocked(false);
+        setUiToast('Account locked — Tap your saved account anytime for 1-tap login.');
+        return;
+      }
+
+      clearSharedDocCache();
+      fsService.clearCanonicalSessionMapping();
+      adminApi.setApiBearerToken(null);
+      storage.clearBackendAuthSession(deleteAccount);
+      storage.clearUser();
+      storage.setSessionLocked(false);
+      if (deleteAccount) {
+        storage.clearLastSavedGoogleAccount();
+      }
+      setCanonicalUser(null);
+      setBackendSession(null);
+      setGuestProfile(null);
+      setCachedGoogleUser(null);
+      setIsSessionUnlocked(false);
+      try {
+        await signOutFirebase();
+      } catch {
+        // ignore if not signed into firebase
+      }
+    },
+    [signOutFirebase, setCanonicalUser]
+  );
+
+  const handleQuickResumeSavedAccount = useCallback((): boolean => {
+    const fb = firebaseUser || auth.currentUser;
+    if (!fb || !fb.emailVerified) return false;
+    const savedAcc = storage.getLastSavedGoogleAccount();
+    const fbEmail = (fb.email || '').trim().toLowerCase();
+    const savedEmail = (savedAcc?.email || '').trim().toLowerCase();
+    if (savedEmail && fbEmail && savedEmail !== fbEmail) {
+      return false;
     }
-  }, [signOutFirebase, setCanonicalUser]);
+
+    setAdminBlockedNotice(null);
+    storage.setSessionLocked(false);
+    const savedBackend = storage.getBackendAuthSession();
+    if (
+      savedBackend &&
+      (!savedBackend.email || !fbEmail || savedBackend.email.toLowerCase() === fbEmail)
+    ) {
+      setBackendSession(savedBackend);
+    }
+    setGuestProfile(null);
+    setIsSessionUnlocked(true);
+    return true;
+  }, [firebaseUser]);
 
   // Real-time Admin Block / Suspend auto-logout (<1s)
   const isAccountBlocked = Boolean(
-    activeSession &&
+    isSessionUnlocked &&
+      activeSession &&
       !activeSession.isDemoGuest &&
       (earn.walletState.isSuspended || promote.isSuspended)
   );
@@ -727,7 +800,7 @@ export const App: React.FC = () => {
         `Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`
       );
       setUiToast('Account blocked by Admin — Logging out immediately.');
-      void handleSignOut();
+      void handleSignOut({ hardDisconnect: true });
     } else if (activeSession && !activeSession.isDemoGuest && adminBlockedNotice) {
       setAdminBlockedNotice(null);
     }
@@ -749,19 +822,24 @@ export const App: React.FC = () => {
           deviceId={deviceId}
           blockedNotice={adminBlockedNotice}
           releaseLinks={releaseLinks}
-          onGoogleFirebaseSuccess={({ uid, name, email, kycData, balancePKR, role }) => {
+          onQuickResumeSavedAccount={handleQuickResumeSavedAccount}
+          onGoogleFirebaseSuccess={({ uid, name, email, photoUrl, kycData, balancePKR, role }) => {
             setAdminBlockedNotice(null);
+            storage.setSessionLocked(false);
             if (email) storage.mapEmailToUid(email, uid);
-            storage.saveLastSavedGoogleAccount({ uid, name, email });
+            storage.saveLastSavedGoogleAccount({ uid, name, email, photoUrl });
             fsService.setCanonicalSessionMapping(
               uid,
-              Array.from(new Set([uid, ...(auth.currentUser?.uid ? [auth.currentUser.uid] : [])]))
+              Array.from(new Set([uid, ...(auth.currentUser?.uid ? [auth.currentUser.uid] : [])])),
+              email
             );
             setCanonicalUser((prev) => {
-              const preservedBal =
-                prev?.uid === uid
-                  ? Math.max(prev.balancePKR || 0, prev.walletBalance || 0)
-                  : 0;
+              const prevMatches =
+                prev?.uid === uid &&
+                (!email || !prev.email || prev.email.trim().toLowerCase() === email.trim().toLowerCase());
+              const preservedBal = prevMatches
+                ? Math.max(prev.balancePKR || 0, prev.walletBalance || 0)
+                : 0;
               const mergedBal = Math.max(preservedBal, balancePKR ?? 0);
               return {
                 uid,
@@ -770,7 +848,7 @@ export const App: React.FC = () => {
                 walletBalance: mergedBal,
                 balancePKR: mergedBal,
                 isVerified: true,
-                role: pickHighestAuthorityRole(prev?.uid === uid ? prev.role : undefined, role),
+                role: pickHighestAuthorityRole(prevMatches ? prev.role : undefined, role),
                 referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
               };
             });
@@ -778,8 +856,14 @@ export const App: React.FC = () => {
               setPendingKycData(kycData);
             }
             const savedBackend = storage.getBackendAuthSession();
-            if (savedBackend && (savedBackend.ownerUid === uid || savedBackend.userId === uid)) {
+            if (
+              savedBackend &&
+              (savedBackend.ownerUid === uid || savedBackend.userId === uid) &&
+              (!email || !savedBackend.email || savedBackend.email.trim().toLowerCase() === email.trim().toLowerCase())
+            ) {
               setBackendSession(savedBackend);
+            } else {
+              setBackendSession(null);
             }
             const nextUser: UserProfile = {
               userId: uid,
@@ -1299,7 +1383,10 @@ export const App: React.FC = () => {
               releaseLinks={releaseLinks}
               onCheckUpdates={handleCheckUpdatesManual}
               isCheckingUpdates={isCheckingUpdates}
-              onSignOut={() => void handleSignOut()}
+              onSignOut={() => void handleSignOut({ hardDisconnect: false })}
+              onDeleteAccount={() =>
+                void handleSignOut({ hardDisconnect: true, deleteAccount: true })
+              }
               onNotify={showToast}
             />
           </Suspense>

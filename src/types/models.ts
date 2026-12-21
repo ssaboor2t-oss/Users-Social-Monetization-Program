@@ -2391,7 +2391,28 @@ export interface AuctionWinnerClaimDetails {
   name: string;
   phone: string;
   address: string;
+  email?: string;
   submittedAtMillis?: number;
+  videoUrl?: string;
+  videoType?: 'storage' | 'link';
+  videoCaption?: string;
+  videoUploadedAtMillis?: number;
+}
+
+export interface AuctionWinnerVideo {
+  id: string;
+  auctionId: string;
+  auctionTitle: string;
+  prizeTitle: string;
+  prizeImageUrl?: string;
+  rank: number;
+  winnerUid: string;
+  winnerName: string;
+  winningBidAmount?: number;
+  videoUrl: string;
+  videoType: 'storage' | 'link';
+  caption?: string;
+  createdAtMillis: number;
 }
 
 export interface AuctionPrizeTier {
@@ -2439,6 +2460,7 @@ export interface AuctionItem {
   winnerClaimDetails?: AuctionWinnerClaimDetails;
   vouchersDistributed?: boolean;
   roundNumber?: number;
+  settledAtMillis?: number;
   createdAtMillis: number;
 }
 

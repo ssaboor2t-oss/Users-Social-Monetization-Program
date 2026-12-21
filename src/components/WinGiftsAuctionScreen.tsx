@@ -3,14 +3,18 @@ import {
   AlertTriangle,
   Clock,
   Crown,
+  ExternalLink,
   Flame,
   Gavel,
   Gift,
+  History,
   Loader2,
+  PartyPopper,
   Plus,
   Sparkles,
   Ticket,
   Trophy,
+  Video,
   Wallet,
 } from 'lucide-react';
 import {
@@ -19,10 +23,13 @@ import {
   AuctionMode,
   AuctionPrizeTier,
   AuctionWinnerClaimDetails,
+  AuctionWinnerVideo,
 } from '../types/models';
 import {
   autoSettleAuction,
   fetchMyAuctionWinnerClaim,
+  observeAuctionWinnerVideos,
+  observeCompletedAuctionsHistory,
   observeLiveAuctions,
   observeUserAuctionBids,
   placeAuctionBid,
@@ -32,8 +39,109 @@ import {
 import { formatPkr, formatPkrFixed } from '../utils/crypto';
 import { triggerRealtimeAlert } from '../utils/notificationSound';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
-import { db } from '../firebase';
+import { WinnerAnnouncementModal } from './WinnerAnnouncementModal';
+import { WinnerVideoUploadModal } from './WinnerVideoUploadModal';
+import { auth, db } from '../firebase';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+
+const SEEN_WINNER_POPUPS_KEY = 'boss_seen_winner_popups_v1';
+
+function readSeenWinnerPopupIds(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(SEEN_WINNER_POPUPS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function markSeenWinnerPopupId(id: string): void {
+  try {
+    const set = readSeenWinnerPopupIds();
+    set.add(id);
+    const arr = Array.from(set).slice(-80);
+    window.localStorage.setItem(SEEN_WINNER_POPUPS_KEY, JSON.stringify(arr));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function extractYoutubeEmbedUrl(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const id = u.pathname.replace(/^\//, '').split('/')[0];
+      return id ? `https://www.youtube.com/embed/${encodeURIComponent(id)}` : null;
+    }
+    if (host === 'youtube.com' || host === 'm.youtube.com') {
+      const v = u.searchParams.get('v');
+      if (v) return `https://www.youtube.com/embed/${encodeURIComponent(v)}`;
+      const parts = u.pathname.split('/').filter(Boolean);
+      if ((parts[0] === 'shorts' || parts[0] === 'embed') && parts[1]) {
+        return `https://www.youtube.com/embed/${encodeURIComponent(parts[1])}`;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const WinnerVideoPlayerCard: React.FC<{ video: AuctionWinnerVideo }> = ({ video }) => {
+  const ytEmbed = extractYoutubeEmbedUrl(video.videoUrl);
+  const isDirectVideo =
+    video.videoType === 'storage' ||
+    /\.(mp4|webm|mov|ogg)(\?|$)/i.test(video.videoUrl);
+
+  return (
+    <div className="rounded-xl bg-[#020617] border border-amber-400/35 p-2.5 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-amber-300">
+          <Video className="w-3.5 h-3.5" />
+          Gift Receiving Video ({maskWinnerDisplayName(video.winnerName)})
+        </span>
+        <span className="text-[9px] text-slate-400">
+          {new Date(video.createdAtMillis).toLocaleDateString()}
+        </span>
+      </div>
+      {ytEmbed ? (
+        <div className="relative w-full aspect-video rounded-lg overflow-hidden bg-black border border-white/10">
+          <iframe
+            src={ytEmbed}
+            title={`Gift receiving video by ${video.winnerName}`}
+            className="w-full h-full"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowFullScreen
+          />
+        </div>
+      ) : isDirectVideo ? (
+        <video
+          controls
+          playsInline
+          preload="metadata"
+          src={video.videoUrl}
+          className="w-full max-h-64 rounded-lg bg-black border border-white/10"
+        />
+      ) : (
+        <a
+          href={video.videoUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="w-full py-2 px-3 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/45 text-amber-200 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+        >
+          <ExternalLink className="w-3.5 h-3.5" />
+          Watch Gift Receiving Video
+        </a>
+      )}
+      {video.caption && (
+        <p className="text-[11px] text-slate-200 italic leading-snug">“{video.caption}”</p>
+      )}
+    </div>
+  );
+};
 
 function getMedalBadge(rank: number): string {
   if (rank === 1) return '🥇';
@@ -130,19 +238,25 @@ function getSettledRankedWinners(auction: AuctionItem): AuctionPrizeTier[] {
 const WinnerPrizeClaimForm: React.FC<{
   auction: AuctionItem;
   currentUid: string;
+  currentUserEmail?: string;
   defaultName: string;
   wonRank?: number;
   wonPrizeTitle?: string;
   isPrimaryWinner?: boolean;
   onSubmitted: () => void;
+  onOpenUploadVideo?: () => void;
+  hasUploadedVideo?: boolean;
 }> = ({
   auction,
   currentUid,
+  currentUserEmail,
   defaultName,
   wonRank = 1,
   wonPrizeTitle,
   isPrimaryWinner = false,
   onSubmitted,
+  onOpenUploadVideo,
+  hasUploadedVideo = false,
 }) => {
   const [name, setName] = useState(defaultName);
   const [phone, setPhone] = useState('');
@@ -151,33 +265,49 @@ const WinnerPrizeClaimForm: React.FC<{
   const [err, setErr] = useState<string | null>(null);
   const [fetchedClaim, setFetchedClaim] = useState<AuctionWinnerClaimDetails | null>(null);
 
+  const authUid = auth.currentUser?.uid || '';
   const inlineClaim =
+    (authUid ? auction.winnerClaims?.[authUid] : undefined) ||
     auction.winnerClaims?.[currentUid] ||
     (isPrimaryWinner ? auction.winnerClaimDetails : undefined) ||
     fetchedClaim;
 
   useEffect(() => {
-    if (inlineClaim || !auction.id || !currentUid) return;
+    if (inlineClaim || !auction.id || (!currentUid && !authUid)) return;
     let active = true;
-    void fetchMyAuctionWinnerClaim(auction.id, currentUid).then((res) => {
+    void fetchMyAuctionWinnerClaim(auction.id, authUid || currentUid).then((res) => {
       if (active && res) setFetchedClaim(res);
     });
     return () => {
       active = false;
     };
-  }, [auction.id, currentUid, inlineClaim]);
+  }, [auction.id, currentUid, authUid, inlineClaim]);
 
   if (inlineClaim?.phone) {
     return (
-      <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/50 p-2.5 space-y-1 text-left text-[11px]">
-        <p className="font-black text-emerald-300">
-          🎉 Prize Claim Submitted! ({getOrdinalPrizeLabel(wonRank)} • 24h–48h Delivery)
-        </p>
-        <p className="text-slate-200">
-          <strong className="text-white">{inlineClaim.name}</strong> •{' '}
-          <span className="font-mono">{inlineClaim.phone}</span>
-        </p>
-        <p className="text-slate-300 text-[10px]">{inlineClaim.address}</p>
+      <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/50 p-2.5 space-y-2 text-left text-[11px]">
+        <div className="space-y-0.5">
+          <p className="font-black text-emerald-300">
+            🎉 Prize Claim Submitted! ({getOrdinalPrizeLabel(wonRank)} • 24h–48h Delivery)
+          </p>
+          <p className="text-slate-200">
+            <strong className="text-white">{inlineClaim.name}</strong> •{' '}
+            <span className="font-mono">{inlineClaim.phone}</span>
+          </p>
+          <p className="text-slate-300 text-[10px]">{inlineClaim.address}</p>
+        </div>
+        {onOpenUploadVideo && (
+          <button
+            type="button"
+            onClick={onOpenUploadVideo}
+            className="w-full py-2 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Video className="w-3.5 h-3.5" />
+            {hasUploadedVideo
+              ? 'Update Gift Receiving Video'
+              : 'Gift Receiving Video Upload Karein'}
+          </button>
+        )}
       </div>
     );
   }
@@ -187,13 +317,16 @@ const WinnerPrizeClaimForm: React.FC<{
     setErr(null);
     try {
       const isInWinnerUids = Boolean(
-        auction.winnerUids && auction.winnerUids.includes(currentUid)
+        auction.winnerUids &&
+          ((authUid && auction.winnerUids.includes(authUid)) ||
+            (currentUid && auction.winnerUids.includes(currentUid)))
       );
       await submitAuctionWinnerClaim({
         auctionId: auction.id,
         name,
         phone,
         address,
+        email: currentUserEmail,
         rank: wonRank,
         prizeTitle: wonPrizeTitle || auction.prizeName,
         isPrimaryWinner,
@@ -266,7 +399,7 @@ export interface WinGiftsAuctionScreenProps {
   onNotify: (msg: string) => void;
 }
 
-type FilterTab = 'ALL' | AuctionMode | 'MY_BIDS';
+type FilterTab = 'ALL' | AuctionMode | 'MY_BIDS' | 'WINNERS_HISTORY';
 
 function isAuctionEndedOrComplete(auction?: {
   status?: string;
@@ -339,6 +472,8 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
   onNotify,
 }) => {
   const [auctions, setAuctions] = useState<AuctionItem[]>([]);
+  const [endedHistoryAuctions, setEndedHistoryAuctions] = useState<AuctionItem[]>([]);
+  const [winnerVideos, setWinnerVideos] = useState<AuctionWinnerVideo[]>([]);
   const [myBids, setMyBids] = useState<AuctionBid[]>([]);
   const [filterTab, setFilterTab] = useState<FilterTab>('ALL');
   const [bidInputs, setBidInputs] = useState<Record<string, string>>({});
@@ -348,6 +483,22 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
   const [lowBalanceAuctionId, setLowBalanceAuctionId] = useState<string | null>(null);
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [popupAuction, setPopupAuction] = useState<AuctionItem | null>(null);
+  const [videoUploadTarget, setVideoUploadTarget] = useState<{
+    auction: AuctionItem;
+    rank: number;
+    prizeTitle: string;
+    prizeImageUrl?: string;
+    winnerName: string;
+    winningBidAmount?: number;
+    existingVideo?: AuctionWinnerVideo;
+  } | null>(null);
+
+  const authUid = auth.currentUser?.uid || '';
+  const matchWinnerUid = (candidateUid?: string) => {
+    if (!candidateUid) return false;
+    return (Boolean(currentUid) && candidateUid === currentUid) || (Boolean(authUid) && candidateUid === authUid);
+  };
 
   // Live auction bids map for real-time private bid status badge evaluation
   const [auctionAllBidsMap, setAuctionAllBidsMap] = useState<Record<string, Array<{ bidAmount: number; userId: string }>>>({});
@@ -369,12 +520,16 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
 
   useEffect(() => {
     const unsubAuctions = observeLiveAuctions(setAuctions);
+    const unsubHistory = observeCompletedAuctionsHistory(setEndedHistoryAuctions);
+    const unsubVideos = observeAuctionWinnerVideos(setWinnerVideos);
     const unsubBids =
       isFirebaseUser && currentUid
         ? observeUserAuctionBids(currentUid, setMyBids)
         : () => {};
     return () => {
       unsubAuctions();
+      unsubHistory();
+      unsubVideos();
       unsubBids();
     };
   }, [currentUid, isFirebaseUser]);
@@ -426,9 +581,16 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
       if (!auctionAlertsReadyRef.current) continue;
       if (prevStatus && prevStatus !== 'ENDED' && a.status === 'ENDED') {
         const userWon =
-          (currentUid && (a.winnerUid === currentUid || a.winnerId === currentUid)) ||
-          Boolean(currentUid && a.winnerUids?.includes(currentUid));
+          (a.winnerUid && (a.winnerUid === currentUid || a.winnerUid === authUid)) ||
+          (a.winnerId && (a.winnerId === currentUid || a.winnerId === authUid)) ||
+          Boolean(
+            a.winnerUids &&
+              ((currentUid && a.winnerUids.includes(currentUid)) ||
+                (authUid && a.winnerUids.includes(authUid)))
+          );
         triggerRealtimeAlert('win');
+        markSeenWinnerPopupId(a.id);
+        setPopupAuction(a);
         onNotify(
           userWon
             ? `🏆 Mubarak! Aap "${a.title}" jeet gaye hain — Prize Claim submit karein!`
@@ -436,7 +598,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
         );
       }
     }
-  }, [auctions, currentUid, onNotify]);
+  }, [auctions, currentUid, authUid, onNotify]);
 
   // Fetch auction bids ONLY when live auction bid counts change (zero polling interval to protect free-tier quota)
   const liveAuctionIdsRef = useRef<string[]>([]);
@@ -515,7 +677,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
   );
 
   const visibleAuctions = useMemo(() => {
-    if (filterTab === 'MY_BIDS') return [];
+    if (filterTab === 'MY_BIDS' || filterTab === 'WINNERS_HISTORY') return [];
     const list =
       filterTab === 'ALL' ? auctions : auctions.filter((a) => a.mode === filterTab);
     return [...list].sort((a, b) => {
@@ -531,18 +693,67 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
     return map;
   }, [auctions]);
 
-  const completedAuctions = useMemo(
-    () =>
-      auctions.filter(
-        (a) =>
-          a.status === 'ENDED' &&
-          (a.winnerName ||
-            a.winningBidAmount ||
-            (a.winners && a.winners.length > 0) ||
-            (a.prizes && a.prizes.some((p) => p.winnerName || p.winningBidAmount)))
-      ),
-    [auctions]
-  );
+  const completedAuctions = useMemo(() => {
+    const merged = new Map<string, AuctionItem>();
+    const hasWinner = (a: AuctionItem) =>
+      a.status === 'ENDED' &&
+      Boolean(
+        a.winnerName ||
+          a.winningBidAmount ||
+          (a.winners && a.winners.length > 0) ||
+          (a.prizes && a.prizes.some((p) => p.winnerName || p.winningBidAmount))
+      );
+    for (const a of auctions) {
+      if (hasWinner(a)) merged.set(a.id, a);
+    }
+    for (const a of endedHistoryAuctions) {
+      if (hasWinner(a) && !merged.has(a.id)) merged.set(a.id, a);
+    }
+    return Array.from(merged.values()).sort(
+      (a, b) => (b.settledAtMillis || b.createdAtMillis) - (a.settledAtMillis || a.createdAtMillis)
+    );
+  }, [auctions, endedHistoryAuctions]);
+
+  const videosByAuction = useMemo(() => {
+    const map = new Map<string, AuctionWinnerVideo[]>();
+    for (const v of winnerVideos) {
+      const existing = map.get(v.auctionId) || [];
+      existing.push(v);
+      map.set(v.auctionId, existing);
+    }
+    return map;
+  }, [winnerVideos]);
+
+  // Show the big attractive Winner Announcement Popup once per unseen ended auction (prioritizing user's own win)
+  const autoPopupCheckedRef = useRef(false);
+  useEffect(() => {
+    if (autoPopupCheckedRef.current || completedAuctions.length === 0 || popupAuction) return;
+    const seenIds = readSeenWinnerPopupIds();
+    const unseen = completedAuctions.filter((a) => !seenIds.has(a.id));
+    if (unseen.length === 0) {
+      autoPopupCheckedRef.current = true;
+      return;
+    }
+    const myWinUnseen = unseen.find((a) => {
+      const ranked = getSettledRankedWinners(a);
+      return (
+        (a.winnerUid && (a.winnerUid === currentUid || a.winnerUid === authUid)) ||
+        (a.winnerId && (a.winnerId === currentUid || a.winnerId === authUid)) ||
+        ranked.some(
+          (w) =>
+            (w.winnerUid && (w.winnerUid === currentUid || w.winnerUid === authUid)) ||
+            (w.winnerId && (w.winnerId === currentUid || w.winnerId === authUid))
+        )
+      );
+    });
+    const pick = myWinUnseen || unseen[0];
+    if (pick) {
+      autoPopupCheckedRef.current = true;
+      markSeenWinnerPopupId(pick.id);
+      setPopupAuction(pick);
+      triggerRealtimeAlert('win');
+    }
+  }, [completedAuctions, currentUid, authUid, popupAuction]);
 
   const handleIntegerInputChange = (auctionId: string, raw: string) => {
     const digitsOnly = raw.replace(/[^0-9]/g, '');
@@ -875,6 +1086,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
               label: `Auction 3 (${auctions.filter((a) => a.mode === 'WEEKLY_MEGA').length})`,
             },
             { id: 'MY_BIDS' as const, label: `Meri Bids (${myBids.length})` },
+            { id: 'WINNERS_HISTORY' as const, label: `🏆 Winners (${completedAuctions.length})` },
           ] as const
         ).map((tab) => {
           const active = filterTab === tab.id;
@@ -966,6 +1178,181 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
             </div>
           )}
         </section>
+      ) : filterTab === 'WINNERS_HISTORY' ? (
+        <section className="space-y-3">
+          <div className="rounded-xl bg-gradient-to-r from-[#2b1e06] via-[#0B1221] to-[#020617] border border-amber-400/40 p-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-black text-white flex items-center gap-1.5">
+                <History className="w-4 h-4 text-amber-300" />
+                Auction Winners History ({completedAuctions.length})
+              </h3>
+              <p className="text-[11px] text-slate-300">
+                Sab verified winners, delivery details &amp; gift receiving videos ({winnerVideos.length} videos uploaded)
+              </p>
+            </div>
+            <span className="text-[10px] font-extrabold px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-emerald-300">
+              100% Verified Proofs
+            </span>
+          </div>
+
+          {completedAuctions.length === 0 ? (
+            <div className="rounded-xl bg-[#0B1221] border border-white/[0.08] p-6 text-center space-y-2">
+              <Trophy className="w-8 h-8 text-amber-400/70 mx-auto" />
+              <p className="text-sm font-bold text-white">Abhi Koi Winner History Nahi Hai</p>
+              <p className="text-[11px] text-slate-400">
+                Jaise hi koi auction complete hogi, uske winners aur gift receiving videos yahan show honge!
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {completedAuctions.map((item) => {
+                const rankedWinners = getSettledRankedWinners(item);
+                const myWonTier = rankedWinners.find(
+                  (w) => matchWinnerUid(w.winnerUid) || matchWinnerUid(w.winnerId)
+                );
+                const isPrimaryWinner = Boolean(
+                  matchWinnerUid(item.winnerId) || matchWinnerUid(item.winnerUid)
+                );
+                const isUserWinner = Boolean(isPrimaryWinner || myWonTier);
+                const itemVideos = videosByAuction.get(item.id) || [];
+                const myUploadedVideo = itemVideos.find((v) => matchWinnerUid(v.winnerUid));
+                const settledDate = item.settledAtMillis || item.createdAtMillis;
+
+                const openUpload = () =>
+                  setVideoUploadTarget({
+                    auction: item,
+                    rank: myWonTier?.rank || 1,
+                    prizeTitle: myWonTier?.title || myWonTier?.prizeName || item.prizeName,
+                    prizeImageUrl: myWonTier?.imageUrl || item.imageUrl,
+                    winnerName: myWonTier?.winnerName || item.winnerName || currentUserName,
+                    winningBidAmount: myWonTier?.winningBidAmount ?? item.winningBidAmount,
+                    existingVideo: myUploadedVideo,
+                  });
+
+                return (
+                  <div
+                    key={`hist_${item.id}`}
+                    className={`rounded-2xl bg-[#0B1221] border p-3.5 space-y-3 shadow-lg ${
+                      isUserWinner ? 'border-emerald-400/60' : 'border-amber-400/30'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="w-16 h-16 rounded-xl bg-slate-950 border border-white/10 p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
+                        {item.imageUrl ? (
+                          <img
+                            src={item.imageUrl}
+                            alt={item.title}
+                            className="max-h-full max-w-full object-contain"
+                          />
+                        ) : (
+                          <Trophy className="w-7 h-7 text-amber-400" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/35">
+                            {isUserWinner ? '🎉 Aap Winner Hain!' : 'Settled'}
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            {new Date(settledDate).toLocaleDateString()}
+                          </span>
+                        </div>
+                        <h4 className="text-sm font-black text-white leading-snug">
+                          {item.title}
+                        </h4>
+                        <p className="text-[11px] text-amber-300 font-mono font-bold">
+                          {item.prizeValuePKR > 0 ? formatPkr(item.prizeValuePKR) : item.prizeName}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPopupAuction(item)}
+                        className="shrink-0 px-2.5 py-1.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/45 text-amber-200 text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <PartyPopper className="w-3.5 h-3.5" />
+                        Popup
+                      </button>
+                    </div>
+
+                    {/* Ranked Winners List */}
+                    <div className="space-y-1.5">
+                      {rankedWinners.length > 0 ? (
+                        rankedWinners.map((w) => (
+                          <div
+                            key={`hist_${item.id}_w_${w.rank}`}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-[#020617] border border-white/[0.08] px-2.5 py-2"
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              <span className="text-base shrink-0">{getMedalBadge(w.rank)}</span>
+                              <div className="min-w-0">
+                                <p className="text-xs font-black text-white truncate">
+                                  {w.winnerName || 'Boss Winner'}
+                                </p>
+                                <p className="text-[10px] text-slate-400 truncate">
+                                  {getOrdinalPrizeLabel(w.rank)} • {w.title || w.prizeName || item.prizeName}
+                                </p>
+                              </div>
+                            </div>
+                            {w.winningBidAmount ? (
+                              <span className="shrink-0 font-mono text-xs font-black text-emerald-300 bg-emerald-500/15 border border-emerald-400/35 px-2 py-0.5 rounded-md tabular-nums">
+                                #{w.winningBidAmount}
+                              </span>
+                            ) : null}
+                          </div>
+                        ))
+                      ) : (
+                        <div className="rounded-xl bg-[#020617] border border-white/[0.08] px-3 py-2 text-xs text-amber-200 font-bold">
+                          🥇 {item.winnerName || 'Winner'} {item.winningBidAmount ? `• #${item.winningBidAmount}` : ''}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Uploaded Gift Receiving Videos */}
+                    {itemVideos.length > 0 && (
+                      <div className="space-y-2">
+                        {itemVideos.map((vid) => (
+                          <WinnerVideoPlayerCard key={vid.id} video={vid} />
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Winner Claim & Video Upload Actions for Current User */}
+                    {isUserWinner && (
+                      <div className="space-y-2 pt-1 border-t border-white/[0.08]">
+                        <WinnerPrizeClaimForm
+                          auction={item}
+                          currentUid={currentUid}
+                          currentUserEmail={currentUserEmail}
+                          defaultName={currentUserName}
+                          wonRank={myWonTier?.rank || 1}
+                          wonPrizeTitle={myWonTier?.title || myWonTier?.prizeName || item.prizeName}
+                          isPrimaryWinner={isPrimaryWinner}
+                          hasUploadedVideo={Boolean(myUploadedVideo)}
+                          onOpenUploadVideo={openUpload}
+                          onSubmitted={() =>
+                            onNotify('🎉 Mubarak ho! Aapki Prize Claim details Admin ko bhej di gayi hain (24h–48h delivery).')
+                          }
+                        />
+                        {!item.winnerClaims?.[authUid || currentUid]?.phone && (
+                          <button
+                            type="button"
+                            onClick={openUpload}
+                            className="w-full py-2 px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/45 text-amber-200 text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Video className="w-3.5 h-3.5" />
+                            {myUploadedVideo
+                              ? 'Update Gift Receiving Video'
+                              : 'Gift Mil Gaya? Receiving Video Upload Karein'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       ) : visibleAuctions.length === 0 ? (
         <section className="rounded-xl bg-[#0B1221] border border-white/[0.08] p-4 text-center space-y-2 shadow-lg">
           <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-amber-400/15 border border-amber-400/35 text-amber-300">
@@ -1017,14 +1404,14 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
             const winnerSlots = getAuctionWinnerCount(auction);
             const settledWinners = getSettledRankedWinners(auction);
             const myWonTier = settledWinners.find(
-              (w) => currentUid && (w.winnerUid === currentUid || w.winnerId === currentUid)
+              (w) => matchWinnerUid(w.winnerUid) || matchWinnerUid(w.winnerId)
             );
             const isPrimaryWinner = Boolean(
-              currentUid &&
-                ((auction.winnerId && auction.winnerId === currentUid) ||
-                  (auction.winnerUid && auction.winnerUid === currentUid))
+              matchWinnerUid(auction.winnerId) || matchWinnerUid(auction.winnerUid)
             );
             const isCurrentUserWinner = Boolean(isPrimaryWinner || myWonTier);
+            const cardVideos = videosByAuction.get(auction.id) || [];
+            const myCardVideo = cardVideos.find((v) => matchWinnerUid(v.winnerUid));
             const bidVal = bidInputs[auction.id] ?? '';
             const comboVals = comboInputs[auction.id] ?? ['', '', ''];
             const cardErr = cardErrors[auction.id];
@@ -1298,10 +1685,19 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
                 <div className="p-3 border-t border-white/[0.08] bg-[#070D19]/75 space-y-2.5">
                   {auction.status === 'ENDED' && (settledWinners.length > 0 || isCurrentUserWinner) ? (
                     <div className="space-y-2">
-                      <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/40 p-2.5 space-y-1.5">
-                        <p className="text-[10px] font-extrabold uppercase text-emerald-300 text-center">
-                          🏆 {settledWinners.length > 1 ? `Winners Announced (${settledWinners.length})` : 'Winner Announced'}
-                        </p>
+                      <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/40 p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[10px] font-extrabold uppercase text-emerald-300">
+                            🏆 {settledWinners.length > 1 ? `Winners Announced (${settledWinners.length})` : 'Winner Announced'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setPopupAuction(auction)}
+                            className="text-[10px] font-black text-amber-200 hover:text-amber-100 bg-amber-400/15 border border-amber-400/40 px-2 py-0.5 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <PartyPopper className="w-3 h-3" /> Popup
+                          </button>
+                        </div>
                         {settledWinners.length > 0 ? (
                           <div className="space-y-1">
                             {settledWinners.map((w) => (
@@ -1326,14 +1722,30 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
                           </p>
                         )}
                       </div>
+                      {cardVideos.length > 0 && (
+                        <WinnerVideoPlayerCard video={cardVideos[0]} />
+                      )}
                       {isCurrentUserWinner && (
                         <WinnerPrizeClaimForm
                           auction={auction}
                           currentUid={currentUid}
+                          currentUserEmail={currentUserEmail}
                           defaultName={currentUserName}
                           wonRank={myWonTier?.rank || 1}
                           wonPrizeTitle={myWonTier?.title || myWonTier?.prizeName || auction.prizeName}
                           isPrimaryWinner={isPrimaryWinner}
+                          hasUploadedVideo={Boolean(myCardVideo)}
+                          onOpenUploadVideo={() =>
+                            setVideoUploadTarget({
+                              auction,
+                              rank: myWonTier?.rank || 1,
+                              prizeTitle: myWonTier?.title || myWonTier?.prizeName || auction.prizeName,
+                              prizeImageUrl: myWonTier?.imageUrl || auction.imageUrl,
+                              winnerName: myWonTier?.winnerName || auction.winnerName || currentUserName,
+                              winningBidAmount: myWonTier?.winningBidAmount ?? auction.winningBidAmount,
+                              existingVideo: myCardVideo,
+                            })
+                          }
                           onSubmitted={() =>
                             onNotify('🎉 Mubarak ho! Aapki Prize Claim details Admin ko bhej di gayi hain (24h–48h delivery).')
                           }
@@ -1344,10 +1756,23 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
                     <WinnerPrizeClaimForm
                       auction={auction}
                       currentUid={currentUid}
+                      currentUserEmail={currentUserEmail}
                       defaultName={currentUserName}
                       wonRank={myWonTier?.rank || 1}
                       wonPrizeTitle={myWonTier?.title || myWonTier?.prizeName || auction.prizeName}
                       isPrimaryWinner={isPrimaryWinner}
+                      hasUploadedVideo={Boolean(myCardVideo)}
+                      onOpenUploadVideo={() =>
+                        setVideoUploadTarget({
+                          auction,
+                          rank: myWonTier?.rank || 1,
+                          prizeTitle: myWonTier?.title || myWonTier?.prizeName || auction.prizeName,
+                          prizeImageUrl: myWonTier?.imageUrl || auction.imageUrl,
+                          winnerName: myWonTier?.winnerName || auction.winnerName || currentUserName,
+                          winningBidAmount: myWonTier?.winningBidAmount ?? auction.winningBidAmount,
+                          existingVideo: myCardVideo,
+                        })
+                      }
                       onSubmitted={() =>
                         onNotify('🎉 Mubarak ho! Aapki Prize Claim details Admin ko bhej di gayi hain (24h–48h delivery).')
                       }
@@ -1527,22 +1952,31 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
       )}
 
       {/* RECENT WINNERS PROOF WALL (Completed Auctions Showcase Strip — Displays ALL Ranked Winners) */}
-      {completedAuctions.length > 0 && (
+      {completedAuctions.length > 0 && filterTab !== 'WINNERS_HISTORY' && (
         <section className="mt-4 rounded-2xl bg-[#0B1221] border border-amber-400/30 p-3.5 space-y-2.5 shadow-xl">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs sm:text-sm font-extrabold text-white flex items-center gap-1.5">
               <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
               Recent Winners Proof Wall ({completedAuctions.length})
             </h3>
-            <span className="text-[10px] text-amber-300 font-bold">100% Verified Settlements</span>
+            <button
+              type="button"
+              onClick={() => setFilterTab('WINNERS_HISTORY')}
+              className="text-[11px] text-amber-300 hover:text-amber-200 font-extrabold cursor-pointer"
+            >
+              View Full Winners History →
+            </button>
           </div>
           <div data-drag-scroll="x" className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
             {completedAuctions.map((item) => {
               const rankedWinners = getSettledRankedWinners(item);
+              const vidCount = (videosByAuction.get(item.id) || []).length;
               return (
-                <div
+                <button
+                  type="button"
                   key={item.id}
-                  className="shrink-0 w-72 rounded-xl bg-[#020617] border border-amber-400/25 p-3 space-y-2 shadow-md flex flex-col justify-between"
+                  onClick={() => setPopupAuction(item)}
+                  className="shrink-0 w-72 text-left rounded-xl bg-[#020617] border border-amber-400/25 hover:border-amber-300/60 p-3 space-y-2 shadow-md flex flex-col justify-between cursor-pointer transition"
                 >
                   <div className="flex items-center gap-2.5">
                     <div className="w-11 h-11 rounded-lg bg-slate-950 border border-white/10 overflow-hidden shrink-0 flex items-center justify-center p-1">
@@ -1553,9 +1987,16 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 uppercase">
-                        {rankedWinners.length > 1 ? `${rankedWinners.length} Winners` : 'Won Prize'}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 uppercase">
+                          {rankedWinners.length > 1 ? `${rankedWinners.length} Winners` : 'Won Prize'}
+                        </span>
+                        {vidCount > 0 && (
+                          <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-200 inline-flex items-center gap-0.5">
+                            <Video className="w-2.5 h-2.5" /> {vidCount}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs font-extrabold text-white truncate mt-0.5">{item.title}</p>
                     </div>
                   </div>
@@ -1598,11 +2039,72 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
                       <span className="font-mono text-amber-300">#{item.winningBidAmount || 'N/A'}</span>
                     </p>
                   )}
-                </div>
+                </button>
               );
             })}
           </div>
         </section>
+      )}
+
+      {/* BIG ATTRACTIVE WINNER ANNOUNCEMENT POPUP */}
+      {popupAuction && (() => {
+        const ranked = getSettledRankedWinners(popupAuction);
+        const myWonTier = ranked.find(
+          (w) => matchWinnerUid(w.winnerUid) || matchWinnerUid(w.winnerId)
+        );
+        const isPrimaryWinner = Boolean(
+          matchWinnerUid(popupAuction.winnerId) || matchWinnerUid(popupAuction.winnerUid)
+        );
+        const isUserWinner = Boolean(isPrimaryWinner || myWonTier);
+        const claim =
+          (authUid ? popupAuction.winnerClaims?.[authUid] : undefined) ||
+          popupAuction.winnerClaims?.[currentUid] ||
+          (isPrimaryWinner ? popupAuction.winnerClaimDetails : undefined);
+        const popupVideos = videosByAuction.get(popupAuction.id) || [];
+        const myPopupVideo = popupVideos.find((v) => matchWinnerUid(v.winnerUid));
+        return (
+          <WinnerAnnouncementModal
+            auction={popupAuction}
+            rankedWinners={ranked}
+            isCurrentUserWinner={isUserWinner}
+            hasSubmittedClaim={Boolean(claim?.phone)}
+            hasUploadedVideo={Boolean(myPopupVideo)}
+            myWonTier={myWonTier}
+            onClose={() => setPopupAuction(null)}
+            onOpenClaimDetails={() => setFilterTab('WINNERS_HISTORY')}
+            onOpenUploadVideo={() =>
+              setVideoUploadTarget({
+                auction: popupAuction,
+                rank: myWonTier?.rank || 1,
+                prizeTitle: myWonTier?.title || myWonTier?.prizeName || popupAuction.prizeName,
+                prizeImageUrl: myWonTier?.imageUrl || popupAuction.imageUrl,
+                winnerName: myWonTier?.winnerName || popupAuction.winnerName || currentUserName,
+                winningBidAmount: myWonTier?.winningBidAmount ?? popupAuction.winningBidAmount,
+                existingVideo: myPopupVideo,
+              })
+            }
+            onOpenWinnersHistory={() => setFilterTab('WINNERS_HISTORY')}
+          />
+        );
+      })()}
+
+      {/* WINNER GIFT RECEIVING VIDEO UPLOAD MODAL */}
+      {videoUploadTarget && (
+        <WinnerVideoUploadModal
+          auction={videoUploadTarget.auction}
+          rank={videoUploadTarget.rank}
+          prizeTitle={videoUploadTarget.prizeTitle}
+          prizeImageUrl={videoUploadTarget.prizeImageUrl}
+          winnerName={videoUploadTarget.winnerName}
+          winningBidAmount={videoUploadTarget.winningBidAmount}
+          existingVideoUrl={videoUploadTarget.existingVideo?.videoUrl}
+          existingCaption={videoUploadTarget.existingVideo?.caption}
+          onClose={() => setVideoUploadTarget(null)}
+          onUploaded={() => {
+            onNotify('🎉 Gift receiving video upload ho gayi hai! Ab yeh Winners History mein show hogi.');
+            setFilterTab('WINNERS_HISTORY');
+          }}
+        />
       )}
     </div>
   );

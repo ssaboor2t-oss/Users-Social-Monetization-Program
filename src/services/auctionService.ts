@@ -13,9 +13,11 @@ import {
   Unsubscribe,
   where,
 } from 'firebase/firestore';
+import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
 import {
   auth,
   db,
+  storage,
   safeSetDoc as setDoc,
   safeUpdateDoc as updateDoc,
   safeWriteBatch as writeBatch,
@@ -27,6 +29,7 @@ import {
   AuctionPrizeTier,
   AuctionStatus,
   AuctionWinnerClaimDetails,
+  AuctionWinnerVideo,
   DEFAULT_AUCTION_BID_FEE_PKR,
   WalletDeposit,
   WalletDepositStatus,
@@ -62,7 +65,18 @@ function normalizeAuctionMode(raw: unknown): AuctionMode {
 function normalizeAuctionStatus(raw: unknown): AuctionStatus {
   const s = safeStr(raw).trim().toUpperCase();
   if (s === 'UPCOMING' || s === 'SCHEDULED') return 'UPCOMING';
-  if (s === 'ENDED' || s === 'CLOSED' || s === 'COMPLETED' || s === 'SETTLED') return 'ENDED';
+  if (
+    s === 'ENDED' ||
+    s === 'CLOSED' ||
+    s === 'COMPLETED' ||
+    s === 'COMPLETE' ||
+    s === 'SETTLED' ||
+    s === 'WINNER_ANNOUNCED' ||
+    s === 'FINISHED' ||
+    s === 'ARCHIVED'
+  ) {
+    return 'ENDED';
+  }
   if (s === 'CANCELLED' || s === 'CANCELED') return 'CANCELLED';
   return 'LIVE';
 }
@@ -261,12 +275,27 @@ function parseClaimDetails(raw: unknown): AuctionWinnerClaimDetails | undefined 
   const phone = safeStr(obj.phone);
   const name = safeStr(obj.name);
   const address = safeStr(obj.address);
-  if (!phone && !name && !address) return undefined;
+  const videoUrlRaw = safeStr(obj.videoUrl || obj.receivingVideoUrl).trim();
+  const videoUrl = videoUrlRaw && /^https?:\/\//i.test(videoUrlRaw) ? videoUrlRaw : undefined;
+  if (!phone && !name && !address && !videoUrl) return undefined;
+  const rawType = safeStr(obj.videoType).toLowerCase();
   return {
     name,
     phone,
     address,
+    email: typeof obj.email === 'string' && obj.email.trim() ? obj.email.trim() : undefined,
     submittedAtMillis: obj.submittedAt ? toMillis(obj.submittedAt) : undefined,
+    videoUrl,
+    videoType: rawType === 'storage' || rawType === 'link' ? rawType : videoUrl ? 'link' : undefined,
+    videoCaption:
+      typeof obj.videoCaption === 'string' && obj.videoCaption.trim()
+        ? obj.videoCaption.trim()
+        : undefined,
+    videoUploadedAtMillis: obj.videoUploadedAt
+      ? toMillis(obj.videoUploadedAt)
+      : obj.receivingVideoUploadedAt
+        ? toMillis(obj.receivingVideoUploadedAt)
+        : undefined,
   };
 }
 
@@ -319,128 +348,221 @@ function parsePrizeTiers(rawList: unknown): AuctionPrizeTier[] | undefined {
   return tiers.sort((a, b) => a.rank - b.rank);
 }
 
+function mapAuctionDoc(id: string, raw: Record<string, unknown>): AuctionItem {
+  const mode = normalizeAuctionMode(raw.mode ?? raw.auctionMode ?? raw.type);
+  const defaultFee = DEFAULT_AUCTION_BID_FEE_PKR[mode];
+  const minBid = Math.max(1, Math.floor(safeNum(raw.minBidNumber, 1)));
+  const maxBid = Math.max(minBid, Math.floor(safeNum(raw.maxBidNumber, 500)));
+  const endsAtMillis = raw.endsAt
+    ? toMillis(raw.endsAt, 0) || undefined
+    : raw.endTime
+      ? toMillis(raw.endTime, 0) || undefined
+      : undefined;
+  const prizes = parsePrizeTiers(raw.prizes);
+  const winners = parsePrizeTiers(raw.winners);
+
+  const rawDiscount = raw.comboPackDiscountPercent;
+  const parsedDiscount =
+    typeof rawDiscount === 'number' && Number.isFinite(rawDiscount)
+      ? rawDiscount
+      : typeof rawDiscount === 'string' &&
+          rawDiscount.trim() !== '' &&
+          Number.isFinite(Number(rawDiscount))
+        ? Number(rawDiscount)
+        : 15;
+  const comboPackDiscountPercent = Math.min(90, Math.max(0, Math.round(parsedDiscount * 100) / 100));
+
+  const winnerClaims: Record<string, AuctionWinnerClaimDetails> | undefined =
+    raw.winnerClaims && typeof raw.winnerClaims === 'object'
+      ? Object.entries(raw.winnerClaims as Record<string, unknown>).reduce<
+          Record<string, AuctionWinnerClaimDetails>
+        >((acc, [k, v]) => {
+          const parsed = parseClaimDetails(v);
+          if (parsed) acc[k] = parsed;
+          return acc;
+        }, {})
+      : undefined;
+
+  const winnerUids = Array.isArray(raw.winnerUids)
+    ? raw.winnerUids.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+    : undefined;
+
+  const inferredWinnerCount = Math.max(
+    1,
+    Math.min(
+      10,
+      Math.floor(safeNum(raw.winnerCount, prizes?.length || winners?.length || 1))
+    )
+  );
+
+  const settledAtMillis = raw.settledAt
+    ? toMillis(raw.settledAt, 0) || undefined
+    : raw.updatedAt && normalizeAuctionStatus(raw.status) === 'ENDED'
+      ? toMillis(raw.updatedAt, 0) || undefined
+      : undefined;
+
+  return {
+    id,
+    title: safeStr(raw.title, 'Boss Social Gift Auction'),
+    description: safeStr(raw.description),
+    prizeName: safeStr(raw.prizeName, safeStr(raw.title, 'Mystery Gift')),
+    prizeValuePKR: Math.max(0, safeNum(raw.prizeValuePKR, 0)),
+    imageUrl:
+      typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
+        ? raw.imageUrl.trim()
+        : typeof raw.prizeImageUrl === 'string' && raw.prizeImageUrl.trim()
+          ? raw.prizeImageUrl.trim()
+          : undefined,
+    prizes,
+    winners,
+    winnerCount: inferredWinnerCount,
+    winnerUids,
+    winnerClaims,
+    comboPackDiscountPercent,
+    mode,
+    status: normalizeAuctionStatus(raw.status),
+    entryFeePKR: Math.max(0, safeNum(raw.entryFeePKR, 0)),
+    bidFeePKR: Math.max(1, safeNum(raw.bidFeePKR, defaultFee)),
+    minBidNumber: minBid,
+    maxBidNumber: maxBid,
+    totalBids: Math.max(
+      0,
+      Math.floor(
+        Math.max(
+          safeNum(raw.totalBids, 0),
+          safeNum(raw.exactBids, 0),
+          safeNum(raw.totalBidsCount, 0)
+        )
+      )
+    ),
+    targetBidCount:
+      raw.targetBidCount !== undefined && safeNum(raw.targetBidCount, 0) > 0
+        ? Math.floor(safeNum(raw.targetBidCount, 0))
+        : undefined,
+    endsAtMillis,
+    lastBidderName: typeof raw.lastBidderName === 'string' ? raw.lastBidderName : undefined,
+    lastBidderUid: typeof raw.lastBidderUid === 'string' ? raw.lastBidderUid : undefined,
+    lastBidAmount:
+      typeof raw.lastBidAmount === 'number' && Number.isFinite(raw.lastBidAmount)
+        ? Math.floor(raw.lastBidAmount)
+        : typeof raw.highestBidNumber === 'number' && Number.isFinite(raw.highestBidNumber)
+          ? Math.floor(raw.highestBidNumber)
+          : undefined,
+    winnerName: typeof raw.winnerName === 'string' ? raw.winnerName : undefined,
+    winnerId:
+      typeof raw.winnerId === 'string' && raw.winnerId.trim()
+        ? raw.winnerId.trim()
+        : typeof raw.winnerUid === 'string' && raw.winnerUid.trim()
+          ? raw.winnerUid.trim()
+          : undefined,
+    winnerUid:
+      typeof raw.winnerUid === 'string' && raw.winnerUid.trim()
+        ? raw.winnerUid.trim()
+        : typeof raw.winnerId === 'string' && raw.winnerId.trim()
+          ? raw.winnerId.trim()
+          : undefined,
+    winningBidAmount:
+      typeof raw.winningBidAmount === 'number' ? Math.floor(raw.winningBidAmount) : undefined,
+    winnerClaimDetails: parseClaimDetails(raw.winnerClaimDetails),
+    vouchersDistributed: Boolean(raw.vouchersDistributed),
+    roundNumber: Math.max(1, Math.floor(safeNum(raw.roundNumber, 1))),
+    settledAtMillis,
+    createdAtMillis: toMillis(raw.createdAt),
+  };
+}
+
 export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): Unsubscribe {
-  const q = query(collection(db, 'auctions'), orderBy('createdAt', 'desc'), limit(25));
+  const q = query(collection(db, 'auctions'), orderBy('createdAt', 'desc'), limit(40));
   return onSnapshot(
     q,
     (snap) => {
-      const mapped: AuctionItem[] = snap.docs.map((d) => {
-        const raw = d.data();
-        const mode = normalizeAuctionMode(raw.mode ?? raw.auctionMode ?? raw.type);
-        const defaultFee = DEFAULT_AUCTION_BID_FEE_PKR[mode];
-        const minBid = Math.max(1, Math.floor(safeNum(raw.minBidNumber, 1)));
-        const maxBid = Math.max(minBid, Math.floor(safeNum(raw.maxBidNumber, 500)));
-        const endsAtMillis = raw.endsAt
-          ? toMillis(raw.endsAt, 0) || undefined
-          : raw.endTime
-            ? toMillis(raw.endTime, 0) || undefined
-            : undefined;
-        const prizes = parsePrizeTiers(raw.prizes);
-        const winners = parsePrizeTiers(raw.winners);
+      onData(snap.docs.map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>)));
+    },
+    () => {
+      onData([]);
+    }
+  );
+}
 
-        const rawDiscount = raw.comboPackDiscountPercent;
-        const parsedDiscount =
-          typeof rawDiscount === 'number' && Number.isFinite(rawDiscount)
-            ? rawDiscount
-            : typeof rawDiscount === 'string' &&
-                rawDiscount.trim() !== '' &&
-                Number.isFinite(Number(rawDiscount))
-              ? Number(rawDiscount)
-              : 15;
-        const comboPackDiscountPercent = Math.min(90, Math.max(0, Math.round(parsedDiscount * 100) / 100));
+const COMPLETED_AUCTION_STATUSES = [
+  'ENDED',
+  'ended',
+  'CLOSED',
+  'closed',
+  'COMPLETED',
+  'completed',
+  'SETTLED',
+  'settled',
+  'WINNER_ANNOUNCED',
+  'FINISHED',
+];
 
-        const winnerClaims: Record<string, AuctionWinnerClaimDetails> | undefined =
-          raw.winnerClaims && typeof raw.winnerClaims === 'object'
-            ? Object.entries(raw.winnerClaims as Record<string, unknown>).reduce<
-                Record<string, AuctionWinnerClaimDetails>
-              >((acc, [k, v]) => {
-                const parsed = parseClaimDetails(v);
-                if (parsed) acc[k] = parsed;
-                return acc;
-              }, {})
-            : undefined;
-
-        const winnerUids = Array.isArray(raw.winnerUids)
-          ? raw.winnerUids.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
-          : undefined;
-
-        const inferredWinnerCount = Math.max(
-          1,
-          Math.min(
-            10,
-            Math.floor(safeNum(raw.winnerCount, prizes?.length || winners?.length || 1))
-          )
+export function observeCompletedAuctionsHistory(
+  onData: (auctions: AuctionItem[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'auctions'),
+    where('status', 'in', COMPLETED_AUCTION_STATUSES),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapAuctionDoc(d.id, d.data() as Record<string, unknown>))
+        .sort(
+          (a, b) =>
+            (b.settledAtMillis || b.createdAtMillis) - (a.settledAtMillis || a.createdAtMillis)
         );
+      onData(items);
+    },
+    () => {
+      onData([]);
+    }
+  );
+}
 
-        return {
-          id: d.id,
-          title: safeStr(raw.title, 'Boss Social Gift Auction'),
-          description: safeStr(raw.description),
-          prizeName: safeStr(raw.prizeName, safeStr(raw.title, 'Mystery Gift')),
-          prizeValuePKR: Math.max(0, safeNum(raw.prizeValuePKR, 0)),
-          imageUrl:
-            typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
-              ? raw.imageUrl.trim()
-              : typeof raw.prizeImageUrl === 'string' && raw.prizeImageUrl.trim()
+export function observeAuctionWinnerVideos(
+  onData: (videos: AuctionWinnerVideo[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'auctionWinnerVideos'), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const videos: AuctionWinnerVideo[] = snap.docs
+        .map((d) => {
+          const raw = d.data() as Record<string, unknown>;
+          const videoUrl = safeStr(raw.videoUrl).trim();
+          if (!videoUrl || !/^https?:\/\//i.test(videoUrl)) return null;
+          const rawType = safeStr(raw.videoType).toLowerCase();
+          return {
+            id: d.id,
+            auctionId: safeStr(raw.auctionId),
+            auctionTitle: safeStr(raw.auctionTitle, 'Auction Prize'),
+            prizeTitle: safeStr(raw.prizeTitle, 'Winner Prize'),
+            prizeImageUrl:
+              typeof raw.prizeImageUrl === 'string' && raw.prizeImageUrl.trim()
                 ? raw.prizeImageUrl.trim()
                 : undefined,
-          prizes,
-          winners,
-          winnerCount: inferredWinnerCount,
-          winnerUids,
-          winnerClaims,
-          comboPackDiscountPercent,
-          mode,
-          status: normalizeAuctionStatus(raw.status),
-          entryFeePKR: Math.max(0, safeNum(raw.entryFeePKR, 0)),
-          bidFeePKR: Math.max(1, safeNum(raw.bidFeePKR, defaultFee)),
-          minBidNumber: minBid,
-          maxBidNumber: maxBid,
-          totalBids: Math.max(
-            0,
-            Math.floor(
-              Math.max(
-                safeNum(raw.totalBids, 0),
-                safeNum(raw.exactBids, 0),
-                safeNum(raw.totalBidsCount, 0)
-              )
-            )
-          ),
-          targetBidCount:
-            raw.targetBidCount !== undefined && safeNum(raw.targetBidCount, 0) > 0
-              ? Math.floor(safeNum(raw.targetBidCount, 0))
-              : undefined,
-          endsAtMillis,
-          lastBidderName: typeof raw.lastBidderName === 'string' ? raw.lastBidderName : undefined,
-          lastBidderUid: typeof raw.lastBidderUid === 'string' ? raw.lastBidderUid : undefined,
-          lastBidAmount:
-            typeof raw.lastBidAmount === 'number' && Number.isFinite(raw.lastBidAmount)
-              ? Math.floor(raw.lastBidAmount)
-              : typeof raw.highestBidNumber === 'number' && Number.isFinite(raw.highestBidNumber)
-                ? Math.floor(raw.highestBidNumber)
+            rank: Math.max(1, Math.min(10, Math.floor(safeNum(raw.rank, 1)))),
+            winnerUid: safeStr(raw.winnerUid),
+            winnerName: safeStr(raw.winnerName, 'Boss Winner'),
+            winningBidAmount:
+              typeof raw.winningBidAmount === 'number' && Number.isFinite(raw.winningBidAmount)
+                ? Math.floor(raw.winningBidAmount)
                 : undefined,
-          winnerName: typeof raw.winnerName === 'string' ? raw.winnerName : undefined,
-          winnerId:
-            typeof raw.winnerId === 'string' && raw.winnerId.trim()
-              ? raw.winnerId.trim()
-              : typeof raw.winnerUid === 'string' && raw.winnerUid.trim()
-                ? raw.winnerUid.trim()
+            videoUrl,
+            videoType: rawType === 'storage' ? 'storage' : 'link',
+            caption:
+              typeof raw.caption === 'string' && raw.caption.trim()
+                ? raw.caption.trim()
                 : undefined,
-          winnerUid:
-            typeof raw.winnerUid === 'string' && raw.winnerUid.trim()
-              ? raw.winnerUid.trim()
-              : typeof raw.winnerId === 'string' && raw.winnerId.trim()
-                ? raw.winnerId.trim()
-                : undefined,
-          winningBidAmount:
-            typeof raw.winningBidAmount === 'number' ? Math.floor(raw.winningBidAmount) : undefined,
-          winnerClaimDetails: parseClaimDetails(raw.winnerClaimDetails),
-          vouchersDistributed: Boolean(raw.vouchersDistributed),
-          roundNumber: Math.max(1, Math.floor(safeNum(raw.roundNumber, 1))),
-          createdAtMillis: toMillis(raw.createdAt),
-        };
-      });
-      onData(mapped);
+            createdAtMillis: toMillis(raw.createdAt || raw.updatedAt),
+          } as AuctionWinnerVideo;
+        })
+        .filter((v): v is AuctionWinnerVideo => v !== null)
+        .sort((a, b) => b.createdAtMillis - a.createdAtMillis);
+      onData(videos);
     },
     () => {
       onData([]);
@@ -1043,6 +1165,7 @@ export async function submitAuctionWinnerClaim(params: {
   name: string;
   phone: string;
   address: string;
+  email?: string;
   rank?: number;
   prizeTitle?: string;
   isPrimaryWinner?: boolean;
@@ -1056,6 +1179,7 @@ export async function submitAuctionWinnerClaim(params: {
   const cleanName = params.name.trim().slice(0, 120);
   const cleanPhone = params.phone.trim().slice(0, 40);
   const cleanAddress = params.address.trim().slice(0, 320);
+  const cleanEmail = (params.email || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160);
   if (cleanName.length < 2) {
     throw new Error('Barah-e-karam apna poora naam likhein.');
   }
@@ -1066,22 +1190,34 @@ export async function submitAuctionWinnerClaim(params: {
     throw new Error('Barah-e-karam apna City aur mukammal address likhein.');
   }
 
-  // Always write to winnerClaims subcollection keyed by Firebase auth UID (matches isSelf rule)
-  await setDoc(
-    doc(db, 'auctions', params.auctionId, 'winnerClaims', authUid),
-    {
-      uid: authUid,
-      ...(canonicalUid !== authUid ? { canonicalUid } : {}),
-      rank: Math.max(1, Math.min(10, Math.floor(params.rank || 1))),
-      prizeTitle: (params.prizeTitle || 'Auction Prize').trim().slice(0, 140),
-      name: cleanName,
-      phone: cleanPhone,
-      address: cleanAddress,
-      submittedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  try {
+    // Always write to winnerClaims subcollection keyed by Firebase auth UID (matches isSelf rule)
+    await setDoc(
+      doc(db, 'auctions', params.auctionId, 'winnerClaims', authUid),
+      {
+        uid: authUid,
+        ...(canonicalUid !== authUid ? { canonicalUid } : {}),
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+        rank: Math.max(1, Math.min(10, Math.floor(params.rank || 1))),
+        prizeTitle: (params.prizeTitle || 'Auction Prize').trim().slice(0, 140),
+        name: cleanName,
+        phone: cleanPhone,
+        address: cleanAddress,
+        submittedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = (err as Error)?.message || '';
+    if (code === 'permission-denied' || /insufficient permissions/i.test(msg)) {
+      throw new Error(
+        'Permission error aaya hai. Dobara login kar ke try karein — agar masla rahe to Admin se auction status check karwayein.'
+      );
+    }
+    throw new Error(msg || 'Prize claim submit nahi ho saka. Dobara koshish karein.');
+  }
 
   // Also mirror to parent auction document when allowed (Rank 1 or winnerUids)
   if (params.isPrimaryWinner) {
@@ -1105,6 +1241,121 @@ export async function submitAuctionWinnerClaim(params: {
       updatedAt: serverTimestamp(),
     }).catch(() => {});
   }
+}
+
+export async function uploadAuctionWinnerVideoFile(params: {
+  auctionId: string;
+  file: File;
+  onProgress?: (pct: number) => void;
+}): Promise<string> {
+  const authUid = auth.currentUser?.uid;
+  if (!authUid) {
+    throw new Error('Video upload karne ke liye signed in hona zaroori hai.');
+  }
+  if (!storage) {
+    throw new Error(
+      'Direct video storage available nahi hai — neeche "Paste Video Link" tab se YouTube ya Google Drive link paste karein.'
+    );
+  }
+  const { file, auctionId, onProgress } = params;
+  if (!file.type.startsWith('video/')) {
+    throw new Error('Sirf video file (MP4, MOV, WebM) select karein.');
+  }
+  const maxBytes = 50 * 1024 * 1024;
+  if (file.size > maxBytes) {
+    throw new Error('Video 50MB se chhoti honi chahiye. Badi video ke liye YouTube/Drive link paste karein.');
+  }
+
+  const rawExt = (file.name.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const ext = rawExt || 'mp4';
+  const path = `auctionWinnerVideos/${auctionId}/${authUid}_${Date.now()}.${ext}`;
+  const fileRef = storageRef(storage, path);
+
+  return new Promise<string>((resolve, reject) => {
+    const task = uploadBytesResumable(fileRef, file, {
+      contentType: file.type || 'video/mp4',
+    });
+    task.on(
+      'state_changed',
+      (snap) => {
+        if (onProgress && snap.totalBytes > 0) {
+          onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
+        }
+      },
+      (err) => {
+        const msg = err?.message || '';
+        reject(
+          new Error(
+            /unauthorized|permission|storage/i.test(msg)
+              ? 'Direct file upload abhi blocked hai — neeche "Paste Video Link" tab se YouTube ya Google Drive link submit karein.'
+              : `Video upload fail ho gaya: ${msg || 'Dobara koshish karein.'}`
+          )
+        );
+      },
+      () => {
+        getDownloadURL(task.snapshot.ref)
+          .then((url) => resolve(url))
+          .catch((e) => reject(new Error(e?.message || 'Video URL nahi mil saka.')));
+      }
+    );
+  });
+}
+
+export async function saveAuctionWinnerVideo(params: {
+  auction: AuctionItem;
+  rank: number;
+  prizeTitle: string;
+  prizeImageUrl?: string;
+  winnerName: string;
+  winningBidAmount?: number;
+  videoUrl: string;
+  videoType: 'storage' | 'link';
+  caption?: string;
+}): Promise<string> {
+  const authUid = auth.currentUser?.uid;
+  if (!authUid) {
+    throw new Error('Video save karne ke liye signed in hona zaroori hai.');
+  }
+  const cleanUrl = params.videoUrl.trim().slice(0, 1000);
+  if (!/^https?:\/\/.+/i.test(cleanUrl)) {
+    throw new Error('Barah-e-karam valid video URL (https://...) likhein.');
+  }
+  const cleanCaption = (params.caption || '').trim().slice(0, 300);
+  const docId = `${params.auction.id}_${authUid}`;
+
+  const payload: Record<string, unknown> = {
+    id: docId,
+    auctionId: params.auction.id,
+    auctionTitle: (params.auction.title || 'Gift Auction').trim().slice(0, 200),
+    prizeTitle: (params.prizeTitle || params.auction.prizeName || 'Prize').trim().slice(0, 200),
+    ...(params.prizeImageUrl ? { prizeImageUrl: params.prizeImageUrl.trim().slice(0, 1000) } : {}),
+    rank: Math.max(1, Math.min(10, Math.floor(params.rank || 1))),
+    winnerUid: authUid,
+    winnerName: (params.winnerName || auth.currentUser?.displayName || 'Boss Winner').trim().slice(0, 120),
+    ...(typeof params.winningBidAmount === 'number' && Number.isFinite(params.winningBidAmount)
+      ? { winningBidAmount: Math.floor(params.winningBidAmount) }
+      : {}),
+    videoUrl: cleanUrl,
+    videoType: params.videoType,
+    ...(cleanCaption ? { caption: cleanCaption } : {}),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  await setDoc(doc(db, 'auctionWinnerVideos', docId), payload, { merge: true });
+
+  // Also mirror metadata onto the winner's private claim doc if it exists
+  await updateDoc(doc(db, 'auctions', params.auction.id, 'winnerClaims', authUid), {
+    videoUrl: cleanUrl,
+    videoType: params.videoType,
+    ...(cleanCaption ? { videoCaption: cleanCaption } : {}),
+    videoUploadedAt: serverTimestamp(),
+    receivingVideoUrl: cleanUrl,
+    receivingVideoUploadedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }).catch(() => {});
+
+  return docId;
 }
 
 /* ==================== AUTO-SETTLEMENT & WINNER ANNOUNCEMENT ==================== */

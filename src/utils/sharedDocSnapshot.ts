@@ -107,3 +107,15 @@ export function subscribeSharedDoc(
     }
   };
 }
+
+export function clearSharedDocCache(): void {
+  sharedDocPool.forEach((entry) => {
+    try {
+      entry.unsub();
+    } catch {
+      // ignore unsubscribe errors
+    }
+  });
+  sharedDocPool.clear();
+}
+

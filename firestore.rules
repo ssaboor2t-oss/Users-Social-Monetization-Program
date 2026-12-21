@@ -1177,20 +1177,84 @@ service cloud.firestore {
         allow read, write: if isAdmin();
         allow get: if isSelf(claimUid);
         allow list: if isSelf(claimUid);
-        allow create, update: if isSelf(claimUid)
+        allow create: if isSelf(claimUid)
           && exists(/databases/$(database)/documents/auctions/$(auctionId))
-          && get(/databases/$(database)/documents/auctions/$(auctionId)).data.status in [
-            'ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled'
-          ]
+          && (
+            (get(/databases/$(database)/documents/auctions/$(auctionId)).data.get('status', '') is string
+              && get(/databases/$(database)/documents/auctions/$(auctionId)).data.get('status', '').upper() in [
+                'ENDED', 'CLOSED', 'COMPLETED', 'SETTLED', 'WINNER_ANNOUNCED', 'FINISHED', 'ARCHIVED', 'COMPLETE'
+              ])
+            || get(/databases/$(database)/documents/auctions/$(auctionId)).data.get('winnerId', '') == request.auth.uid
+            || get(/databases/$(database)/documents/auctions/$(auctionId)).data.get('winnerUid', '') == request.auth.uid
+            || (get(/databases/$(database)/documents/auctions/$(auctionId)).data.get('winnerUids', []) is list
+                && request.auth.uid in get(/databases/$(database)/documents/auctions/$(auctionId)).data.get('winnerUids', []))
+          )
           && request.resource.data.keys().hasOnly([
-            'uid', 'canonicalUid', 'rank', 'prizeTitle', 'name', 'phone', 'address', 'submittedAt', 'updatedAt'
+            'uid', 'canonicalUid', 'email', 'rank', 'prizeTitle', 'name', 'phone', 'address',
+            'submittedAt', 'updatedAt',
+            'videoUrl', 'videoType', 'videoCaption', 'videoUploadedAt',
+            'receivingVideoUrl', 'receivingVideoUploadedAt'
           ])
           && request.resource.data.uid == request.auth.uid
           && nonEmptyStr(request.resource.data.name, 2, 120)
           && nonEmptyStr(request.resource.data.phone, 7, 40)
-          && nonEmptyStr(request.resource.data.address, 6, 320);
+          && nonEmptyStr(request.resource.data.address, 6, 320)
+          && (!('email' in request.resource.data) || safeStr(request.resource.data.email, 160))
+          && (!('videoUrl' in request.resource.data) || (safeStr(request.resource.data.videoUrl, 1000) && request.resource.data.videoUrl.matches('^https?://.+')))
+          && (!('videoCaption' in request.resource.data) || safeStr(request.resource.data.videoCaption, 300))
+          && (!('videoType' in request.resource.data) || request.resource.data.videoType in ['storage', 'link']);
+        allow update: if isSelf(claimUid)
+          && exists(/databases/$(database)/documents/auctions/$(auctionId))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'uid', 'canonicalUid', 'email', 'rank', 'prizeTitle', 'name', 'phone', 'address',
+            'submittedAt', 'updatedAt',
+            'videoUrl', 'videoType', 'videoCaption', 'videoUploadedAt',
+            'receivingVideoUrl', 'receivingVideoUploadedAt'
+          ])
+          && (!('uid' in request.resource.data) || request.resource.data.uid == request.auth.uid)
+          && (!('name' in request.resource.data) || nonEmptyStr(request.resource.data.name, 2, 120))
+          && (!('phone' in request.resource.data) || nonEmptyStr(request.resource.data.phone, 7, 40))
+          && (!('address' in request.resource.data) || nonEmptyStr(request.resource.data.address, 6, 320))
+          && (!('email' in request.resource.data) || safeStr(request.resource.data.email, 160))
+          && (!('videoUrl' in request.resource.data) || (safeStr(request.resource.data.videoUrl, 1000) && request.resource.data.videoUrl.matches('^https?://.+')))
+          && (!('videoCaption' in request.resource.data) || safeStr(request.resource.data.videoCaption, 300))
+          && (!('videoType' in request.resource.data) || request.resource.data.videoType in ['storage', 'link']);
         allow delete: if false;
       }
+    }
+
+    match /auctionWinnerVideos/{videoId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.winnerUid == request.auth.uid
+        && nonEmptyStr(request.resource.data.auctionId, 1, 128)
+        && exists(/databases/$(database)/documents/auctions/$(request.resource.data.auctionId))
+        && request.resource.data.keys().hasOnly([
+          'id', 'auctionId', 'auctionTitle', 'prizeTitle', 'prizeImageUrl',
+          'rank', 'winnerUid', 'winnerName', 'winningBidAmount',
+          'videoUrl', 'videoType', 'caption', 'createdAt', 'updatedAt'
+        ])
+        && nonEmptyStr(request.resource.data.videoUrl, 8, 1000)
+        && request.resource.data.videoUrl.matches('^https?://.+')
+        && request.resource.data.videoType in ['storage', 'link']
+        && (!('auctionTitle' in request.resource.data) || safeStr(request.resource.data.auctionTitle, 200))
+        && (!('prizeTitle' in request.resource.data) || safeStr(request.resource.data.prizeTitle, 200))
+        && (!('prizeImageUrl' in request.resource.data) || safeStr(request.resource.data.prizeImageUrl, 1000))
+        && (!('winnerName' in request.resource.data) || safeStr(request.resource.data.winnerName, 120))
+        && (!('caption' in request.resource.data) || safeStr(request.resource.data.caption, 300));
+      allow update: if isSignedIn()
+        && resource.data.winnerUid == request.auth.uid
+        && request.resource.data.winnerUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'auctionTitle', 'prizeTitle', 'prizeImageUrl', 'rank', 'winnerName',
+          'winningBidAmount', 'videoUrl', 'videoType', 'caption', 'updatedAt'
+        ])
+        && nonEmptyStr(request.resource.data.videoUrl, 8, 1000)
+        && request.resource.data.videoUrl.matches('^https?://.+')
+        && request.resource.data.videoType in ['storage', 'link']
+        && (!('caption' in request.resource.data) || safeStr(request.resource.data.caption, 300));
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.winnerUid == request.auth.uid);
     }
 
     match /auctionBids/{bidId} {
