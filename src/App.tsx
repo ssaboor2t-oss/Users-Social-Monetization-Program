@@ -287,6 +287,21 @@ export const App: React.FC = () => {
     }
   }, [firebaseUser]);
 
+  // Prevent stranding APK/Web users inside an unauthenticated localStorage-only shell
+  // where Firestore Security Rules block Balance, Earn Tasks, and Selling Posts.
+  useEffect(() => {
+    if (
+      !isAuthLoading &&
+      isSessionUnlocked &&
+      !firebaseUser &&
+      !auth.currentUser
+    ) {
+      storage.setSessionLocked(true);
+      setIsSessionUnlocked(false);
+      setUiToast('Session verify karne ke liye apna saved Gmail account tap karein.');
+    }
+  }, [isAuthLoading, isSessionUnlocked, firebaseUser]);
+
   useEffect(() => {
     const savedToken = backendSession?.token;
     adminApi.setApiBearerToken(savedToken || null);
@@ -340,8 +355,17 @@ export const App: React.FC = () => {
     const cleanUid = (u?: string | null): string | null =>
       u && !u.startsWith('guest_') && !u.includes('@') ? u : null;
 
-    if (firebaseUser) {
-      const fbEmailLower = (firebaseUser.email || '').trim().toLowerCase();
+    const liveFbUser =
+      firebaseUser ||
+      (auth.currentUser &&
+      !auth.currentUser.isAnonymous &&
+      (auth.currentUser.emailVerified ||
+        auth.currentUser.providerData?.some((p) => p?.providerId === 'google.com'))
+        ? auth.currentUser
+        : null);
+
+    if (liveFbUser) {
+      const fbEmailLower = (liveFbUser.email || '').trim().toLowerCase();
       const matchingBackend =
         backendSession &&
         (!fbEmailLower ||
@@ -351,16 +375,16 @@ export const App: React.FC = () => {
           : null;
       const uid =
         cleanUid(resolvedCanonicalUid) ||
-        cleanUid(fsService.resolveActiveCanonicalUid(firebaseUser.uid)) ||
-        firebaseUser.uid;
+        cleanUid(fsService.resolveActiveCanonicalUid(liveFbUser.uid)) ||
+        liveFbUser.uid;
       const savedKyc =
         storage.getUserKycProfile(uid) ||
-        (uid !== firebaseUser.uid ? storage.getUserKycProfile(firebaseUser.uid) : null);
+        (uid !== liveFbUser.uid ? storage.getUserKycProfile(liveFbUser.uid) : null);
       const safeKyc =
         savedKyc && (!fbEmailLower || !savedKyc.email || savedKyc.email.trim().toLowerCase() === fbEmailLower)
           ? savedKyc
           : null;
-      const resolvedEmail = firebaseUser.email || matchingBackend?.email || '';
+      const resolvedEmail = liveFbUser.email || matchingBackend?.email || '';
       const canonMatch =
         canonicalUser &&
         canonicalUser.uid === uid &&
@@ -374,13 +398,13 @@ export const App: React.FC = () => {
         userId: uid,
         email: resolvedEmail,
         displayName: fsService.resolveBestRealUserName(
-          [canonMatch?.name, safeKyc?.fullName, firebaseUser.displayName, matchingBackend?.name],
+          [canonMatch?.name, safeKyc?.fullName, liveFbUser.displayName, matchingBackend?.name],
           resolvedEmail
         ),
         bearerToken:
           matchingBackend?.token ||
           storage.getSavedTokenForUid(uid) ||
-          (uid !== firebaseUser.uid ? storage.getSavedTokenForUid(firebaseUser.uid) : null),
+          (uid !== liveFbUser.uid ? storage.getSavedTokenForUid(liveFbUser.uid) : null),
         isFirebaseUser: true,
         isDemoGuest: false,
       };
@@ -416,7 +440,7 @@ export const App: React.FC = () => {
           canonMatch?.email || backendSession.email
         ),
         bearerToken: backendSession.token,
-        isFirebaseUser: false,
+        isFirebaseUser: Boolean(auth.currentUser && !auth.currentUser.isAnonymous),
         isDemoGuest: false,
       };
     }
@@ -454,7 +478,7 @@ export const App: React.FC = () => {
           canonMatch?.email || cachedGoogleUser.identifier
         ),
         bearerToken: storage.getSavedTokenForUid(uid),
-        isFirebaseUser: Boolean(auth.currentUser),
+        isFirebaseUser: Boolean(auth.currentUser && !auth.currentUser.isAnonymous),
         isDemoGuest: false,
       };
     }
@@ -774,6 +798,27 @@ export const App: React.FC = () => {
       setHasVisitedEscrow(false);
       fsService.clearCanonicalSessionMapping();
       adminApi.setApiBearerToken(null);
+      try {
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < window.sessionStorage.length; i += 1) {
+          const k = window.sessionStorage.key(i);
+          if (
+            k &&
+            (k.startsWith('boss_wallet_init_v1_') ||
+              k.startsWith('boss_session_account_synced_v1_') ||
+              k.startsWith('boss_backend_canon_loaded_v1_') ||
+              k === 'boss_social_synced_canon_v1' ||
+              k === 'boss_social_session_canon_verified_v1' ||
+              k === 'boss_social_presence_synced_v1')
+          ) {
+            keysToRemove.push(k);
+          }
+        }
+        keysToRemove.forEach((k) => window.sessionStorage.removeItem(k));
+        window.localStorage.removeItem('boss_social_synced_canon_v1');
+      } catch {
+        // ignore storage errors
+      }
       storage.clearBackendAuthSession(deleteAccount);
       storage.clearUser();
       storage.setSessionLocked(false);
@@ -796,7 +841,14 @@ export const App: React.FC = () => {
 
   const handleQuickResumeSavedAccount = useCallback((): boolean => {
     const fb = firebaseUser || auth.currentUser;
-    if (!fb || !fb.emailVerified) return false;
+    const isFbVerified =
+      Boolean(fb) &&
+      !fb?.isAnonymous &&
+      Boolean(
+        fb?.emailVerified ||
+          fb?.providerData?.some((p) => p?.providerId === 'google.com')
+      );
+    if (!fb || !isFbVerified) return false;
     const savedAcc = storage.getLastSavedGoogleAccount();
     const fbEmail = (fb.email || '').trim().toLowerCase();
     const savedEmail = (savedAcc?.email || '').trim().toLowerCase();
@@ -813,10 +865,29 @@ export const App: React.FC = () => {
     ) {
       setBackendSession(savedBackend);
     }
+    const targetResumeUid =
+      fsService.resolveActiveCanonicalUid(fb.uid) ||
+      (savedAcc?.uid && !savedAcc.uid.includes('@') ? savedAcc.uid : fb.uid);
+    // Reset per-session sync latch so server account/wallet state always re-hydrates on resume
+    try {
+      window.sessionStorage.removeItem(`boss_session_account_synced_v1_${targetResumeUid}`);
+      window.sessionStorage.removeItem(`boss_wallet_init_v1_${targetResumeUid}`);
+      window.sessionStorage.removeItem('boss_social_session_canon_verified_v1');
+    } catch {
+      // ignore
+    }
+    lastSyncedAccountUidRef.current = null;
+    void syncUserSessionPresence({
+      uid: targetResumeUid,
+      email: fbEmail,
+      name: savedAcc?.name || fb.displayName || undefined,
+      photoURL: fb.photoURL || undefined,
+      authMethod: 'google',
+    });
     setGuestProfile(null);
     setIsSessionUnlocked(true);
     return true;
-  }, [firebaseUser]);
+  }, [firebaseUser, syncUserSessionPresence]);
 
   // Real-time Admin Block / Suspend auto-logout (<1s)
   const isAccountBlocked = Boolean(
@@ -1385,10 +1456,26 @@ export const App: React.FC = () => {
               gateways={earn.platformSettings.gateways}
               buyerFeePct={earn.platformSettings.escrowBuyerFeePct}
               sellerFeePct={earn.platformSettings.escrowSellerFeePct}
-              sharedListings={escrowLive.listings}
-              sharedDeals={escrowLive.deals}
-              sharedInquiries={escrowLive.inquiries}
-              sharedNotifications={escrowLive.notifications}
+              sharedListings={
+                activeSession.isFirebaseUser && isSessionUnlocked && hasVisitedEscrow
+                  ? escrowLive.listings
+                  : undefined
+              }
+              sharedDeals={
+                activeSession.isFirebaseUser && isSessionUnlocked
+                  ? escrowLive.deals
+                  : undefined
+              }
+              sharedInquiries={
+                activeSession.isFirebaseUser && isSessionUnlocked
+                  ? escrowLive.inquiries
+                  : undefined
+              }
+              sharedNotifications={
+                activeSession.isFirebaseUser && isSessionUnlocked
+                  ? escrowLive.notifications
+                  : undefined
+              }
               seenInquiryAtMap={escrowLive.seenInquiryAtMap}
               onMarkInquirySeen={escrowLive.markInquirySeen}
               onNotify={showToast}

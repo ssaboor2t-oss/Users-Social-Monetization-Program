@@ -17,6 +17,33 @@ function isFirestoreInternalAssertion(message: string): boolean {
   return /INTERNAL ASSERTION FAILED|ID:\s*ca9|ID:\s*b815/i.test(message || '');
 }
 
+function clearCorruptedFirestoreIndexedDb(): void {
+  try {
+    if (typeof window === 'undefined' || !('indexedDB' in window)) return;
+    const idbFactory = window.indexedDB as IDBFactory & {
+      databases?: () => Promise<Array<{ name?: string }>>;
+    };
+    if (typeof idbFactory.databases === 'function') {
+      void idbFactory
+        .databases()
+        .then((dbs) => {
+          dbs.forEach((d) => {
+            if (d?.name && d.name.toLowerCase().includes('firestore')) {
+              try {
+                idbFactory.deleteDatabase(d.name);
+              } catch {
+                // ignore
+              }
+            }
+          });
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // ignore IndexedDB cleanup failure
+  }
+}
+
 export class ErrorBoundary extends Component<Props, State> {
   public state: State = {
     hasError: false,
@@ -36,6 +63,7 @@ export class ErrorBoundary extends Component<Props, State> {
   public componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
     console.error('ErrorBoundary caught error:', error, errorInfo);
     if (isFirestoreInternalAssertion(error?.message || '')) {
+      clearCorruptedFirestoreIndexedDb();
       // Auto-recover once with a full page reload (Firestore internal queue cannot recover via React setState)
       try {
         const lastTs = Number(window.sessionStorage.getItem(ASSERTION_RELOAD_KEY) || 0) || 0;
@@ -53,6 +81,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   private handleReset = (): void => {
     if (this.state.isFirestoreAssertion) {
+      clearCorruptedFirestoreIndexedDb();
       window.location.reload();
       return;
     }

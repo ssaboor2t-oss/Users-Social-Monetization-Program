@@ -8,16 +8,75 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   increment,
   limit,
   onSnapshot,
   query,
+  Query,
+  QuerySnapshot,
   runTransaction,
   serverTimestamp,
   Timestamp,
   Unsubscribe,
   where,
 } from 'firebase/firestore';
+
+async function getDocServerFirst(
+  ref: ReturnType<typeof doc>,
+  preferServer = true
+): Promise<DocumentSnapshot<DocumentData>> {
+  if (!preferServer) {
+    return getDoc(ref);
+  }
+  try {
+    return await getDocFromServer(ref);
+  } catch {
+    return getDoc(ref);
+  }
+}
+
+async function getDocsServerFirst<T = DocumentData>(
+  q: Query<T>,
+  preferServer = true
+): Promise<QuerySnapshot<T>> {
+  if (!preferServer) {
+    return getDocs(q);
+  }
+  try {
+    return await getDocsFromServer(q);
+  } catch {
+    return getDocs(q);
+  }
+}
+
+async function ensureMissingDocConfirmedOnServer(
+  ref: ReturnType<typeof doc>,
+  settled: PromiseSettledResult<DocumentSnapshot<DocumentData>>
+): Promise<{
+  snap: DocumentSnapshot<DocumentData> | null;
+  exists: boolean;
+  verifiedAbsent: boolean;
+}> {
+  if (settled.status === 'fulfilled') {
+    const snap = settled.value;
+    if (snap.exists()) {
+      return { snap, exists: true, verifiedAbsent: false };
+    }
+    if (!snap.metadata.fromCache) {
+      return { snap, exists: false, verifiedAbsent: true };
+    }
+  }
+  try {
+    const serverSnap = await getDocFromServer(ref);
+    if (serverSnap.exists()) {
+      return { snap: serverSnap, exists: true, verifiedAbsent: false };
+    }
+    return { snap: serverSnap, exists: false, verifiedAbsent: true };
+  } catch {
+    return { snap: null, exists: false, verifiedAbsent: false };
+  }
+}
 import {
   auth,
   db,
@@ -718,6 +777,9 @@ export function isCloudUserVerified(expectedUid?: string | null): boolean {
   ) {
     return true;
   }
+  if (fbEmail && storage.findUidByEmail(fbEmail) === expectedUid) {
+    return true;
+  }
   return false;
 }
 
@@ -1270,7 +1332,9 @@ function filterAndSortActiveFeedCampaigns(
     });
 }
 
-export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampaign[]> {
+export async function fetchActiveFeedCampaignsOnce(
+  preferServer = false
+): Promise<FsActiveFeedCampaign[]> {
   if (!auth.currentUser) {
     await ensureFirebaseAuth().catch(() => null);
   }
@@ -1282,7 +1346,7 @@ export async function fetchActiveFeedCampaignsOnce(): Promise<FsActiveFeedCampai
       where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
       limit(35)
     );
-    const snapshot = await getDocs(q);
+    const snapshot = await getDocsServerFirst(q, preferServer);
     return filterAndSortActiveFeedCampaigns(
       snapshot.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
     );
@@ -1305,6 +1369,7 @@ export function observeActiveFeedCampaigns(
   let disposed = false;
   let snapUnsub: Unsubscribe | null = null;
   let authUnsub: Unsubscribe | null = null;
+  let serverEmptyFallbackAttempted = false;
 
   const attachFeed = () => {
     if (disposed || snapUnsub || !auth.currentUser) return;
@@ -1320,6 +1385,21 @@ export function observeActiveFeedCampaigns(
         const items = filterAndSortActiveFeedCampaigns(
           snapshot.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
         );
+        if (snapshot.empty && snapshot.metadata.fromCache && !serverEmptyFallbackAttempted) {
+          serverEmptyFallbackAttempted = true;
+          void getDocsFromServer(q)
+            .then((serverSnap) => {
+              if (disposed) return;
+              const serverItems = filterAndSortActiveFeedCampaigns(
+                serverSnap.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
+              );
+              if (serverItems.length > 0) {
+                onData(serverItems);
+              }
+            })
+            .catch(() => {});
+          return;
+        }
         onData(items);
       },
       (error) => {
@@ -2510,6 +2590,14 @@ export function observeUserWallet(
     let emailLegacyRaw: Record<string, unknown> | null = null;
     let authPrimaryRaw: Record<string, unknown> | null = null;
     let authLegacyRaw: Record<string, unknown> | null = null;
+    let primaryFromCache = false;
+    let legacyFromCache = false;
+    let emailLegacyFromCache = false;
+    let authPrimaryFromCache = false;
+    let authLegacyFromCache = false;
+    let serverEmptyWalletVerified = false;
+    let serverEmptyWalletInFlight = false;
+    let walletObserverDisposed = false;
     const receivedSources = new Set<string>();
     const expectedSourceCount =
       2 +
@@ -2517,6 +2605,7 @@ export function observeUserWallet(
       (authUid && authUid !== ownerUid ? 2 : 0);
 
     const emitMerged = () => {
+      if (walletObserverDisposed) return;
       const safePrimary = docMatchesExpectedEmail(primaryRaw, emailLower) ? primaryRaw : null;
       const safeAuthPrimary = docMatchesExpectedEmail(authPrimaryRaw, emailLower) ? authPrimaryRaw : null;
       const safeLegacy = docMatchesExpectedEmail(legacyRaw, emailLower) ? legacyRaw : null;
@@ -2526,6 +2615,49 @@ export function observeUserWallet(
       const baseRaw = safePrimary || safeAuthPrimary || safeLegacy || safeAuthLegacy || safeEmailLegacy;
       if (!baseRaw) {
         if (receivedSources.size >= expectedSourceCount) {
+          const anyFromCache =
+            primaryFromCache ||
+            legacyFromCache ||
+            emailLegacyFromCache ||
+            authPrimaryFromCache ||
+            authLegacyFromCache;
+          if (anyFromCache && !serverEmptyWalletVerified) {
+            if (!serverEmptyWalletInFlight) {
+              serverEmptyWalletInFlight = true;
+              void Promise.allSettled([
+                getDocFromServer(doc(db, 'userWallets', ownerUid)),
+                getDocFromServer(doc(db, 'wallets', ownerUid)),
+                ...(authUid && authUid !== ownerUid
+                  ? [
+                      getDocFromServer(doc(db, 'userWallets', authUid)),
+                      getDocFromServer(doc(db, 'wallets', authUid)),
+                    ]
+                  : []),
+              ]).then(([pRes, lRes, apRes, alRes]) => {
+                serverEmptyWalletInFlight = false;
+                serverEmptyWalletVerified = true;
+                if (walletObserverDisposed) return;
+                if (pRes.status === 'fulfilled') {
+                  primaryFromCache = false;
+                  primaryRaw = pRes.value.exists() ? (pRes.value.data() as Record<string, unknown>) : null;
+                }
+                if (lRes.status === 'fulfilled') {
+                  legacyFromCache = false;
+                  legacyRaw = lRes.value.exists() ? (lRes.value.data() as Record<string, unknown>) : null;
+                }
+                if (apRes && apRes.status === 'fulfilled') {
+                  authPrimaryFromCache = false;
+                  authPrimaryRaw = apRes.value.exists() ? (apRes.value.data() as Record<string, unknown>) : null;
+                }
+                if (alRes && alRes.status === 'fulfilled') {
+                  authLegacyFromCache = false;
+                  authLegacyRaw = alRes.value.exists() ? (alRes.value.data() as Record<string, unknown>) : null;
+                }
+                emitMerged();
+              });
+            }
+            return;
+          }
           onData(null);
         }
         return;
@@ -2670,11 +2802,13 @@ export function observeUserWallet(
         ownerUid,
         (snapshot) => {
           receivedSources.add('primary');
+          primaryFromCache = snapshot.metadata.fromCache;
           primaryRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
           emitMerged();
         },
         (error) => {
           receivedSources.add('primary');
+          primaryFromCache = false;
           if (auth.currentUser?.uid === ownerUid && !isPermissionDeniedError(error)) {
             handleFirestoreError(error, OperationType.GET, path, false);
           }
@@ -2688,11 +2822,13 @@ export function observeUserWallet(
         ownerUid,
         (snapshot) => {
           receivedSources.add('legacy');
+          legacyFromCache = snapshot.metadata.fromCache;
           legacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
           emitMerged();
         },
         () => {
           receivedSources.add('legacy');
+          legacyFromCache = false;
           emitMerged();
         }
       )
@@ -2704,11 +2840,13 @@ export function observeUserWallet(
           emailLower,
           (snapshot) => {
             receivedSources.add('email_legacy');
+            emailLegacyFromCache = snapshot.metadata.fromCache;
             emailLegacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
           () => {
             receivedSources.add('email_legacy');
+            emailLegacyFromCache = false;
             emitMerged();
           }
         )
@@ -2721,11 +2859,13 @@ export function observeUserWallet(
           authUid,
           (snapshot) => {
             receivedSources.add('auth_primary');
+            authPrimaryFromCache = snapshot.metadata.fromCache;
             authPrimaryRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
           () => {
             receivedSources.add('auth_primary');
+            authPrimaryFromCache = false;
             emitMerged();
           }
         ),
@@ -2734,11 +2874,13 @@ export function observeUserWallet(
           authUid,
           (snapshot) => {
             receivedSources.add('auth_legacy');
+            authLegacyFromCache = snapshot.metadata.fromCache;
             authLegacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
           () => {
             receivedSources.add('auth_legacy');
+            authLegacyFromCache = false;
             emitMerged();
           }
         )
@@ -2746,6 +2888,7 @@ export function observeUserWallet(
     }
 
     return () => {
+      walletObserverDisposed = true;
       unsubs.forEach((u) => u());
     };
   });
@@ -3098,7 +3241,9 @@ export async function resolveHighestValueCanonicalAccount(params: {
   email?: string | null;
   phone?: string | null;
   extraCandidateUids?: Array<string | null | undefined>;
+  preferServer?: boolean;
 }): Promise<HighestValueCanonicalAccountResult> {
+  const preferServer = params.preferServer !== false;
   if (!auth.currentUser) {
     await ensureFirebaseAuth().catch(() => null);
   }
@@ -3171,7 +3316,7 @@ export async function resolveHighestValueCanonicalAccount(params: {
       q: ReturnType<typeof query>
     ) => {
       queryTasks.push(
-        getDocs(q)
+        getDocsServerFirst(q, preferServer)
           .then((snap) => {
             snap.docs.forEach((d) => {
               const data = d.data() as Record<string, unknown>;
@@ -3211,7 +3356,7 @@ export async function resolveHighestValueCanonicalAccount(params: {
       const emailCandidates =
         rawInputEmail && rawInputEmail !== cleanEmail ? [cleanEmail, rawInputEmail] : [cleanEmail];
       queryTasks.push(
-        getDoc(doc(db, 'wallets', cleanEmail))
+        getDocServerFirst(doc(db, 'wallets', cleanEmail), preferServer)
           .then((snap) => {
             if (snap.exists()) {
               const d = snap.data() as Record<string, unknown>;
@@ -3223,7 +3368,7 @@ export async function resolveHighestValueCanonicalAccount(params: {
             }
           })
           .catch(() => {}),
-        getDoc(doc(db, 'adminRoles', cleanEmail))
+        getDocServerFirst(doc(db, 'adminRoles', cleanEmail), preferServer)
           .then((snap) => {
             if (snap.exists()) {
               const d = snap.data() as Record<string, unknown>;
@@ -3330,11 +3475,11 @@ export async function resolveHighestValueCanonicalAccount(params: {
     idList.map(async (uidKey) => {
       const bucket = ensureBucket(uidKey);
       const [uRes, aRes, wRes, lwRes, arRes] = await Promise.allSettled([
-        bucket.userSnap ? Promise.resolve(bucket.userSnap) : getDoc(doc(db, 'users', uidKey)),
-        bucket.accSnap ? Promise.resolve(bucket.accSnap) : getDoc(doc(db, 'userAccounts', uidKey)),
-        getDoc(doc(db, 'userWallets', uidKey)),
-        getDoc(doc(db, 'wallets', uidKey)),
-        getDoc(doc(db, 'adminRoles', uidKey)),
+        bucket.userSnap ? Promise.resolve(bucket.userSnap) : getDocServerFirst(doc(db, 'users', uidKey), preferServer),
+        bucket.accSnap ? Promise.resolve(bucket.accSnap) : getDocServerFirst(doc(db, 'userAccounts', uidKey), preferServer),
+        getDocServerFirst(doc(db, 'userWallets', uidKey), preferServer),
+        getDocServerFirst(doc(db, 'wallets', uidKey), preferServer),
+        getDocServerFirst(doc(db, 'adminRoles', uidKey), preferServer),
       ]);
       if (uRes.status === 'fulfilled' && uRes.value && uRes.value.exists()) {
         bucket.userSnap = uRes.value;
@@ -3372,11 +3517,11 @@ export async function resolveHighestValueCanonicalAccount(params: {
         .map(async (uidKey) => {
           const bucket = ensureBucket(uidKey);
           const [uRes, aRes, wRes, lwRes, arRes] = await Promise.allSettled([
-            getDoc(doc(db, 'users', uidKey)),
-            getDoc(doc(db, 'userAccounts', uidKey)),
-            getDoc(doc(db, 'userWallets', uidKey)),
-            getDoc(doc(db, 'wallets', uidKey)),
-            getDoc(doc(db, 'adminRoles', uidKey)),
+            getDocServerFirst(doc(db, 'users', uidKey), preferServer),
+            getDocServerFirst(doc(db, 'userAccounts', uidKey), preferServer),
+            getDocServerFirst(doc(db, 'userWallets', uidKey), preferServer),
+            getDocServerFirst(doc(db, 'wallets', uidKey), preferServer),
+            getDocServerFirst(doc(db, 'adminRoles', uidKey), preferServer),
           ]);
           if (uRes.status === 'fulfilled' && uRes.value.exists()) bucket.userSnap = uRes.value;
           if (aRes.status === 'fulfilled' && aRes.value.exists()) bucket.accSnap = aRes.value;
@@ -3574,21 +3719,34 @@ export async function resolveHighestValueCanonicalAccount(params: {
       }),
   });
 
+  let refreshedServerUserDoc: Record<string, unknown> | null = null;
+  let refreshedServerAccDoc: Record<string, unknown> | null = null;
+  let refreshedServerWalletDoc: Record<string, unknown> | null = null;
+  let refreshedServerLegacyWalletDoc: Record<string, unknown> | null = null;
+
   if (blockRes.isBlocked && canonicalUid) {
-    const [sUserRes, sAccRes] = await Promise.allSettled([
+    const [sUserRes, sAccRes, sWalletRes, sLegacyWalletRes] = await Promise.allSettled([
       getDocFromServer(doc(db, 'users', canonicalUid)),
       getDocFromServer(doc(db, 'userAccounts', canonicalUid)),
+      getDocFromServer(doc(db, 'userWallets', canonicalUid)),
+      getDocFromServer(doc(db, 'wallets', canonicalUid)),
     ]);
+    if (sUserRes.status === 'fulfilled' && sUserRes.value.exists()) {
+      refreshedServerUserDoc = sUserRes.value.data() as Record<string, unknown>;
+    }
+    if (sAccRes.status === 'fulfilled' && sAccRes.value.exists()) {
+      refreshedServerAccDoc = sAccRes.value.data() as Record<string, unknown>;
+    }
+    if (sWalletRes.status === 'fulfilled' && sWalletRes.value.exists()) {
+      refreshedServerWalletDoc = sWalletRes.value.data() as Record<string, unknown>;
+    }
+    if (sLegacyWalletRes.status === 'fulfilled' && sLegacyWalletRes.value.exists()) {
+      refreshedServerLegacyWalletDoc = sLegacyWalletRes.value.data() as Record<string, unknown>;
+    }
     if (sUserRes.status === 'fulfilled' || sAccRes.status === 'fulfilled') {
       blockRes = resolveAccountSuspensionState({
-        userDoc:
-          sUserRes.status === 'fulfilled' && sUserRes.value.exists()
-            ? (sUserRes.value.data() as Record<string, unknown>)
-            : null,
-        accountDoc:
-          sAccRes.status === 'fulfilled' && sAccRes.value.exists()
-            ? (sAccRes.value.data() as Record<string, unknown>)
-            : null,
+        userDoc: refreshedServerUserDoc,
+        accountDoc: refreshedServerAccDoc,
       });
     }
   }
@@ -3604,18 +3762,59 @@ export async function resolveHighestValueCanonicalAccount(params: {
   );
   const emailMirrorRole = readActiveAdminRoleDoc(emailMirrorDocs.adminRoleData);
 
-  const bestBalancePKR = Math.max(0, emailMirrorBalancePKR, ...scored.map((s) => s.bal));
-  const bestVoucherPKR = Math.max(0, emailMirrorVoucherPKR, ...scored.map((s) => s.voucher));
+  const serverRefreshedBalancePKR = Math.max(
+    0,
+    readDocBalancePKR(refreshedServerWalletDoc),
+    readDocBalancePKR(refreshedServerLegacyWalletDoc),
+    readDocBalancePKR(refreshedServerUserDoc),
+    readDocBalancePKR(refreshedServerAccDoc)
+  );
+  const serverRefreshedVoucherPKR = Math.max(
+    0,
+    safeNum(refreshedServerWalletDoc?.returnVoucherBalancePKR, 0),
+    safeNum(refreshedServerLegacyWalletDoc?.returnVoucherBalancePKR, 0),
+    safeNum(refreshedServerUserDoc?.returnVoucherBalancePKR, 0)
+  );
+
+  const bestBalancePKR = Math.max(
+    0,
+    emailMirrorBalancePKR,
+    serverRefreshedBalancePKR,
+    ...scored.map((s) => s.bal)
+  );
+  const bestVoucherPKR = Math.max(
+    0,
+    emailMirrorVoucherPKR,
+    serverRefreshedVoucherPKR,
+    ...scored.map((s) => s.voucher)
+  );
   const bestPhone =
-    scored.find((s) => s.phone)?.phone || (params.phone || '').trim().slice(0, 30);
+    safeStr(
+      refreshedServerUserDoc?.phone ||
+        refreshedServerUserDoc?.phoneNumber ||
+        refreshedServerAccDoc?.phone ||
+        refreshedServerAccDoc?.phoneNumber ||
+        refreshedServerWalletDoc?.phoneNumber
+    ).trim() ||
+    scored.find((s) => s.phone)?.phone ||
+    (params.phone || '').trim().slice(0, 30);
   const bestEmail =
     scored.find((s) => s.email)?.email || cleanEmail || 'user@gmail.com';
   const bestName = resolveBestRealUserName(
-    [...scored.map((s) => s.name), emailMirrorDocs.walletData?.userName, emailMirrorDocs.adminRoleData?.name],
+    [
+      refreshedServerUserDoc?.name,
+      refreshedServerAccDoc?.name,
+      refreshedServerWalletDoc?.userName,
+      ...scored.map((s) => s.name),
+      emailMirrorDocs.walletData?.userName,
+      emailMirrorDocs.adminRoleData?.name,
+    ],
     bestEmail
   );
   const bestRole = pickHighestAuthorityRole(
     emailMirrorRole,
+    safeStr(refreshedServerUserDoc?.role),
+    safeStr(refreshedServerAccDoc?.role),
     winner?.role,
     ...scored.map((s) => s.role)
   );
@@ -3825,26 +4024,34 @@ export async function syncAndMergeCanonicalUserAccount(
   const walletRef = doc(db, 'userWallets', uid);
 
   const [canonUserRes, canonAccRes, canonWalletRes, ...shadowReads] = await Promise.allSettled([
-    getDoc(userRef),
-    getDoc(accRef),
-    getDoc(walletRef),
+    getDocServerFirst(userRef, true),
+    getDocServerFirst(accRef, true),
+    getDocServerFirst(walletRef, true),
     ...firestoreShadowIds.flatMap((sId) => [
-      getDoc(doc(db, 'users', sId)),
-      getDoc(doc(db, 'userAccounts', sId)),
-      getDoc(doc(db, 'userWallets', sId)),
-      getDoc(doc(db, 'wallets', sId)),
+      getDocServerFirst(doc(db, 'users', sId), true),
+      getDocServerFirst(doc(db, 'userAccounts', sId), true),
+      getDocServerFirst(doc(db, 'userWallets', sId), true),
+      getDocServerFirst(doc(db, 'wallets', sId), true),
     ]),
   ]);
 
-  const canonUserSnap = canonUserRes.status === 'fulfilled' && canonUserRes.value.exists() ? canonUserRes.value : null;
-  const canonAccSnap = canonAccRes.status === 'fulfilled' && canonAccRes.value.exists() ? canonAccRes.value : null;
+  const [userExistence, accExistence, walletExistence] = await Promise.all([
+    ensureMissingDocConfirmedOnServer(userRef, canonUserRes),
+    ensureMissingDocConfirmedOnServer(accRef, canonAccRes),
+    ensureMissingDocConfirmedOnServer(walletRef, canonWalletRes),
+  ]);
 
-  const canonUser = canonUserSnap ? (canonUserSnap.data() as Record<string, unknown>) : null;
-  const canonAcc = canonAccSnap ? (canonAccSnap.data() as Record<string, unknown>) : null;
-  const canonWallet =
-    canonWalletRes.status === 'fulfilled' && canonWalletRes.value.exists()
-      ? (canonWalletRes.value.data() as Record<string, unknown>)
-      : null;
+  let canonUserSnap = userExistence.snap && userExistence.exists ? userExistence.snap : null;
+  let canonAccSnap = accExistence.snap && accExistence.exists ? accExistence.snap : null;
+  let canonWalletSnap = walletExistence.snap && walletExistence.exists ? walletExistence.snap : null;
+
+  let canonUser = canonUserSnap ? (canonUserSnap.data() as Record<string, unknown>) : null;
+  let canonAcc = canonAccSnap ? (canonAccSnap.data() as Record<string, unknown>) : null;
+  let canonWallet = canonWalletSnap ? (canonWalletSnap.data() as Record<string, unknown>) : null;
+
+  const canonUserVerifiedAbsent = !canonUser && userExistence.verifiedAbsent;
+  const canonAccVerifiedAbsent = !canonAcc && accExistence.verifiedAbsent;
+  const canonWalletVerifiedAbsent = !canonWallet && walletExistence.verifiedAbsent;
 
   interface ShadowRecordBundle {
     shadowId: string;
@@ -3905,9 +4112,10 @@ export async function syncAndMergeCanonicalUserAccount(
   });
 
   if (blockResolution.isBlocked) {
-    const [serverUserRes, serverAccRes, ...serverShadowReads] = await Promise.allSettled([
+    const [serverUserRes, serverAccRes, serverWalletRes, ...serverShadowReads] = await Promise.allSettled([
       getDocFromServer(userRef),
       getDocFromServer(accRef),
+      getDocFromServer(walletRef),
       ...firestoreShadowIds.flatMap((sId) => [
         getDocFromServer(doc(db, 'users', sId)),
         getDocFromServer(doc(db, 'userAccounts', sId)),
@@ -3917,6 +4125,7 @@ export async function syncAndMergeCanonicalUserAccount(
     if (
       serverUserRes.status === 'fulfilled' ||
       serverAccRes.status === 'fulfilled' ||
+      serverWalletRes.status === 'fulfilled' ||
       serverShadowReads.some((r) => r.status === 'fulfilled')
     ) {
       const sUser =
@@ -3927,6 +4136,22 @@ export async function syncAndMergeCanonicalUserAccount(
         serverAccRes.status === 'fulfilled' && serverAccRes.value.exists()
           ? (serverAccRes.value.data() as Record<string, unknown>)
           : null;
+      const sWallet =
+        serverWalletRes.status === 'fulfilled' && serverWalletRes.value.exists()
+          ? (serverWalletRes.value.data() as Record<string, unknown>)
+          : null;
+      if (serverUserRes.status === 'fulfilled') {
+        canonUserSnap = serverUserRes.value.exists() ? serverUserRes.value : null;
+        canonUser = sUser;
+      }
+      if (serverAccRes.status === 'fulfilled') {
+        canonAccSnap = serverAccRes.value.exists() ? serverAccRes.value : null;
+        canonAcc = sAcc;
+      }
+      if (serverWalletRes.status === 'fulfilled') {
+        canonWalletSnap = serverWalletRes.value.exists() ? serverWalletRes.value : null;
+        canonWallet = sWallet;
+      }
       const sShadowDocs: Array<Record<string, unknown>> = [];
       for (const r of serverShadowReads) {
         if (r.status === 'fulfilled' && r.value && r.value.exists()) {
@@ -4128,42 +4353,62 @@ export async function syncAndMergeCanonicalUserAccount(
   const transferMeta = transferShadowId ? { mergedFromShadowUid: transferShadowId } : {};
   const defaultReferralCode = `BOSS-${uid.slice(-6).toUpperCase()}`;
 
-  // 1. Canonical users/{uid}
+  // 1. Canonical users/{uid} (only create with defaults if server explicitly confirmed non-existent!)
   if (!canonUser) {
-    batch.set(userRef, {
-      uid,
-      userId: uid,
-      ownerUid: uid,
-      canonicalUid: uid,
-      linkedUids: allLinkedUids,
-      email: safeEmail,
-      name: bestName,
-      referralCode: defaultReferralCode,
-      ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
-      photoURL: bestPhoto,
-      role: 'user',
-      isAdmin: false,
-      status: 'active',
-      isBlocked: false,
-      isSuspended: false,
-      balancePKR: effectiveCanonBal,
-      walletBalance: effectiveCanonBal,
-      returnVoucherBalancePKR: nextCanonVoucherBal,
-      goldenCardDiscountPct: 0,
-      goldenCardShoppingLimitPKR: 0,
-      platform,
-      deviceId,
-      isOnline: true,
-      accountType: 'both',
-      authProvider,
-      googleLinked: isGoogleAuthSession,
-      emailVerified: true,
-      ...transferMeta,
-      lastLoginAt: serverTimestamp(),
-      lastActiveAt: serverTimestamp(),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    if (canonUserVerifiedAbsent) {
+      batch.set(userRef, {
+        uid,
+        userId: uid,
+        ownerUid: uid,
+        canonicalUid: uid,
+        linkedUids: allLinkedUids,
+        email: safeEmail,
+        name: bestName,
+        referralCode: defaultReferralCode,
+        ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
+        photoURL: bestPhoto,
+        role: 'user',
+        isAdmin: false,
+        status: 'active',
+        isBlocked: false,
+        isSuspended: false,
+        balancePKR: effectiveCanonBal,
+        walletBalance: effectiveCanonBal,
+        returnVoucherBalancePKR: nextCanonVoucherBal,
+        goldenCardDiscountPct: 0,
+        goldenCardShoppingLimitPKR: 0,
+        platform,
+        deviceId,
+        isOnline: true,
+        accountType: 'both',
+        authProvider,
+        googleLinked: isGoogleAuthSession,
+        emailVerified: true,
+        ...transferMeta,
+        lastLoginAt: serverTimestamp(),
+        lastActiveAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(
+        userRef,
+        {
+          uid,
+          userId: uid,
+          ownerUid: uid,
+          canonicalUid: uid,
+          linkedUids: arrayUnion(...allLinkedUids),
+          platform,
+          deviceId,
+          isOnline: true,
+          emailVerified: true,
+          lastLoginAt: serverTimestamp(),
+          lastActiveAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
   } else {
     const userPatch: Record<string, unknown> = {
       uid,
@@ -4184,7 +4429,7 @@ export async function syncAndMergeCanonicalUserAccount(
     if (isGoogleAuthSession && !canonUser.googleLinked) {
       userPatch.googleLinked = true;
     }
-    if (shouldUpgradeName(canonUser.name) || (bestName && !isPlaceholderUserName(bestName))) {
+    if (shouldUpgradeName(canonUser.name) && bestName && !isPlaceholderUserName(bestName)) {
       userPatch.name = bestName;
     }
     if (!safeStr(canonUser.email).trim()) {
@@ -4219,39 +4464,58 @@ export async function syncAndMergeCanonicalUserAccount(
 
   // 2. Canonical userAccounts/{uid}
   if (!canonAcc) {
-    batch.set(accRef, {
-      userId: uid,
-      ownerUid: uid,
-      canonicalUid: uid,
-      linkedUids: allLinkedUids,
-      email: safeEmail,
-      name: bestName,
-      referralCode: defaultReferralCode,
-      ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
-      photoURL: bestPhoto,
-      role: 'user',
-      isAdmin: false,
-      status: 'active',
-      isBlocked: false,
-      isSuspended: false,
-      balancePKR: effectiveCanonBal,
-      walletBalance: effectiveCanonBal,
-      returnVoucherBalancePKR: nextCanonVoucherBal,
-      goldenCardDiscountPct: 0,
-      goldenCardShoppingLimitPKR: 0,
-      platform,
-      deviceId,
-      isOnline: true,
-      accountType: 'both',
-      authProvider,
-      googleLinked: isGoogleAuthSession,
-      emailVerified: true,
-      ...transferMeta,
-      lastLoginAt,
-      lastActiveAt: serverTimestamp(),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    if (canonAccVerifiedAbsent) {
+      batch.set(accRef, {
+        userId: uid,
+        ownerUid: uid,
+        canonicalUid: uid,
+        linkedUids: allLinkedUids,
+        email: safeEmail,
+        name: bestName,
+        referralCode: defaultReferralCode,
+        ...(bestPhone ? { phone: bestPhone, phoneNumber: bestPhone } : {}),
+        photoURL: bestPhoto,
+        role: 'user',
+        isAdmin: false,
+        status: 'active',
+        isBlocked: false,
+        isSuspended: false,
+        balancePKR: effectiveCanonBal,
+        walletBalance: effectiveCanonBal,
+        returnVoucherBalancePKR: nextCanonVoucherBal,
+        goldenCardDiscountPct: 0,
+        goldenCardShoppingLimitPKR: 0,
+        platform,
+        deviceId,
+        isOnline: true,
+        accountType: 'both',
+        authProvider,
+        googleLinked: isGoogleAuthSession,
+        emailVerified: true,
+        ...transferMeta,
+        lastLoginAt,
+        lastActiveAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(
+        accRef,
+        {
+          userId: uid,
+          ownerUid: uid,
+          canonicalUid: uid,
+          linkedUids: arrayUnion(...allLinkedUids),
+          platform,
+          deviceId,
+          isOnline: true,
+          emailVerified: true,
+          lastLoginAt,
+          lastActiveAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
   } else {
     const accPatch: Record<string, unknown> = {
       userId: uid,
@@ -4271,7 +4535,7 @@ export async function syncAndMergeCanonicalUserAccount(
     if (isGoogleAuthSession && !canonAcc.googleLinked) {
       accPatch.googleLinked = true;
     }
-    if (shouldUpgradeName(canonAcc.name) || (bestName && !isPlaceholderUserName(bestName))) {
+    if (shouldUpgradeName(canonAcc.name) && bestName && !isPlaceholderUserName(bestName)) {
       accPatch.name = bestName;
     }
     if (!safeStr(canonAcc.email).trim()) {
@@ -4301,52 +4565,54 @@ export async function syncAndMergeCanonicalUserAccount(
     batch.update(accRef, accPatch);
   }
 
-  // 3. Canonical userWallets/{uid}
+  // 3. Canonical userWallets/{uid} (NEVER overwrite an existing/unread wallet doc with 0 defaults)
   if (!canonWallet) {
-    const todayDate = currentPktDateString();
-    const initialWalletBalance = Math.max(
-      transferSourceType === 'userWallets' ? nextCanonWalletBal : 0,
-      effectiveCanonBal
-    );
-    const initialVoucherBalance = Math.max(
-      transferSourceType === 'userWallets' ? nextCanonVoucherBal : 0,
-      resolution.bestVoucherPKR
-    );
-    batch.set(walletRef, {
-      userId: uid,
-      ownerUid: uid,
-      userName: bestName,
-      userEmail: safeEmail,
-      phoneNumber: bestPhone,
-      address: bestAddress,
-      cnic: bestCnic,
-      deviceId,
-      referralCode: defaultReferralCode,
-      balancePKR: initialWalletBalance,
-      pendingBalancePKR: 0,
-      pendingEarningsPKR: 0,
-      totalEarnedPKR: 0,
-      returnVoucherBalancePKR: initialVoucherBalance,
-      approvedTasksCount: 0,
-      pendingTasksCount: 0,
-      rejectedTasksCount: 0,
-      todayCompletedTasks: 0,
-      todayLastActiveDate: todayDate,
-      totalReferralsCount: 0,
-      activeReferees: 0,
-      referralBonusEarnedPKR: 0,
-      referralCommissionPKR: 0,
-      dailyTaskCounts: {},
-      unfollowPenaltyCount: 0,
-      penaltyFinesPKR: 0,
-      totalFinesDeductedPKR: 0,
-      hasPurchasedMin200Package: false,
-      ...(transferSourceType === 'userWallets' && transferShadowId
-        ? { mergedFromShadowUid: transferShadowId }
-        : {}),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    if (canonWalletVerifiedAbsent) {
+      const todayDate = currentPktDateString();
+      const initialWalletBalance = Math.max(
+        transferSourceType === 'userWallets' ? nextCanonWalletBal : 0,
+        effectiveCanonBal
+      );
+      const initialVoucherBalance = Math.max(
+        transferSourceType === 'userWallets' ? nextCanonVoucherBal : 0,
+        resolution.bestVoucherPKR
+      );
+      batch.set(walletRef, {
+        userId: uid,
+        ownerUid: uid,
+        userName: bestName,
+        userEmail: safeEmail,
+        phoneNumber: bestPhone,
+        address: bestAddress,
+        cnic: bestCnic,
+        deviceId,
+        referralCode: defaultReferralCode,
+        balancePKR: initialWalletBalance,
+        pendingBalancePKR: 0,
+        pendingEarningsPKR: 0,
+        totalEarnedPKR: 0,
+        returnVoucherBalancePKR: initialVoucherBalance,
+        approvedTasksCount: 0,
+        pendingTasksCount: 0,
+        rejectedTasksCount: 0,
+        todayCompletedTasks: 0,
+        todayLastActiveDate: todayDate,
+        totalReferralsCount: 0,
+        activeReferees: 0,
+        referralBonusEarnedPKR: 0,
+        referralCommissionPKR: 0,
+        dailyTaskCounts: {},
+        unfollowPenaltyCount: 0,
+        penaltyFinesPKR: 0,
+        totalFinesDeductedPKR: 0,
+        hasPurchasedMin200Package: false,
+        ...(transferSourceType === 'userWallets' && transferShadowId
+          ? { mergedFromShadowUid: transferShadowId }
+          : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } else {
     const walletPatch: Record<string, unknown> = {};
     if (!safeStr(canonWallet.referralCode).trim()) {
@@ -4555,6 +4821,13 @@ export function observeUserAccount(
     let userRaw: Record<string, unknown> | null = null;
     let authAccRaw: Record<string, unknown> | null = null;
     let authUserRaw: Record<string, unknown> | null = null;
+    let accFromCache = false;
+    let userFromCache = false;
+    let authAccFromCache = false;
+    let authUserFromCache = false;
+    let serverBlockVerifyInFlight = false;
+    let serverBlockVerifyDone = false;
+    let accountObserverDisposed = false;
     let adminRoleRaw: Record<string, unknown> | null = null;
     let authAdminRoleRaw: Record<string, unknown> | null = null;
     let emailAdminRoleRaw: Record<string, unknown> | null = null;
@@ -4565,6 +4838,7 @@ export function observeUserAccount(
       (authUid && authUid !== ownerUid ? 2 : 0);
 
     const emitMerged = () => {
+      if (accountObserverDisposed) return;
       const safeAcc = docMatchesExpectedEmail(accRaw, authEmailLower) ? accRaw : null;
       const safeUser = docMatchesExpectedEmail(userRaw, authEmailLower) ? userRaw : null;
       const safeAuthAcc = docMatchesExpectedEmail(authAccRaw, authEmailLower) ? authAccRaw : null;
@@ -4582,6 +4856,55 @@ export function observeUserAccount(
         userDoc: safeUser || safeAuthUser,
         accountDoc: safeAcc || safeAuthAcc,
       });
+
+      // Prevent stale persistent cache (`fromCache: true`) from falsely kicking out an Admin-unblocked user
+      const anyBlockedSourceFromCache =
+        (safeUser && userFromCache) ||
+        (safeAcc && accFromCache) ||
+        (safeAuthUser && authUserFromCache) ||
+        (safeAuthAcc && authAccFromCache);
+      if (blockResolution.isBlocked && anyBlockedSourceFromCache && !serverBlockVerifyDone) {
+        if (!serverBlockVerifyInFlight) {
+          serverBlockVerifyInFlight = true;
+          void Promise.allSettled([
+            getDocFromServer(doc(db, 'users', ownerUid)),
+            !userAccountsPermissionDenied
+              ? getDocFromServer(doc(db, 'userAccounts', ownerUid))
+              : Promise.resolve(null),
+            ...(authUid && authUid !== ownerUid
+              ? [
+                  getDocFromServer(doc(db, 'users', authUid)),
+                  !userAccountsPermissionDenied
+                    ? getDocFromServer(doc(db, 'userAccounts', authUid))
+                    : Promise.resolve(null),
+                ]
+              : []),
+          ]).then(([sU, sA, sAU, sAA]) => {
+            serverBlockVerifyInFlight = false;
+            serverBlockVerifyDone = true;
+            if (accountObserverDisposed) return;
+            if (sU.status === 'fulfilled') {
+              userFromCache = false;
+              userRaw = sU.value.exists() ? (sU.value.data() as Record<string, unknown>) : null;
+            }
+            if (sA.status === 'fulfilled' && sA.value) {
+              accFromCache = false;
+              accRaw = sA.value.exists() ? (sA.value.data() as Record<string, unknown>) : null;
+            }
+            if (sAU && sAU.status === 'fulfilled' && sAU.value) {
+              authUserFromCache = false;
+              authUserRaw = sAU.value.exists() ? (sAU.value.data() as Record<string, unknown>) : null;
+            }
+            if (sAA && sAA.status === 'fulfilled' && sAA.value) {
+              authAccFromCache = false;
+              authAccRaw = sAA.value.exists() ? (sAA.value.data() as Record<string, unknown>) : null;
+            }
+            emitMerged();
+          });
+        }
+        return;
+      }
+
       const resolvedEmail = safeStr(
         primary.email || secondary.email || auth.currentUser?.email
       )
@@ -4676,11 +4999,16 @@ export function observeUserAccount(
           ownerUid,
           (snapshot) => {
             receivedAccountSources.add('acc');
+            accFromCache = snapshot.metadata.fromCache;
+            if (!snapshot.metadata.fromCache) {
+              serverBlockVerifyDone = false;
+            }
             accRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
           (error) => {
             receivedAccountSources.add('acc');
+            accFromCache = false;
             if (isPermissionDeniedError(error)) {
               userAccountsPermissionDenied = true;
               accRaw = null;
@@ -4702,11 +5030,16 @@ export function observeUserAccount(
         ownerUid,
         (snapshot) => {
           receivedAccountSources.add('user');
+          userFromCache = snapshot.metadata.fromCache;
+          if (!snapshot.metadata.fromCache) {
+            serverBlockVerifyDone = false;
+          }
           userRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
           emitMerged();
         },
         () => {
           receivedAccountSources.add('user');
+          userFromCache = false;
           emitMerged();
         }
       )
@@ -4733,11 +5066,13 @@ export function observeUserAccount(
           authUid,
           (snapshot) => {
             receivedAccountSources.add('auth_user');
+            authUserFromCache = snapshot.metadata.fromCache;
             authUserRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
           () => {
             receivedAccountSources.add('auth_user');
+            authUserFromCache = false;
             emitMerged();
           }
         ),
@@ -4746,11 +5081,13 @@ export function observeUserAccount(
           authUid,
           (snapshot) => {
             receivedAccountSources.add('auth_acc');
+            authAccFromCache = snapshot.metadata.fromCache;
             authAccRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
           () => {
             receivedAccountSources.add('auth_acc');
+            authAccFromCache = false;
             emitMerged();
           }
         ),
@@ -4781,6 +5118,7 @@ export function observeUserAccount(
     }
 
     return () => {
+      accountObserverDisposed = true;
       unsubs.forEach((u) => u());
     };
   });
@@ -4809,25 +5147,33 @@ export async function upsertUserAccount(params: {
   const lastLoginAt = new Date().toISOString().slice(0, 64);
 
   try {
-    const snap = await getDoc(docRef);
+    let snap = await getDocServerFirst(docRef, true);
+    if (!snap.exists() && snap.metadata.fromCache) {
+      // Never blindly create & overwrite with default active/0-fields if server status is unknown
+      snap = await getDocFromServer(docRef);
+    }
     if (!snap.exists()) {
-      await setDoc(docRef, {
-        userId: uid,
-        ownerUid: uid,
-        email: safeEmail,
-        name: safeName,
-        role: 'user',
-        isAdmin: false,
-        status: 'active',
-        isBlocked: false,
-        accountType: safeAccountType,
-        authProvider: safeProvider,
-        emailVerified: true,
-        isSuspended: false,
-        lastLoginAt,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        docRef,
+        {
+          userId: uid,
+          ownerUid: uid,
+          email: safeEmail,
+          name: safeName,
+          role: 'user',
+          isAdmin: false,
+          status: 'active',
+          isBlocked: false,
+          accountType: safeAccountType,
+          authProvider: safeProvider,
+          emailVerified: true,
+          isSuspended: false,
+          lastLoginAt,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
     } else {
       const existingData = snap.data() as Record<string, unknown>;
       const existingName = safeStr(existingData?.name).trim();
@@ -4839,7 +5185,7 @@ export async function upsertUserAccount(params: {
         metadataUpdatedAt: serverTimestamp(),
       };
       // Auto-heal missing or placeholder "Member" name, and preserve genuine existing names
-      if (isPlaceholderUserName(existingName) || !isPlaceholderUserName(params.name)) {
+      if (isPlaceholderUserName(existingName) && !isPlaceholderUserName(safeName)) {
         updates.name = resolveBestRealUserName([params.name, existingName, auth.currentUser?.displayName], safeEmail);
       }
       if (!existingEmail && safeEmail) {
@@ -5398,7 +5744,11 @@ export async function ensureUserWalletInitialized(params: {
   const safeEmail = (params.userEmail || auth.currentUser?.email || 'user@gmail.com').trim().toLowerCase().slice(0, 160);
 
   try {
-    const snap = await getDoc(docRef);
+    // Always verify against server before creating an empty 0-balance wallet doc!
+    let snap = await getDocServerFirst(docRef, true);
+    if (!snap.exists() && snap.metadata.fromCache) {
+      snap = await getDocFromServer(docRef);
+    }
     const candidateRefCode = storage.normalizeReferralCode(
       params.referredByCode || storage.getPendingReferralCode()
     );

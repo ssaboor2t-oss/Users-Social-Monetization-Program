@@ -14,7 +14,11 @@ import {
   User as FirebaseUser,
   UserCredential,
 } from 'firebase/auth';
-import { auth, authPersistenceReady, ensureFirebaseAuth, googleProvider } from '../firebase';
+import {
+  doc,
+  getDocFromServer,
+} from 'firebase/firestore';
+import { auth, authPersistenceReady, db, ensureFirebaseAuth, googleProvider } from '../firebase';
 import { clearSharedDocCache, subscribeSharedDoc } from '../utils/sharedDocSnapshot';
 import {
   clearCanonicalSessionMapping,
@@ -98,7 +102,14 @@ function isFileOrCustomSchemeWrapper(): boolean {
 }
 
 let googleAuthInitPromise: Promise<void> | null = null;
+let nativeSilentRestoreAttempted = false;
 const inFlightUserDocSync = new Map<string, Promise<string>>();
+
+function isVerifiedFirebaseUser(fb: FirebaseUser | null | undefined): fb is FirebaseUser {
+  if (!fb || fb.isAnonymous) return false;
+  if (fb.emailVerified) return true;
+  return Boolean(fb.providerData?.some((p) => p?.providerId === 'google.com'));
+}
 
 function ensureNativeGoogleAuthInitialized(): Promise<void> {
   if (!isCapacitorNativeAndroid()) return Promise.resolve();
@@ -114,7 +125,43 @@ function ensureNativeGoogleAuthInitialized(): Promise<void> {
   return googleAuthInitPromise;
 }
 
+async function trySilentNativeGoogleRestore(): Promise<FirebaseUser | null> {
+  if (!isCapacitorNativeAndroid() || nativeSilentRestoreAttempted) {
+    return auth.currentUser;
+  }
+  if (auth.currentUser) return auth.currentUser;
+  if (storage.isSessionLocked()) return null;
+  const savedBackend = storage.getBackendAuthSession();
+  const savedUser = storage.getUser();
+  const hasSavedAccount = Boolean(
+    savedBackend ||
+      (savedUser && savedUser.userId && !savedUser.userId.startsWith('guest_'))
+  );
+  if (!hasSavedAccount) return null;
+
+  nativeSilentRestoreAttempted = true;
+  try {
+    await ensureNativeGoogleAuthInitialized();
+    const timeoutPromise = new Promise<null>((resolve) =>
+      window.setTimeout(() => resolve(null), 2500)
+    );
+    const refreshed = await Promise.race([
+      GoogleAuth.refresh().catch(() => null),
+      timeoutPromise,
+    ]);
+    const idToken = refreshed?.idToken;
+    if (!idToken) return auth.currentUser;
+    await setPersistence(auth, browserLocalPersistence).catch(() => {});
+    const credential = GoogleAuthProvider.credential(idToken);
+    const cred = await signInWithCredential(auth, credential);
+    return cred.user || auth.currentUser;
+  } catch {
+    return auth.currentUser;
+  }
+}
+
 const CANONICAL_SYNC_CACHE_KEY = 'boss_social_synced_canon_v1';
+const SESSION_CANON_SERVER_VERIFIED_KEY = 'boss_social_session_canon_verified_v1';
 const PRESENCE_SYNC_SESSION_KEY = 'boss_social_presence_synced_v1';
 
 interface CachedCanonicalSync {
@@ -123,11 +170,12 @@ interface CachedCanonicalSync {
   canonicalUid: string;
 }
 
-function readCachedCanonicalSync(authUid: string, emailLower: string): string | null {
+function readSessionVerifiedCanonicalSync(authUid: string, emailLower: string): string | null {
   try {
-    const raw =
-      sessionStorage.getItem(CANONICAL_SYNC_CACHE_KEY) ||
-      localStorage.getItem(CANONICAL_SYNC_CACHE_KEY);
+    if (sessionStorage.getItem(SESSION_CANON_SERVER_VERIFIED_KEY) !== authUid) {
+      return null;
+    }
+    const raw = sessionStorage.getItem(CANONICAL_SYNC_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CachedCanonicalSync>;
     if (!parsed.authUid || !parsed.canonicalUid) return null;
@@ -149,6 +197,7 @@ function saveCachedCanonicalSync(authUid: string, emailLower: string, canonicalU
       canonicalUid,
     } satisfies CachedCanonicalSync);
     sessionStorage.setItem(CANONICAL_SYNC_CACHE_KEY, payload);
+    sessionStorage.setItem(SESSION_CANON_SERVER_VERIFIED_KEY, authUid);
     localStorage.setItem(CANONICAL_SYNC_CACHE_KEY, payload);
   } catch {
     // ignore storage errors
@@ -158,6 +207,7 @@ function saveCachedCanonicalSync(authUid: string, emailLower: string, canonicalU
 function clearCachedCanonicalSync(): void {
   try {
     sessionStorage.removeItem(CANONICAL_SYNC_CACHE_KEY);
+    sessionStorage.removeItem(SESSION_CANON_SERVER_VERIFIED_KEY);
     sessionStorage.removeItem(PRESENCE_SYNC_SESSION_KEY);
     localStorage.removeItem(CANONICAL_SYNC_CACHE_KEY);
   } catch {
@@ -169,29 +219,21 @@ async function syncFirebaseUserToFirestore(
   fbUser: FirebaseUser,
   hints?: { email?: string | null; name?: string | null; forceFullSync?: boolean }
 ): Promise<string> {
-  if (!fbUser || !fbUser.emailVerified) return fbUser?.uid || '';
+  const fallbackUid = fbUser?.uid || '';
+  if (!isVerifiedFirebaseUser(fbUser)) return fallbackUid;
   const uid = fbUser.uid;
   const providerEmail =
     fbUser.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email || '';
   const fbEmailLower = (fbUser.email || hints?.email || providerEmail || '').trim().toLowerCase();
 
   if (!hints?.forceFullSync) {
-    const cachedCanon =
-      readCachedCanonicalSync(uid, fbEmailLower) ||
-      (() => {
-        const active = resolveActiveCanonicalUid(uid);
-        if (!active || active.includes('@') || active.startsWith('guest_')) return null;
-        const emailOwner = fbEmailLower ? storage.findUidByEmail(fbEmailLower) : null;
-        if (fbEmailLower && emailOwner && emailOwner !== active) return null;
-        return active;
-      })();
-    if (cachedCanon) {
-      setCanonicalSessionMapping(cachedCanon, [cachedCanon, uid], fbEmailLower);
+    const sessionCanon = readSessionVerifiedCanonicalSync(uid, fbEmailLower);
+    if (sessionCanon) {
+      setCanonicalSessionMapping(sessionCanon, [sessionCanon, uid], fbEmailLower);
       if (fbEmailLower) {
-        storage.mapEmailToUid(fbEmailLower, cachedCanon);
+        storage.mapEmailToUid(fbEmailLower, sessionCanon);
       }
-      saveCachedCanonicalSync(uid, fbEmailLower, cachedCanon);
-      return cachedCanon;
+      return sessionCanon;
     }
   }
 
@@ -229,7 +271,7 @@ async function syncFirebaseUserToFirestore(
           email: fbEmailLower || fbUser.email,
           displayName: fbUser.displayName || hints?.name || null,
           photoURL: fbUser.photoURL,
-          emailVerified: fbUser.emailVerified,
+          emailVerified: fbUser.emailVerified || isVerifiedFirebaseUser(fbUser),
         },
         hintName: hints?.name || (isSameEmailPriorSession ? priorSession?.name || null : null),
         previousShadowUid,
@@ -294,7 +336,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const currentFb = auth.currentUser;
       let resolvedUid = params.uid || currentFb?.uid || '';
       const isInteractiveLogin = params.authMethod !== 'session_restore';
-      if (currentFb && currentFb.emailVerified) {
+      if (isVerifiedFirebaseUser(currentFb)) {
         resolvedUid = await syncFirebaseUserToFirestore(currentFb, {
           forceFullSync: isInteractiveLogin,
         });
@@ -347,7 +389,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try {
           const redirectRes = await getRedirectResult(auth);
           if (!active) return;
-          if (redirectRes?.user && redirectRes.user.emailVerified) {
+          if (isVerifiedFirebaseUser(redirectRes?.user)) {
             setFirebaseUser(redirectRes.user);
             const canonical = await syncFirebaseUserToFirestore(redirectRes.user, {
               forceFullSync: true,
@@ -367,9 +409,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         unsubscribe = onAuthStateChanged(auth, (fb) => {
           if (!active) return;
           resetUserAccountsPermissionCache();
-          const verified = fb && fb.emailVerified ? fb : null;
-          setFirebaseUser(verified);
+          const verified = isVerifiedFirebaseUser(fb) ? fb : null;
           if (verified) {
+            setFirebaseUser(verified);
             const verifiedEmail = (verified.email || '').trim().toLowerCase();
             const storedBackend = storage.getBackendAuthSession();
             if (
@@ -388,25 +430,64 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             void syncFirebaseUserToFirestore(verified).then((canonical) => {
               if (active) setResolvedCanonicalUid(canonical || verified.uid);
             });
+            setIsAuthLoading(false);
+            return;
+          }
+
+          if (isCapacitorNativeAndroid() && !nativeSilentRestoreAttempted) {
+            void trySilentNativeGoogleRestore().then((restored) => {
+              if (!active) return;
+              const restoredVerified = isVerifiedFirebaseUser(restored) ? restored : null;
+              if (restoredVerified) {
+                setFirebaseUser(restoredVerified);
+                void syncFirebaseUserToFirestore(restoredVerified).then((canonical) => {
+                  if (active) setResolvedCanonicalUid(canonical || restoredVerified.uid);
+                });
+                setIsAuthLoading(false);
+                return;
+              }
+              setFirebaseUser(null);
+              const sanitizeUid = (candidate?: string | null): string | null =>
+                candidate && !candidate.startsWith('guest_') && !candidate.includes('@')
+                  ? candidate
+                  : null;
+              const stored = storage.getBackendAuthSession();
+              const storedUser = storage.getUser();
+              const fallbackUid =
+                sanitizeUid(stored?.ownerUid) ||
+                sanitizeUid(stored?.userId) ||
+                sanitizeUid(storedUser?.userId) ||
+                sanitizeUid(resolveActiveCanonicalUid()) ||
+                null;
+              if (fallbackUid) {
+                setResolvedCanonicalUid(fallbackUid);
+              } else {
+                setResolvedCanonicalUid(null);
+                setCanonicalUser(null);
+              }
+              setIsAuthLoading(false);
+            });
+            return;
+          }
+
+          setFirebaseUser(null);
+          const sanitizeUid = (candidate?: string | null): string | null =>
+            candidate && !candidate.startsWith('guest_') && !candidate.includes('@')
+              ? candidate
+              : null;
+          const stored = storage.getBackendAuthSession();
+          const storedUser = storage.getUser();
+          const fallbackUid =
+            sanitizeUid(stored?.ownerUid) ||
+            sanitizeUid(stored?.userId) ||
+            sanitizeUid(storedUser?.userId) ||
+            sanitizeUid(resolveActiveCanonicalUid()) ||
+            null;
+          if (fallbackUid) {
+            setResolvedCanonicalUid(fallbackUid);
           } else {
-            const sanitizeUid = (candidate?: string | null): string | null =>
-              candidate && !candidate.startsWith('guest_') && !candidate.includes('@')
-                ? candidate
-                : null;
-            const stored = storage.getBackendAuthSession();
-            const storedUser = storage.getUser();
-            const fallbackUid =
-              sanitizeUid(stored?.ownerUid) ||
-              sanitizeUid(stored?.userId) ||
-              sanitizeUid(storedUser?.userId) ||
-              sanitizeUid(resolveActiveCanonicalUid()) ||
-              null;
-            if (fallbackUid) {
-              setResolvedCanonicalUid(fallbackUid);
-            } else {
-              setResolvedCanonicalUid(null);
-              setCanonicalUser(null);
-            }
+            setResolvedCanonicalUid(null);
+            setCanonicalUser(null);
           }
           setIsAuthLoading(false);
         });
@@ -454,6 +535,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let adminRoleRaw: Record<string, unknown> | null = null;
     let authAdminRoleRaw: Record<string, unknown> | null = null;
     let emailAdminRoleRaw: Record<string, unknown> | null = null;
+    let uFromCache = false;
+    let aFromCache = false;
+    let wFromCache = false;
+    let serverZeroRefreshDone = false;
+    let serverZeroRefreshInFlight = false;
     let hasAnySnapshot = false;
     const receivedBalSources = new Set<string>();
     let expectedBalSourcesCount = 4;
@@ -515,6 +601,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ]);
       // Avoid flashing 0 while sibling wallet/account snapshots are still in flight
       if (maxBal === 0 && receivedBalSources.size < expectedBalSourcesCount) {
+        return;
+      }
+      // If all loaded docs are from local cache and still show 0, verify once against server before committing 0
+      if (maxBal === 0 && (uFromCache || aFromCache || wFromCache) && !serverZeroRefreshDone) {
+        if (!serverZeroRefreshInFlight) {
+          serverZeroRefreshInFlight = true;
+          void Promise.allSettled([
+            getDocFromServer(doc(db, 'userWallets', targetUid)),
+            getDocFromServer(doc(db, 'users', targetUid)),
+            getDocFromServer(doc(db, 'userAccounts', targetUid)),
+          ]).then(([sW, sU, sA]) => {
+            serverZeroRefreshInFlight = false;
+            serverZeroRefreshDone = true;
+            if (cancelled) return;
+            if (sW.status === 'fulfilled') {
+              wFromCache = false;
+              wRaw = sW.value.exists() ? (sW.value.data() as Record<string, unknown>) : null;
+            }
+            if (sU.status === 'fulfilled') {
+              uFromCache = false;
+              uRaw = sU.value.exists() ? (sU.value.data() as Record<string, unknown>) : null;
+            }
+            if (sA.status === 'fulfilled') {
+              aFromCache = false;
+              aRaw = sA.value.exists() ? (sA.value.data() as Record<string, unknown>) : null;
+            }
+            emitCanonical();
+          });
+        }
         return;
       }
 
@@ -632,11 +747,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (snap) => {
             hasAnySnapshot = true;
             receivedBalSources.add('u');
+            uFromCache = snap.metadata.fromCache;
             uRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
             emitCanonical();
           },
           () => {
             receivedBalSources.add('u');
+            uFromCache = false;
             emitCanonical();
           }
         )
@@ -648,11 +765,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (snap) => {
             hasAnySnapshot = true;
             receivedBalSources.add('a');
+            aFromCache = snap.metadata.fromCache;
             aRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
             emitCanonical();
           },
           () => {
             receivedBalSources.add('a');
+            aFromCache = false;
             emitCanonical();
           }
         )
@@ -664,11 +783,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (snap) => {
             hasAnySnapshot = true;
             receivedBalSources.add('w');
+            wFromCache = snap.metadata.fromCache;
             wRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
             emitCanonical();
           },
           () => {
             receivedBalSources.add('w');
+            wFromCache = false;
             emitCanonical();
           }
         )
@@ -838,7 +959,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 await setPersistence(auth, browserLocalPersistence).catch(() => {});
                 const credential = GoogleAuthProvider.credential(idToken);
                 const cred = await signInWithCredential(auth, credential);
-                if (cred.user?.emailVerified && !cancelled) {
+                if (isVerifiedFirebaseUser(cred.user) && !cancelled) {
                   setFirebaseUser(cred.user);
                   const canonical = await syncFirebaseUserToFirestore(cred.user, {
                     forceFullSync: true,
@@ -918,7 +1039,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       const credential = GoogleAuthProvider.credential(idToken);
       const cred = await signInWithCredential(auth, credential);
-      if (cred.user?.emailVerified) {
+      if (isVerifiedFirebaseUser(cred.user)) {
         setFirebaseUser(cred.user);
         const canonical = await syncFirebaseUserToFirestore(cred.user, {
           email: googleUser?.email || null,
@@ -935,7 +1056,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (isElectronDesktop()) {
       try {
         const cred = await signInWithPopup(auth, activeProvider);
-        if (cred.user?.emailVerified) {
+        if (isVerifiedFirebaseUser(cred.user)) {
           setFirebaseUser(cred.user);
           const canonical = await syncFirebaseUserToFirestore(cred.user, {
             forceFullSync: true,
@@ -973,7 +1094,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const redirectRes = await getRedirectResult(auth);
         if (redirectRes?.user) {
-          if (redirectRes.user.emailVerified) {
+          if (isVerifiedFirebaseUser(redirectRes.user)) {
             setFirebaseUser(redirectRes.user);
             const canonical = await syncFirebaseUserToFirestore(redirectRes.user, {
               forceFullSync: true,
@@ -991,7 +1112,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // 4. Standard Web: Popup flow
     const cred = await signInWithPopup(auth, activeProvider);
-    if (cred.user?.emailVerified) {
+    if (isVerifiedFirebaseUser(cred.user)) {
       setFirebaseUser(cred.user);
       const canonical = await syncFirebaseUserToFirestore(cred.user, {
         forceFullSync: true,

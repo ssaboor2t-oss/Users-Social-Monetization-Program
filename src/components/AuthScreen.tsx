@@ -76,7 +76,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const isSavedAccountConnected = Boolean(
     !blockedNotice &&
       firebaseUser &&
-      firebaseUser.emailVerified &&
+      !firebaseUser.isAnonymous &&
+      (firebaseUser.emailVerified ||
+        firebaseUser.providerData?.some((p) => p?.providerId === 'google.com')) &&
       (!displayLockedEmail ||
         (firebaseUser.email || '').trim().toLowerCase() === displayLockedEmail.trim().toLowerCase())
   );
@@ -299,9 +301,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const restoredFb = await ensureFirebaseAuth().catch(() => null);
       const targetEmail = (displayLockedEmail || '').trim().toLowerCase();
       const restoredEmail = (restoredFb?.email || '').trim().toLowerCase();
+      const isRestoredVerified =
+        Boolean(restoredFb) &&
+        !restoredFb?.isAnonymous &&
+        Boolean(
+          restoredFb?.emailVerified ||
+            restoredFb?.providerData?.some((p) => p?.providerId === 'google.com')
+        );
       if (
         restoredFb &&
-        restoredFb.emailVerified &&
+        isRestoredVerified &&
         (!targetEmail || restoredEmail === targetEmail) &&
         onQuickResumeSavedAccount()
       ) {

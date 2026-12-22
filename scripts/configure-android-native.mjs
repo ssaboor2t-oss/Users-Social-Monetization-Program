@@ -150,6 +150,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Message;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -255,9 +256,14 @@ public class MainActivity extends BridgeActivity {
       if (this.bridge != null && this.bridge.getWebView() != null) {
         WebView webView = this.bridge.getWebView();
         webView.clearCache(true);
+        CookieManager cookieManager = CookieManager.getInstance();
+        cookieManager.setAcceptCookie(true);
+        cookieManager.setAcceptThirdPartyCookies(webView, true);
         WebSettings settings = webView.getSettings();
         if (settings != null) {
           settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+          settings.setDomStorageEnabled(true);
+          settings.setDatabaseEnabled(true);
           settings.setSupportMultipleWindows(true);
           settings.setJavaScriptCanOpenWindowsAutomatically(true);
         }

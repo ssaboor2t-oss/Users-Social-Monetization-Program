@@ -851,7 +851,17 @@ export function useEarnDashboard(params: {
     fetchedSubmissionsUidRef.current = null;
     fetchedReferralsUidRef.current = null;
     fetchedPayoutsUidRef.current = null;
-    setWalletState(buildDefaultWalletState(Boolean(userId), userId));
+    const baseWallet = buildDefaultWalletState(Boolean(userId), userId);
+    const preservedCanonicalBal =
+      userId &&
+      typeof canonicalBalancePropRef.current === 'number' &&
+      Number.isFinite(canonicalBalancePropRef.current)
+        ? Math.max(0, canonicalBalancePropRef.current)
+        : 0;
+    if (preservedCanonicalBal > 0) {
+      baseWallet.balancePkr = preservedCanonicalBal;
+    }
+    setWalletState(baseWallet);
     setTasks([]);
     setActiveTask(null);
     setActiveBannerAds([]);
@@ -1458,7 +1468,7 @@ export function useEarnDashboard(params: {
       if (needSubs) fetchedSubmissionsUidRef.current = userId;
 
       const [feedItems, subs] = await Promise.all([
-        needFeed ? fsService.fetchActiveFeedCampaignsOnce() : Promise.resolve(null),
+        needFeed ? fsService.fetchActiveFeedCampaignsOnce(force) : Promise.resolve(null),
         needSubs ? fsService.fetchUserTaskSubmissionsOnce(userId) : Promise.resolve(null),
       ]);
 
@@ -1702,7 +1712,10 @@ export function useEarnDashboard(params: {
       )
     );
 
-    if (isFirebaseUser) {
+    const hasLiveFbAuth =
+      isFirebaseUser || Boolean(auth.currentUser);
+
+    if (hasLiveFbAuth) {
       unsubs.push(
         fsService.observeActiveFeedCampaigns((feedItems) => {
           fetchedFeedUidRef.current = userId;

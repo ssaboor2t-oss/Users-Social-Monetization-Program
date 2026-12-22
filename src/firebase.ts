@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
@@ -20,6 +21,7 @@ import {
   PartialWithFieldValue,
   persistentLocalCache,
   persistentMultipleTabManager,
+  persistentSingleTabManager,
   setDoc,
   SetOptions,
   UpdateData,
@@ -37,8 +39,69 @@ const FIRESTORE_DATABASE_ID =
 
 const app = initializeApp(firebaseConfig);
 
+function isSingleWebViewWrapper(): boolean {
+  try {
+    if (Capacitor.isNativePlatform()) return true;
+  } catch {
+    // ignore Capacitor check errors
+  }
+  if (typeof window === 'undefined') return false;
+  const proto = window.location.protocol;
+  const host = window.location.hostname;
+  return (
+    proto === 'file:' ||
+    proto === 'capacitor:' ||
+    proto === 'ionic:' ||
+    host === 'appassets.androidplatform.net'
+  );
+}
+
 function createFirestoreInstance(): Firestore {
-  // Primary: IndexedDB persistent cache shared safely across browser tabs so refreshes
+  // On Capacitor Android APK / single-WebView wrappers, multi-tab Web Locks & BroadcastChannel
+  // lease coordination can stall or trigger async ca9/b815 errors in Android System WebView.
+  // Use single-tab forced ownership cache on APK while preserving multi-tab cache on Web/EXE.
+  if (isSingleWebViewWrapper()) {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalAutoDetectLongPolling: true,
+          localCache: persistentLocalCache({
+            tabManager: persistentSingleTabManager({ forceOwnership: true }),
+          }),
+        },
+        FIRESTORE_DATABASE_ID
+      );
+    } catch {
+      try {
+        return initializeFirestore(
+          app,
+          {
+            experimentalAutoDetectLongPolling: true,
+            localCache: persistentLocalCache({
+              tabManager: persistentSingleTabManager(undefined),
+            }),
+          },
+          FIRESTORE_DATABASE_ID
+        );
+      } catch {
+        try {
+          return initializeFirestore(
+            app,
+            {
+              experimentalAutoDetectLongPolling: true,
+              localCache: memoryLocalCache(),
+            },
+            FIRESTORE_DATABASE_ID
+          );
+        } catch {
+          return getFirestore(app, FIRESTORE_DATABASE_ID);
+        }
+      }
+    }
+  }
+
+  // Primary on Web & Electron: IndexedDB persistent cache shared safely across browser tabs so refreshes
   // only pay Firestore reads for changed delta documents.
   try {
     return initializeFirestore(

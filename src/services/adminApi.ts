@@ -1,4 +1,12 @@
-import { doc, getDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, serverTimestamp } from 'firebase/firestore';
+
+async function getDocServerFirstOrCache(ref: ReturnType<typeof doc>) {
+  try {
+    return await getDocFromServer(ref);
+  } catch {
+    return getDoc(ref);
+  }
+}
 import {
   auth,
   db,
@@ -326,7 +334,10 @@ export async function syncAdminUserPresence(payload: {
   const syncCollection = async (collName: 'users' | 'userAccounts', docId: string, allowCreate: boolean) => {
     try {
       const ref = doc(db, collName, docId);
-      const snap = await getDoc(ref);
+      let snap = await getDocServerFirstOrCache(ref);
+      if (!snap.exists() && snap.metadata.fromCache) {
+        snap = await getDocFromServer(ref);
+      }
       if (!snap.exists()) {
         if (!allowCreate) return;
         const baseDoc: Record<string, unknown> = {
@@ -1285,13 +1296,13 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
         auth.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser.uid : null;
       const cleanHint = (emailHint || initialEmailHint || '').trim().toLowerCase();
       const [wRes, lwRes, uRes, aRes, authWRes, authLwRes, emailLwRes] = await Promise.allSettled([
-        getDoc(doc(db, 'userWallets', targetUid)),
-        getDoc(doc(db, 'wallets', targetUid)),
-        getDoc(doc(db, 'users', targetUid)),
-        getDoc(doc(db, 'userAccounts', targetUid)),
-        authUid && authUid !== targetUid ? getDoc(doc(db, 'userWallets', authUid)) : Promise.resolve(null),
-        authUid && authUid !== targetUid ? getDoc(doc(db, 'wallets', authUid)) : Promise.resolve(null),
-        cleanHint && cleanHint !== targetUid ? getDoc(doc(db, 'wallets', cleanHint)) : Promise.resolve(null),
+        getDocServerFirstOrCache(doc(db, 'userWallets', targetUid)),
+        getDocServerFirstOrCache(doc(db, 'wallets', targetUid)),
+        getDocServerFirstOrCache(doc(db, 'users', targetUid)),
+        getDocServerFirstOrCache(doc(db, 'userAccounts', targetUid)),
+        authUid && authUid !== targetUid ? getDocServerFirstOrCache(doc(db, 'userWallets', authUid)) : Promise.resolve(null),
+        authUid && authUid !== targetUid ? getDocServerFirstOrCache(doc(db, 'wallets', authUid)) : Promise.resolve(null),
+        cleanHint && cleanHint !== targetUid ? getDocServerFirstOrCache(doc(db, 'wallets', cleanHint)) : Promise.resolve(null),
       ]);
       const readData = (
         res: PromiseSettledResult<Awaited<ReturnType<typeof getDoc>> | null>
