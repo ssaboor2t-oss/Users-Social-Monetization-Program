@@ -21,12 +21,16 @@ import {
 import { auth, authPersistenceReady, db, ensureFirebaseAuth, googleProvider } from '../firebase';
 import { clearSharedDocCache, subscribeSharedDoc } from '../utils/sharedDocSnapshot';
 import {
+  checkAccountBlockStatusForAuth,
   clearCanonicalSessionMapping,
+  isCurrentAccountBlocked,
   resetUserAccountsPermissionCache,
+  resolveAccountSuspensionState,
   resolveActiveCanonicalUid,
   resolveAuthoritativeBalanceFromDocs,
   resolveBestRealUserName,
   setCanonicalSessionMapping,
+  setClientBlockedState,
   syncAndMergeCanonicalUserAccount,
 } from '../services/firestoreService';
 import * as adminApi from '../services/adminApi';
@@ -133,6 +137,11 @@ async function trySilentNativeGoogleRestore(): Promise<FirebaseUser | null> {
   if (storage.isSessionLocked()) return null;
   const savedBackend = storage.getBackendAuthSession();
   const savedUser = storage.getUser();
+  const savedCandidateUid = savedBackend?.ownerUid || savedBackend?.userId || savedUser?.userId;
+  const savedCandidateEmail = savedBackend?.email || savedUser?.identifier;
+  if (isCurrentAccountBlocked(savedCandidateUid, savedCandidateEmail)) {
+    return null;
+  }
   const hasSavedAccount = Boolean(
     savedBackend ||
       (savedUser && savedUser.userId && !savedUser.userId.startsWith('guest_'))
@@ -154,7 +163,20 @@ async function trySilentNativeGoogleRestore(): Promise<FirebaseUser | null> {
     await setPersistence(auth, browserLocalPersistence).catch(() => {});
     const credential = GoogleAuthProvider.credential(idToken);
     const cred = await signInWithCredential(auth, credential);
-    return cred.user || auth.currentUser;
+    const restoredUser = cred.user || auth.currentUser;
+    if (restoredUser) {
+      const blockStatus = await checkAccountBlockStatusForAuth({
+        uid: restoredUser.uid,
+        email: restoredUser.email,
+        preferServer: true,
+      }).catch(() => ({ isBlocked: false }));
+      if (blockStatus.isBlocked) {
+        await GoogleAuth.signOut().catch(() => {});
+        await signOut(auth).catch(() => {});
+        return null;
+      }
+    }
+    return restoredUser;
   } catch {
     return auth.currentUser;
   }
@@ -226,7 +248,7 @@ async function syncFirebaseUserToFirestore(
     fbUser.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email || '';
   const fbEmailLower = (fbUser.email || hints?.email || providerEmail || '').trim().toLowerCase();
 
-  if (!hints?.forceFullSync) {
+  if (!hints?.forceFullSync && !isCurrentAccountBlocked(uid, fbEmailLower)) {
     const sessionCanon = readSessionVerifiedCanonicalSync(uid, fbEmailLower);
     if (sessionCanon) {
       setCanonicalSessionMapping(sessionCanon, [sessionCanon, uid], fbEmailLower);
@@ -281,6 +303,17 @@ async function syncFirebaseUserToFirestore(
       });
       const canonicalUid = mergeRes.uid || uid;
       const mergedEmail = (mergeRes.email || fbEmailLower || fbUser.email || '').trim().toLowerCase();
+      if (mergeRes.isBlocked) {
+        clearCachedCanonicalSync();
+        setClientBlockedState({
+          uid: canonicalUid,
+          email: mergedEmail || fbEmailLower,
+          linkedUids: mergeRes.linkedUids || [canonicalUid, uid],
+          blocked: true,
+          persist: true,
+        });
+        return canonicalUid;
+      }
       setCanonicalSessionMapping(
         canonicalUid,
         mergeRes.linkedUids || [canonicalUid, uid],
@@ -345,6 +378,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setResolvedCanonicalUid(params.uid);
       }
       const targetUid = resolvedUid || params.uid || '';
+      if (isCurrentAccountBlocked(targetUid, params.email || currentFb?.email)) {
+        return;
+      }
       if (!isInteractiveLogin && targetUid) {
         try {
           if (sessionStorage.getItem(PRESENCE_SYNC_SESSION_KEY) === targetUid) {
@@ -428,7 +464,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setResolvedCanonicalUid(null);
             }
             void syncFirebaseUserToFirestore(verified).then((canonical) => {
-              if (active) setResolvedCanonicalUid(canonical || verified.uid);
+              if (!active) return;
+              const finalUid = canonical || verified.uid;
+              setResolvedCanonicalUid(finalUid);
+              if (isCurrentAccountBlocked(finalUid, verifiedEmail)) {
+                setCanonicalUser((prev) => ({
+                  uid: prev?.uid || finalUid,
+                  name: prev?.name || verified.displayName || 'Boss Member',
+                  email: prev?.email || verifiedEmail,
+                  walletBalance: prev?.walletBalance || 0,
+                  balancePKR: prev?.balancePKR || 0,
+                  isVerified: false,
+                  isBlocked: true,
+                  isSuspended: true,
+                  role: prev?.role,
+                  photoURL: prev?.photoURL,
+                }));
+              }
             });
             setIsAuthLoading(false);
             return;
@@ -538,8 +590,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let uFromCache = false;
     let aFromCache = false;
     let wFromCache = false;
+    let authUFromCache = false;
+    let authAFromCache = false;
     let serverZeroRefreshDone = false;
     let serverZeroRefreshInFlight = false;
+    let serverBlockRefreshDone = false;
+    let serverBlockRefreshInFlight = false;
+    let serverBlockTimer: ReturnType<typeof setTimeout> | null = null;
     let hasAnySnapshot = false;
     const receivedBalSources = new Set<string>();
     let expectedBalSourcesCount = 4;
@@ -588,6 +645,76 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const safeEmailLw = docMatchesEmail(emailLwRaw) ? emailLwRaw : null;
 
       if (!safeU && !safeA && !safeW && !safeLw && !safeAuthU && !safeAuthA && !safeAuthW && !safeAuthLw && !safeEmailLw) return;
+      const authUidNow = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
+      const accountPairs: Array<{ doc: Record<string, unknown> | null; fromCache: boolean }> = [
+        { doc: safeU, fromCache: uFromCache },
+        { doc: safeA, fromCache: aFromCache },
+        { doc: safeAuthU, fromCache: authUFromCache },
+        { doc: safeAuthA, fromCache: authAFromCache },
+      ].filter((p) => Boolean(p.doc));
+
+      const blockResolution = resolveAccountSuspensionState({
+        userDoc: safeU || safeAuthU,
+        accountDoc: safeA || safeAuthA,
+        extraPrimaryDocs: [
+          safeU && safeAuthU ? safeAuthU : null,
+          safeA && safeAuthA ? safeAuthA : null,
+        ],
+      });
+
+      const allAccDocsFromCache =
+        accountPairs.length > 0 && accountPairs.every((p) => p.fromCache);
+
+      const triggerCanonicalServerBlockVerify = () => {
+        if (serverBlockRefreshInFlight || cancelled) return;
+        serverBlockRefreshInFlight = true;
+        void Promise.allSettled([
+          getDocFromServer(doc(db, 'users', targetUid)),
+          getDocFromServer(doc(db, 'userAccounts', targetUid)),
+          ...(authUidNow && authUidNow !== targetUid
+            ? [
+                getDocFromServer(doc(db, 'users', authUidNow)),
+                getDocFromServer(doc(db, 'userAccounts', authUidNow)),
+              ]
+            : []),
+        ]).then(([sU, sA, sAU, sAA]) => {
+          serverBlockRefreshInFlight = false;
+          serverBlockRefreshDone = true;
+          if (cancelled) return;
+          if (sU.status === 'fulfilled') {
+            uFromCache = false;
+            uRaw = sU.value.exists() ? (sU.value.data() as Record<string, unknown>) : null;
+          }
+          if (sA.status === 'fulfilled') {
+            aFromCache = false;
+            aRaw = sA.value.exists() ? (sA.value.data() as Record<string, unknown>) : null;
+          }
+          if (sAU && sAU.status === 'fulfilled') {
+            authUFromCache = false;
+            authURaw = sAU.value.exists() ? (sAU.value.data() as Record<string, unknown>) : null;
+          }
+          if (sAA && sAA.status === 'fulfilled') {
+            authAFromCache = false;
+            authARaw = sAA.value.exists() ? (sAA.value.data() as Record<string, unknown>) : null;
+          }
+          emitCanonical();
+        });
+      };
+
+      if (!blockResolution.isBlocked && allAccDocsFromCache && !serverBlockRefreshDone) {
+        if (!serverBlockTimer && !serverBlockRefreshInFlight) {
+          serverBlockTimer = setTimeout(() => {
+            serverBlockTimer = null;
+            if (!cancelled && !serverBlockRefreshDone) {
+              triggerCanonicalServerBlockVerify();
+            }
+          }, 1000);
+        }
+      } else if (!allAccDocsFromCache && serverBlockTimer) {
+        clearTimeout(serverBlockTimer);
+        serverBlockTimer = null;
+      }
+
       const { balancePKR: maxBal } = resolveAuthoritativeBalanceFromDocs([
         safeU,
         safeA,
@@ -600,11 +727,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         safeEmailLw,
       ]);
       // Avoid flashing 0 while sibling wallet/account snapshots are still in flight
-      if (maxBal === 0 && receivedBalSources.size < expectedBalSourcesCount) {
+      if (!blockResolution.isBlocked && maxBal === 0 && receivedBalSources.size < expectedBalSourcesCount) {
         return;
       }
       // If all loaded docs are from local cache and still show 0, verify once against server before committing 0
-      if (maxBal === 0 && (uFromCache || aFromCache || wFromCache) && !serverZeroRefreshDone) {
+      if (!blockResolution.isBlocked && maxBal === 0 && (uFromCache || aFromCache || wFromCache) && !serverZeroRefreshDone) {
         if (!serverZeroRefreshInFlight) {
           serverZeroRefreshInFlight = true;
           void Promise.allSettled([
@@ -664,6 +791,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       )
         .trim()
         .toLowerCase();
+
+      if (blockResolution.isBlocked) {
+        setClientBlockedState({
+          uid: targetUid,
+          email: bestEmail || expectedEmailLower,
+          linkedUids: authUidNow && authUidNow !== targetUid ? [targetUid, authUidNow] : [targetUid],
+          blocked: true,
+          persist: true,
+        });
+      } else if (accountPairs.length > 0 && (!allAccDocsFromCache || serverBlockRefreshDone)) {
+        setClientBlockedState({
+          uid: targetUid,
+          email: bestEmail || expectedEmailLower,
+          linkedUids: authUidNow && authUidNow !== targetUid ? [targetUid, authUidNow] : [targetUid],
+          blocked: false,
+          persist: true,
+        });
+      }
+
       const bestName = resolveBestRealUserName(
         [
           safeU?.name,
@@ -707,7 +853,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         email: bestEmail,
         walletBalance: maxBal,
         balancePKR: maxBal,
-        isVerified: true,
+        isVerified: !blockResolution.isBlocked,
+        isBlocked: blockResolution.isBlocked,
+        isSuspended: blockResolution.isBlocked,
         role: bestRole,
         photoURL: bestPhoto,
         referredBy,
@@ -829,11 +977,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             (snap) => {
               hasAnySnapshot = true;
               receivedBalSources.add('auth_u');
+              authUFromCache = snap.metadata.fromCache;
+              if (!snap.metadata.fromCache) {
+                serverBlockRefreshDone = false;
+              }
               authURaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
             () => {
               receivedBalSources.add('auth_u');
+              authUFromCache = false;
               emitCanonical();
             }
           ),
@@ -843,11 +996,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             (snap) => {
               hasAnySnapshot = true;
               receivedBalSources.add('auth_a');
+              authAFromCache = snap.metadata.fromCache;
+              if (!snap.metadata.fromCache) {
+                serverBlockRefreshDone = false;
+              }
               authARaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
             () => {
               receivedBalSources.add('auth_a');
+              authAFromCache = false;
               emitCanonical();
             }
           ),
@@ -921,6 +1079,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       cancelled = true;
+      if (serverBlockTimer) {
+        clearTimeout(serverBlockTimer);
+        serverBlockTimer = null;
+      }
       unsubs.forEach((u) => u());
     };
   }, [targetCanonicalUid, firebaseUser?.uid, firebaseUser?.email, isAuthLoading]);

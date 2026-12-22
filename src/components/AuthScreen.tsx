@@ -10,8 +10,10 @@ import * as storage from '../utils/storage';
 import * as adminApi from '../services/adminApi';
 import {
   clearCanonicalSessionMapping,
+  getPersistedBlockedLockForAccount,
   resolveBestRealUserName,
   setCanonicalSessionMapping,
+  setClientBlockedState,
   syncAndMergeCanonicalUserAccount,
 } from '../services/firestoreService';
 import { clearSharedDocCache } from '../utils/sharedDocSnapshot';
@@ -22,7 +24,7 @@ interface AuthScreenProps {
   lockedName?: string | null;
   lockedEmail?: string | null;
   deviceId?: string;
-  onQuickResumeSavedAccount?: () => boolean;
+  onQuickResumeSavedAccount?: () => Promise<boolean> | boolean;
   onGoogleFirebaseSuccess: (params: {
     uid: string;
     name: string;
@@ -73,8 +75,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const displayLockedName = lockedName || savedGoogleAcc?.name || null;
   const displayLockedEmail = lockedEmail || savedGoogleAcc?.email || null;
   const displayLockedPhotoUrl = firebaseUser?.photoURL || savedGoogleAcc?.photoUrl || null;
+  const persistedBlockLock = getPersistedBlockedLockForAccount(
+    savedGoogleAcc?.uid,
+    displayLockedEmail
+  );
+  const effectiveBlockedNotice = blockedNotice || persistedBlockLock?.reason || null;
   const isSavedAccountConnected = Boolean(
-    !blockedNotice &&
+    !effectiveBlockedNotice &&
       firebaseUser &&
       !firebaseUser.isAnonymous &&
       (firebaseUser.emailVerified ||
@@ -162,11 +169,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       });
 
       if (mergeRes.isBlocked) {
+        const msg =
+          'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.';
+        setClientBlockedState({
+          uid: mergeRes.uid || fbUser.uid,
+          email: mergeRes.email || resolvedEmail,
+          linkedUids: mergeRes.linkedUids,
+          blocked: true,
+          persist: true,
+          reason: msg,
+        });
         await signOutFirebase().catch(() => {});
         setIsSigningIn(false);
-        setErrorMessage(
-          'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.'
-        );
+        setErrorMessage(msg);
         return;
       }
 
@@ -237,6 +252,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       } catch (verifyErr) {
         const vMsg = verifyErr instanceof Error ? verifyErr.message : '';
         if (vMsg.toLowerCase().includes('block/suspend')) {
+          setClientBlockedState({
+            uid: canonicalUid || fbUser.uid,
+            email: finalEmail,
+            blocked: true,
+            persist: true,
+            reason: vMsg,
+          });
           await signOutFirebase().catch(() => {});
           setIsSigningIn(false);
           setErrorMessage(vMsg);
@@ -292,12 +314,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setErrorMessage(null);
     setInfoMessage(null);
 
-    if (!blockedNotice && onQuickResumeSavedAccount) {
-      if (isSavedAccountConnected && onQuickResumeSavedAccount()) {
-        return;
-      }
+    if (!effectiveBlockedNotice && onQuickResumeSavedAccount) {
       setIsSigningIn(true);
       setBusyLabel('Opening your account...');
+      if (isSavedAccountConnected) {
+        const resumed = await onQuickResumeSavedAccount();
+        if (resumed) {
+          setIsSigningIn(false);
+          return;
+        }
+        if (getPersistedBlockedLockForAccount(savedGoogleAcc?.uid, displayLockedEmail)) {
+          setIsSigningIn(false);
+          return;
+        }
+      }
       const restoredFb = await ensureFirebaseAuth().catch(() => null);
       const targetEmail = (displayLockedEmail || '').trim().toLowerCase();
       const restoredEmail = (restoredFb?.email || '').trim().toLowerCase();
@@ -312,12 +342,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         restoredFb &&
         isRestoredVerified &&
         (!targetEmail || restoredEmail === targetEmail) &&
-        onQuickResumeSavedAccount()
+        (await onQuickResumeSavedAccount())
       ) {
         setIsSigningIn(false);
         return;
       }
       setIsSigningIn(false);
+      if (getPersistedBlockedLockForAccount(savedGoogleAcc?.uid, displayLockedEmail)) {
+        return;
+      }
     }
 
     await handleGoogleSignIn(displayLockedEmail || undefined);
@@ -344,10 +377,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </div>
 
         {/* Blocked Notice */}
-        {blockedNotice && (
+        {effectiveBlockedNotice && (
           <div className="rounded-xl bg-red-950/90 border border-red-400 p-3 text-xs font-semibold text-red-100 flex items-start gap-2 shadow-lg">
             <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-            <span>{blockedNotice}</span>
+            <span>{effectiveBlockedNotice}</span>
           </div>
         )}
 

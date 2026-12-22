@@ -34,14 +34,17 @@ import {
   fetchUserPayoutsOnce,
   getTrustedBalanceUpdateMs,
   isCloudUserVerified,
+  isCurrentAccountBlocked,
   isPlaceholderUserName,
   logOtpCodeToFirestore,
+  resolveAccountSuspensionState,
   resolveActiveCanonicalUid,
   resolveAuthoritativeBalanceFromDocs,
   resolveBestRealUserName,
   resolveCombinedWithdrawUnlock,
   resolveHighestValueCanonicalAccount,
   setCanonicalSessionMapping,
+  setClientBlockedState,
   submitTaskProofAtomic,
   syncAndMergeCanonicalUserAccount,
   verifyCampaignTaskBeforeSubmission,
@@ -323,7 +326,7 @@ export async function syncAdminUserPresence(payload: {
     preferred && isCloudUserVerified(preferred)
       ? preferred
       : resolveActiveCanonicalUid(fbUser.uid) || fbUser.uid;
-  if (!targetId || !canWriteToTargetUid(targetId)) return;
+  if (!targetId || !canWriteToTargetUid(targetId) || isCurrentAccountBlocked(targetId, cleanEmail)) return;
 
   const candidateName = resolveBestRealUserName(
     [payload.name, fbUser.displayName],
@@ -366,6 +369,15 @@ export async function syncAdminUserPresence(payload: {
         await setDoc(ref, baseDoc, { merge: true });
       } else {
         const existing = snap.data() as Record<string, unknown>;
+        if (resolveAccountSuspensionState({ userDoc: existing }).isBlocked) {
+          setClientBlockedState({
+            uid: targetId,
+            email: cleanEmail || safeStr(existing?.email),
+            blocked: true,
+            persist: true,
+          });
+          return;
+        }
         const existingName = safeStr(existing?.name).trim();
         const existingEmail = safeStr(existing?.email).trim().toLowerCase();
         const patch: Record<string, unknown> = {

@@ -36,7 +36,9 @@ import {
 } from '../types/models';
 import { safeNum, safeStr } from '../utils/crypto';
 import {
+  assertNotBlockedAccount,
   buildSyncDownwardBalanceUpdate,
+  isCurrentAccountBlocked,
   readDocBalancePKR,
   resolveActiveCanonicalUid,
   resolveAuthoritativeBalanceFromDocs,
@@ -117,6 +119,7 @@ export async function submitWalletDeposit(params: {
   }
   const authUid = currentUser.uid;
   const canonicalUid = resolveActiveCanonicalUid(authUid) || authUid;
+  assertNotBlockedAccount(canonicalUid, params.userEmail || currentUser.email, 'wallet deposit');
   const amount = Math.round(Number(params.amountPKR) * 100) / 100;
   if (!Number.isFinite(amount) || amount < 50 || amount > 1000000) {
     throw new Error('Please enter a valid deposit amount between Rs. 50 and Rs. 1,000,000.');
@@ -222,7 +225,7 @@ export function observeUserWalletDeposits(
 ): Unsubscribe {
   const authUid = auth.currentUser?.uid || '';
   const queryUids = Array.from(new Set([uid, authUid].filter(Boolean)));
-  if (queryUids.length === 0) {
+  if (queryUids.length === 0 || isCurrentAccountBlocked(uid || authUid, auth.currentUser?.email)) {
     onData([]);
     return () => {};
   }
@@ -613,6 +616,10 @@ export function clearAuctionObserverCaches(): void {
 }
 
 export function observeLiveAuctions(onData: (auctions: AuctionItem[]) => void): Unsubscribe {
+  if (isCurrentAccountBlocked(auth.currentUser?.uid, auth.currentUser?.email)) {
+    onData([]);
+    return () => {};
+  }
   // Intentionally avoid orderBy('createdAt', 'desc') because Firestore silently excludes
   // restarted/cloned auction documents if createdAt is missing, null, or pending serverTimestamp.
   return subscribeSessionLatchedAuctionPool<AuctionItem[]>(
@@ -748,7 +755,7 @@ export function observeUserAuctionBids(
   uid: string,
   onData: (bids: AuctionBid[]) => void
 ): Unsubscribe {
-  if (!uid) {
+  if (!uid || isCurrentAccountBlocked(uid, auth.currentUser?.email)) {
     onData([]);
     return () => {};
   }
@@ -838,6 +845,7 @@ export async function placeAuctionBid(params: {
   }
   const uid = resolveActiveCanonicalUid(currentUser.uid) || currentUser.uid;
   const authUid = currentUser.uid;
+  assertNotBlockedAccount(uid, params.userEmail || currentUser.email, 'auction bidding');
   const { auction, bidAmount } = params;
 
   if (auction.status !== 'LIVE') {
@@ -1080,6 +1088,7 @@ export async function placeAuctionComboBids(params: {
   }
   const uid = resolveActiveCanonicalUid(currentUser.uid) || currentUser.uid;
   const authUid = currentUser.uid;
+  assertNotBlockedAccount(uid, params.userEmail || currentUser.email, 'auction combo bidding');
   const { auction, bidAmounts } = params;
 
   if (auction.status !== 'LIVE') {
@@ -1327,7 +1336,7 @@ export async function fetchMyAuctionWinnerClaim(
   auctionId: string,
   uid: string
 ): Promise<AuctionWinnerClaimDetails | null> {
-  if (!auctionId) return null;
+  if (!auctionId || isCurrentAccountBlocked(uid || auth.currentUser?.uid, auth.currentUser?.email)) return null;
   const authUid = auth.currentUser?.uid || '';
   const candidateUids = Array.from(new Set([authUid, uid].filter(Boolean)));
   for (const candidateUid of candidateUids) {
@@ -1359,6 +1368,7 @@ export async function submitAuctionWinnerClaim(params: {
     throw new Error('Prize claim submit karne ke liye signed in hona zaroori hai.');
   }
   const canonicalUid = resolveActiveCanonicalUid(authUid) || authUid;
+  assertNotBlockedAccount(canonicalUid, params.email || auth.currentUser?.email, 'prize claim');
   const cleanName = params.name.trim().slice(0, 120);
   const cleanPhone = params.phone.trim().slice(0, 40);
   const cleanAddress = params.address.trim().slice(0, 320);
@@ -1435,6 +1445,7 @@ export async function uploadAuctionWinnerVideoFile(params: {
   if (!authUid) {
     throw new Error('Video upload karne ke liye signed in hona zaroori hai.');
   }
+  assertNotBlockedAccount(authUid, auth.currentUser?.email, 'video upload');
   if (!storage) {
     throw new Error(
       'Direct video storage available nahi hai — neeche "Paste Video Link" tab se YouTube ya Google Drive link paste karein.'
@@ -1502,6 +1513,7 @@ export async function saveAuctionWinnerVideo(params: {
   if (!authUid) {
     throw new Error('Video save karne ke liye signed in hona zaroori hai.');
   }
+  assertNotBlockedAccount(authUid, auth.currentUser?.email, 'winner video');
   const cleanUrl = params.videoUrl.trim().slice(0, 1000);
   if (!/^https?:\/\/.+/i.test(cleanUrl)) {
     throw new Error('Barah-e-karam valid video URL (https://...) likhein.');
@@ -1563,6 +1575,9 @@ export interface AutoSettleResult {
 export async function autoSettleAuction(auctionId: string): Promise<AutoSettleResult> {
   if (!auctionId || typeof auctionId !== 'string') {
     return { settled: false, auctionId, reason: 'Invalid auction ID' };
+  }
+  if (isCurrentAccountBlocked(auth.currentUser?.uid, auth.currentUser?.email)) {
+    return { settled: false, auctionId, reason: 'Account blocked' };
   }
   if (activeSettlingAuctions.has(auctionId)) {
     return { settled: false, auctionId, reason: 'Settlement already in progress' };

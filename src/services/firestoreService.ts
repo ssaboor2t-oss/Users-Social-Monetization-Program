@@ -713,6 +713,165 @@ export function clearCanonicalSessionMapping(): void {
   }
 }
 
+const BLOCK_LOCK_STORAGE_KEY = 'boss_account_blocked_lock_v1';
+const blockedUidRegistry = new Set<string>();
+const blockedEmailRegistry = new Set<string>();
+let activeBlockedReasonText: string | null = null;
+
+export interface PersistedBlockedAccountLock {
+  uid?: string;
+  email?: string;
+  reason?: string;
+  blockedAtMs: number;
+}
+
+function readRawPersistedBlockedLock(): PersistedBlockedAccountLock | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(BLOCK_LOCK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedBlockedAccountLock>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      uid: typeof parsed.uid === 'string' && parsed.uid.trim() ? parsed.uid.trim() : undefined,
+      email: typeof parsed.email === 'string' && parsed.email.trim()
+        ? parsed.email.trim().toLowerCase()
+        : undefined,
+      reason: typeof parsed.reason === 'string' && parsed.reason.trim() ? parsed.reason.trim() : undefined,
+      blockedAtMs: typeof parsed.blockedAtMs === 'number' ? parsed.blockedAtMs : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getPersistedBlockedLockForAccount(
+  uid?: string | null,
+  email?: string | null
+): PersistedBlockedAccountLock | null {
+  const lock = readRawPersistedBlockedLock();
+  if (!lock) return null;
+  const cleanUid = (uid || '').trim();
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanUid && !cleanEmail) {
+    return lock;
+  }
+  if (cleanUid && lock.uid && lock.uid === cleanUid) return lock;
+  if (cleanEmail && lock.email && lock.email === cleanEmail) return lock;
+  return null;
+}
+
+export function setClientBlockedState(params: {
+  uid?: string | null;
+  email?: string | null;
+  linkedUids?: readonly string[];
+  blocked: boolean;
+  persist?: boolean;
+  reason?: string | null;
+}): void {
+  const cleanUid = (params.uid || '').trim();
+  const authUid = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
+  const cleanEmail = (
+    params.email ||
+    auth.currentUser?.email ||
+    activeCanonicalEmailState ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const allUids = Array.from(
+    new Set(
+      [
+        cleanUid,
+        authUid,
+        activeCanonicalUidState || '',
+        ...(params.linkedUids || []),
+      ].filter((id) => Boolean(id && id.trim() && !id.startsWith('guest_')))
+    )
+  );
+
+  if (params.blocked) {
+    allUids.forEach((id) => blockedUidRegistry.add(id));
+    if (cleanEmail) blockedEmailRegistry.add(cleanEmail);
+    if (params.reason) activeBlockedReasonText = params.reason;
+    if (params.persist !== false && typeof window !== 'undefined' && (cleanUid || cleanEmail)) {
+      try {
+        const payload: PersistedBlockedAccountLock = {
+          uid: cleanUid || authUid || undefined,
+          email: cleanEmail || undefined,
+          reason:
+            (params.reason || activeBlockedReasonText || undefined) ??
+            'Admin ne aapka account temporarily block/suspend kar diya hai.',
+          blockedAtMs: Date.now(),
+        };
+        window.localStorage.setItem(BLOCK_LOCK_STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return;
+  }
+
+  allUids.forEach((id) => blockedUidRegistry.delete(id));
+  if (cleanEmail) blockedEmailRegistry.delete(cleanEmail);
+  activeBlockedReasonText = null;
+  if (typeof window !== 'undefined') {
+    const existing = readRawPersistedBlockedLock();
+    if (
+      existing &&
+      ((!cleanUid && !cleanEmail) ||
+        (cleanUid && existing.uid === cleanUid) ||
+        (authUid && existing.uid === authUid) ||
+        (cleanEmail && existing.email === cleanEmail) ||
+        (!existing.uid && !existing.email))
+    ) {
+      try {
+        window.localStorage.removeItem(BLOCK_LOCK_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export function isCurrentAccountBlocked(
+  uid?: string | null,
+  email?: string | null
+): boolean {
+  const cleanUid = (uid || '').trim();
+  const authUid = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
+  const canonUid = activeCanonicalUidState || '';
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const authEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+  const canonEmail = (activeCanonicalEmailState || '').trim().toLowerCase();
+
+  for (const id of [cleanUid, authUid, canonUid]) {
+    if (id && blockedUidRegistry.has(id)) return true;
+  }
+  for (const em of [cleanEmail, authEmail, canonEmail]) {
+    if (em && blockedEmailRegistry.has(em)) return true;
+  }
+  const persisted =
+    getPersistedBlockedLockForAccount(cleanUid || authUid || canonUid, cleanEmail || authEmail || canonEmail);
+  if (persisted) {
+    return true;
+  }
+  return false;
+}
+
+export function assertNotBlockedAccount(
+  uid?: string | null,
+  email?: string | null,
+  actionLabel?: string
+): void {
+  if (isCurrentAccountBlocked(uid, email)) {
+    const baseMsg =
+      activeBlockedReasonText ||
+      'Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein.';
+    throw new Error(actionLabel ? `${baseMsg} (${actionLabel})` : baseMsg);
+  }
+}
+
 export function getActiveCanonicalEmail(): string | null {
   hydrateCanonicalSessionMapping();
   return activeCanonicalEmailState;
@@ -1372,7 +1531,7 @@ export function observeActiveFeedCampaigns(
   let serverEmptyFallbackAttempted = false;
 
   const attachFeed = () => {
-    if (disposed || snapUnsub || !auth.currentUser) return;
+    if (disposed || snapUnsub || !auth.currentUser || isCurrentAccountBlocked()) return;
     const q = query(
       collection(db, 'activeFeedCampaigns'),
       where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
@@ -1449,7 +1608,7 @@ export function observeActiveFeedCampaigns(
 }
 
 export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampaign[]> {
-  if (!isCloudUserVerified(ownerUid)) return [];
+  if (!isCloudUserVerified(ownerUid) || isCurrentAccountBlocked(ownerUid)) return [];
   const path = 'campaigns';
   const authUid = auth.currentUser?.uid || '';
   const queryUids = Array.from(new Set([ownerUid, authUid].filter((v) => v.length > 0)));
@@ -1527,6 +1686,7 @@ export async function createCampaignInFirestore(
   documentId?: string
 ): Promise<string> {
   const uid = requireVerifiedUid();
+  assertNotBlockedAccount(uid, campaign.userEmail || campaign.clientEmail);
   const authUid = auth.currentUser?.uid || uid;
   const safeDocId =
     documentId && /^[a-zA-Z0-9_-]+$/.test(documentId)
@@ -1817,8 +1977,13 @@ export async function verifyCampaignTaskBeforeSubmission(params: {
   const cleanEmail = (params.currentUserEmail || '').trim().toLowerCase();
   const cleanCampaignId = params.campaignId.trim();
 
-  if (!cleanUid || !cleanCampaignId) {
-    return { valid: false, reason: 'No active task available — reward blocked' };
+  if (!cleanUid || !cleanCampaignId || isCurrentAccountBlocked(cleanUid, cleanEmail)) {
+    return {
+      valid: false,
+      reason: isCurrentAccountBlocked(cleanUid, cleanEmail)
+        ? 'Account blocked by Admin — reward blocked'
+        : 'No active task available — reward blocked',
+    };
   }
 
   let validatedCampaign = false;
@@ -2031,7 +2196,7 @@ export async function recordCompletedCampaignIdsForUser(params: {
   const cleanUid = params.uid.trim();
   const cleanCampaignId = params.campaignId.trim().slice(0, 128);
   const cleanTaskId = params.taskId.trim().slice(0, 128);
-  if (!cleanUid || (!cleanCampaignId && !cleanTaskId) || !isCloudUserVerified(cleanUid)) return;
+  if (!cleanUid || (!cleanCampaignId && !cleanTaskId) || !isCloudUserVerified(cleanUid) || isCurrentAccountBlocked(cleanUid)) return;
 
   const entries = Array.from(
     new Set(
@@ -2071,7 +2236,7 @@ export function observeUserCompletedTaskIds(
   onIds: (ids: string[]) => void
 ): Unsubscribe {
   return createVisibilityAwareObserver(() => {
-    if (!isCloudUserVerified(ownerUid)) {
+    if (!isCloudUserVerified(ownerUid) || isCurrentAccountBlocked(ownerUid, userEmail)) {
       return () => {};
     }
     const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
@@ -2229,6 +2394,7 @@ export async function submitTaskProofAtomic(params: {
   referralCommissionPercent?: number;
 }): Promise<SubmitTaskProofAtomicResult> {
   const uid = requireVerifiedUid();
+  assertNotBlockedAccount(uid, params.userEmail);
   const authUid = auth.currentUser?.uid || uid;
   const safeHash = params.imageHash.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 128);
   if (safeHash.length < 16) throw new Error('Invalid SHA-256 screenshot hash');
@@ -2535,7 +2701,7 @@ export async function submitTaskProofAtomic(params: {
 
 export async function checkProofHashExists(imageHash: string): Promise<boolean> {
   const safeHash = imageHash.toLowerCase().replace(/[^a-z0-9_-]/g, '');
-  if (safeHash.length < 16 || !isCloudUserVerified()) return false;
+  if (safeHash.length < 16 || !isCloudUserVerified() || isCurrentAccountBlocked()) return false;
   try {
     const snap = await getDoc(doc(db, 'proofHashes', safeHash));
     return snap.exists();
@@ -2547,7 +2713,7 @@ export async function checkProofHashExists(imageHash: string): Promise<boolean> 
 export async function fetchUserTaskSubmissionsOnce(
   ownerUid: string
 ): Promise<Record<string, unknown>[]> {
-  if (!isCloudUserVerified(ownerUid)) return [];
+  if (!isCloudUserVerified(ownerUid) || isCurrentAccountBlocked(ownerUid)) return [];
   const path = 'taskSubmissions';
   const authUid = auth.currentUser?.uid || '';
   const queryUids = Array.from(new Set([ownerUid, authUid].filter((v) => v.length > 0)));
@@ -2579,6 +2745,9 @@ export function observeUserWallet(
   ownerEmail?: string | null
 ): Unsubscribe {
   return createVisibilityAwareObserver(() => {
+    if (isCurrentAccountBlocked(ownerUid, ownerEmail)) {
+      return () => {};
+    }
     const path = `userWallets/${ownerUid}`;
     const authUid = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
     const providerEmail =
@@ -2943,6 +3112,10 @@ interface DocBlockSignal {
   explicitUnblocked: boolean;
   legacySuspendedOnly: boolean;
   explicitIsBlockedFalse: boolean;
+  hasExplicitUnblockTimestamp: boolean;
+  blockEventMs: number;
+  unblockEventMs: number;
+  adminUpdatedMs: number;
   updatedMs: number;
 }
 
@@ -2954,47 +3127,99 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
       explicitUnblocked: false,
       legacySuspendedOnly: false,
       explicitIsBlockedFalse: false,
+      hasExplicitUnblockTimestamp: false,
+      blockEventMs: 0,
+      unblockEventMs: 0,
+      adminUpdatedMs: 0,
       updatedMs: 0,
     };
   }
   const status = safeStr(raw.status).trim().toLowerCase();
-  const isBlockedStatus = status === 'blocked' || status === 'suspended' || status === 'banned';
-  const isActiveStatus = status === 'active';
-  const isBlockedTrue = raw.isBlocked === true || raw.blocked === true;
+  const accountStatus = safeStr(raw.accountStatus).trim().toLowerCase();
+  const blockedStatuses = new Set(['blocked', 'suspended', 'banned', 'disabled']);
+  const isBlockedStatus = blockedStatuses.has(status) || blockedStatuses.has(accountStatus);
+  const isActiveStatus = status === 'active' || (!status && accountStatus === 'active');
+  const isBlockedTrue =
+    raw.isBlocked === true ||
+    raw.blocked === true ||
+    raw.isDisabled === true ||
+    raw.disabled === true;
   const isBlockedFalse = raw.isBlocked === false;
-  const isBannedTrue = raw.isBanned === true;
-  const isSuspendedTrue = raw.isSuspended === true;
+  const isBannedTrue = raw.isBanned === true || raw.banned === true;
+  const isSuspendedTrue = raw.isSuspended === true || raw.suspended === true;
 
   const updatedMs = parseDocUpdatedMs(raw);
   const blockedAtMs = parseAnyTimestampMs(raw.blockedAt ?? raw.bannedAt ?? raw.suspendedAt);
-  const unblockedAtMs = parseAnyTimestampMs(raw.unblockedAt);
-  const unblockedMoreRecently = unblockedAtMs > 0 && unblockedAtMs >= blockedAtMs;
+  const blockEventMs = Math.max(
+    0,
+    parseAnyTimestampMs(raw.blockedAt),
+    parseAnyTimestampMs(raw.bannedAt),
+    parseAnyTimestampMs(raw.suspendedAt)
+  );
+  const unblockEventMs = parseAnyTimestampMs(raw.unblockedAt);
+  const adminUpdatedMs = Math.max(
+    0,
+    parseAnyTimestampMs(raw.updatedAt),
+    blockEventMs,
+    unblockEventMs
+  );
+  const unblockedMoreRecently = unblockEventMs > 0 && unblockEventMs >= blockEventMs;
+  const hasBlockNewerThanUnblock = blockEventMs > 0 && blockEventMs > unblockEventMs;
 
-  // Admin unblock writes status: 'active' + isBlocked: false (even if a legacy blocked/isBanned flag stayed behind)
+  // Genuine Admin unblock: unblockedAt >= blockedAt/suspendedAt while doc is set to active & not isBlocked: true
+  const explicitTimestampUnblock =
+    unblockedMoreRecently &&
+    isActiveStatus &&
+    raw.isBlocked !== true &&
+    !isBlockedStatus;
+
+  // Legacy Admin unblock (when unblockedAt wasn't written): status='active' + isBlocked=false with no active block/suspend flag
   const strongUnblock =
-    (isActiveStatus && isBlockedFalse) ||
-    (isBlockedFalse && raw.blocked !== true && !isBlockedStatus && !isBannedTrue) ||
-    (isActiveStatus && unblockedMoreRecently);
+    explicitTimestampUnblock ||
+    (isActiveStatus &&
+      isBlockedFalse &&
+      !isBlockedStatus &&
+      !isSuspendedTrue &&
+      raw.isDisabled !== true &&
+      raw.disabled !== true &&
+      !hasBlockNewerThanUnblock);
 
   const explicitUnblocked =
     strongUnblock ||
-    (isActiveStatus && !isBlockedTrue && !isBannedTrue);
+    (isActiveStatus &&
+      !isBlockedTrue &&
+      !isBannedTrue &&
+      !isSuspendedTrue &&
+      !isBlockedStatus &&
+      !hasBlockNewerThanUnblock);
 
+  const anyBlockFlagPresent = isBlockedTrue || isBlockedStatus || isBannedTrue || isSuspendedTrue;
+
+  // NEVER let status:'active' silence isBlocked:true, isSuspended:true, status:'blocked'|'suspended', or a newer block timestamp
   const explicitBlocked =
-    !strongUnblock &&
-    ((isBlockedTrue && !(isBlockedFalse && raw.blocked !== true)) ||
-      (isBlockedStatus && !isBlockedFalse) ||
-      (isBannedTrue && !unblockedMoreRecently));
+    !explicitTimestampUnblock &&
+    anyBlockFlagPresent &&
+    (raw.isBlocked === true ||
+      isBlockedStatus ||
+      isSuspendedTrue ||
+      raw.isDisabled === true ||
+      raw.disabled === true ||
+      hasBlockNewerThanUnblock ||
+      ((raw.blocked === true || isBannedTrue) && !strongUnblock));
 
-  const legacySuspendedOnly = isSuspendedTrue && !explicitBlocked && !explicitUnblocked;
+  const legacySuspendedOnly = isSuspendedTrue && !explicitBlocked && !explicitTimestampUnblock;
 
   return {
     exists: true,
     explicitBlocked,
-    explicitUnblocked,
+    explicitUnblocked: explicitUnblocked && !explicitBlocked && !legacySuspendedOnly,
     legacySuspendedOnly,
-    explicitIsBlockedFalse: strongUnblock,
-    updatedMs: Math.max(updatedMs, unblockedAtMs, blockedAtMs),
+    explicitIsBlockedFalse: strongUnblock && !explicitBlocked && !legacySuspendedOnly,
+    hasExplicitUnblockTimestamp: explicitTimestampUnblock,
+    blockEventMs: Math.max(blockEventMs, blockedAtMs),
+    unblockEventMs,
+    adminUpdatedMs,
+    updatedMs: Math.max(updatedMs, unblockEventMs, blockEventMs),
   };
 }
 
@@ -3047,56 +3272,61 @@ export interface AccountBlockResolution {
 export function resolveAccountSuspensionState(params: {
   userDoc?: Record<string, unknown> | null;
   accountDoc?: Record<string, unknown> | null;
+  extraPrimaryDocs?: Array<Record<string, unknown> | null | undefined>;
   shadowDocs?: Array<Record<string, unknown> | null | undefined>;
 }): AccountBlockResolution {
   const u = getDocBlockSignal(params.userDoc);
   const a = getDocBlockSignal(params.accountDoc);
+  const extraPrimary = (params.extraPrimaryDocs || [])
+    .filter((d): d is Record<string, unknown> => Boolean(d))
+    .map((d) => getDocBlockSignal(d))
+    .filter((s) => s.exists);
 
-  // If primary canonical record (users/{uid} or userAccounts/{uid}) exists, evaluate it authoritatively.
-  if (u.exists || a.exists) {
-    if (u.exists) {
-      if (u.explicitBlocked) {
-        // Respect equal-or-newer explicit Admin unblock on userAccounts/{uid}
-        if (a.explicitIsBlockedFalse && a.updatedMs >= u.updatedMs) {
-          return { isBlocked: false, primaryExplicitlyUnblocked: true };
-        }
-        if (a.explicitUnblocked && a.updatedMs > u.updatedMs) {
-          return { isBlocked: false, primaryExplicitlyUnblocked: true };
-        }
-        return { isBlocked: true, primaryExplicitlyUnblocked: false };
-      }
+  const primarySignals = [u, a, ...extraPrimary].filter((s) => s.exists);
 
-      if (u.explicitUnblocked) {
-        // Only defer to userAccounts block if userAccounts was blocked strictly more recently (>1.5s)
-        if (a.explicitBlocked && a.updatedMs > u.updatedMs + 1500) {
-          return { isBlocked: true, primaryExplicitlyUnblocked: false };
-        }
+  if (primarySignals.length > 0) {
+    const blockingPrimary = primarySignals.filter(
+      (s) => s.explicitBlocked || s.legacySuspendedOnly
+    );
+
+    if (blockingPrimary.length > 0) {
+      const maxBlockEventMs = Math.max(0, ...blockingPrimary.map((s) => s.blockEventMs));
+      const maxBlockAdminMs = Math.max(
+        0,
+        ...blockingPrimary.map((s) => Math.max(s.blockEventMs, s.adminUpdatedMs))
+      );
+
+      // Default signup `{ status: 'active', isBlocked: false }` without an explicit Admin `unblockedAt`
+      // MUST NEVER override an active block on another primary doc (users vs userAccounts vs authUid doc).
+      const hasNewerTimestampedUnblock = primarySignals.some(
+        (s) =>
+          s.hasExplicitUnblockTimestamp &&
+          s.unblockEventMs >= maxBlockEventMs &&
+          (maxBlockAdminMs === 0 || s.unblockEventMs >= maxBlockAdminMs || !u.explicitBlocked)
+      );
+      if (hasNewerTimestampedUnblock) {
         return { isBlocked: false, primaryExplicitlyUnblocked: true };
       }
 
-      if (u.legacySuspendedOnly) {
-        if (a.explicitUnblocked && a.updatedMs >= u.updatedMs) {
-          return { isBlocked: false, primaryExplicitlyUnblocked: true };
-        }
-        return { isBlocked: true, primaryExplicitlyUnblocked: false };
+      // Legacy fallback: ONLY allow `users/{uid}` explicit unblock without `unblockedAt` to override
+      // an older un-timestamped `userAccounts` block when `users` has strictly newer Admin updatedAt
+      // and NO blocking doc carries a block timestamp (`blockedAt` / `suspendedAt`).
+      if (
+        u.exists &&
+        u.explicitUnblocked &&
+        !u.explicitBlocked &&
+        !u.legacySuspendedOnly &&
+        maxBlockEventMs === 0 &&
+        u.adminUpdatedMs > maxBlockAdminMs + 1500
+      ) {
+        return { isBlocked: false, primaryExplicitlyUnblocked: true };
       }
 
-      // u exists with neither explicit block nor explicit unblock: defer to userAccounts/{uid}
-      if (a.exists) {
-        if (a.explicitBlocked || a.legacySuspendedOnly) {
-          return { isBlocked: true, primaryExplicitlyUnblocked: false };
-        }
-        return { isBlocked: false, primaryExplicitlyUnblocked: a.explicitUnblocked };
-      }
-
-      return { isBlocked: false, primaryExplicitlyUnblocked: false };
-    }
-
-    // Only userAccounts/{uid} exists
-    if (a.explicitBlocked || a.legacySuspendedOnly) {
       return { isBlocked: true, primaryExplicitlyUnblocked: false };
     }
-    return { isBlocked: false, primaryExplicitlyUnblocked: a.explicitUnblocked };
+
+    const anyExplicitUnblock = primarySignals.some((s) => s.explicitUnblocked);
+    return { isBlocked: false, primaryExplicitlyUnblocked: anyExplicitUnblock };
   }
 
   // Fallback to linked shadow usr_... docs ONLY when no canonical primary doc exists yet
@@ -3106,15 +3336,19 @@ export function resolveAccountSuspensionState(params: {
   if (shadows.length === 0) {
     return { isBlocked: false, primaryExplicitlyUnblocked: false };
   }
-  const hasExplicitShadowUnblock = shadows.some((s) => s.explicitIsBlockedFalse || s.explicitUnblocked);
+  const hasExplicitShadowUnblock = shadows.some(
+    (s) => s.hasExplicitUnblockTimestamp || s.explicitIsBlockedFalse || s.explicitUnblocked
+  );
   const newestUnblockMs = Math.max(
     0,
-    ...shadows.filter((s) => s.explicitUnblocked).map((s) => s.updatedMs)
+    ...shadows
+      .filter((s) => s.explicitUnblocked)
+      .map((s) => Math.max(s.unblockEventMs, s.adminUpdatedMs))
   );
   const hasBlockingShadow = shadows.some(
     (s) =>
       (s.explicitBlocked || s.legacySuspendedOnly) &&
-      (!hasExplicitShadowUnblock || s.updatedMs > newestUnblockMs + 1500)
+      (!hasExplicitShadowUnblock || Math.max(s.blockEventMs, s.adminUpdatedMs) > newestUnblockMs + 1500)
   );
   return {
     isBlocked: hasBlockingShadow,
@@ -3125,6 +3359,7 @@ export function resolveAccountSuspensionState(params: {
 export async function checkAccountBlockStatusForAuth(params: {
   uid?: string | null;
   email?: string | null;
+  preferServer?: boolean;
 }): Promise<{ isBlocked: boolean; primaryExplicitlyUnblocked: boolean }> {
   const cleanEmail = (params.email || auth.currentUser?.email || '').trim().toLowerCase();
   const cleanUid = (params.uid || auth.currentUser?.uid || '').trim();
@@ -3132,79 +3367,111 @@ export async function checkAccountBlockStatusForAuth(params: {
     return { isBlocked: false, primaryExplicitlyUnblocked: false };
   }
 
+  const preferServer = params.preferServer !== false;
+  const authUid = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
   const emailShadowUid = cleanEmail ? `usr_${(await sha256String(cleanEmail)).slice(0, 20)}` : '';
   const legacyShadowUid = cleanUid && !cleanUid.startsWith('usr_') ? `usr_${cleanUid}` : '';
+  const mappedLocalUid = cleanEmail ? storage.findUidByEmail(cleanEmail) : null;
+  const primaryCandidateUids = Array.from(
+    new Set([cleanUid, authUid, mappedLocalUid].filter((id): id is string => Boolean(id)))
+  );
   const shadowIds = Array.from(
-    new Set([emailShadowUid, legacyShadowUid].filter((id) => Boolean(id) && id !== cleanUid))
+    new Set([emailShadowUid, legacyShadowUid].filter((id) => Boolean(id) && !primaryCandidateUids.includes(id)))
   );
 
-  const [uRes, aRes, ...shadowResults] = await Promise.allSettled([
-    cleanUid ? getDoc(doc(db, 'users', cleanUid)) : Promise.resolve(null),
-    cleanUid ? getDoc(doc(db, 'userAccounts', cleanUid)) : Promise.resolve(null),
-    ...shadowIds.flatMap((sId) => [
-      getDoc(doc(db, 'users', sId)),
-      getDoc(doc(db, 'userAccounts', sId)),
-    ]),
+  const readOne = (collName: 'users' | 'userAccounts', id: string) =>
+    getDocServerFirst(doc(db, collName, id), preferServer);
+
+  const primaryReads = primaryCandidateUids.flatMap((id) => [
+    readOne('users', id),
+    !userAccountsPermissionDenied ? readOne('userAccounts', id) : Promise.resolve(null),
+  ]);
+  const shadowReads = shadowIds.flatMap((sId) => [
+    readOne('users', sId),
+    !userAccountsPermissionDenied ? readOne('userAccounts', sId) : Promise.resolve(null),
   ]);
 
-  const uSnap = uRes.status === 'fulfilled' && uRes.value && uRes.value.exists() ? uRes.value : null;
-  const aSnap = aRes.status === 'fulfilled' && aRes.value && aRes.value.exists() ? aRes.value : null;
+  // Also check any other users/userAccounts doc matching this verified Gmail (in case Admin blocked a secondary UID doc)
+  const canQueryByEmail = Boolean(cleanEmail && auth.currentUser && !auth.currentUser.isAnonymous);
+  const emailQueries = canQueryByEmail
+    ? [
+        getDocsServerFirst(
+          query(collection(db, 'users'), where('email', '==', cleanEmail), limit(5)),
+          preferServer
+        ),
+        !userAccountsPermissionDenied
+          ? getDocsServerFirst(
+              query(collection(db, 'userAccounts'), where('email', '==', cleanEmail), limit(5)),
+              preferServer
+            )
+          : Promise.resolve(null),
+      ]
+    : [];
 
-  const userDoc = uSnap ? (uSnap.data() as Record<string, unknown>) : null;
-  const accountDoc = aSnap ? (aSnap.data() as Record<string, unknown>) : null;
+  const [primaryResults, shadowResults, emailQueryResults] = await Promise.all([
+    Promise.allSettled(primaryReads),
+    Promise.allSettled(shadowReads),
+    Promise.allSettled(emailQueries),
+  ]);
 
-  const shadowSnaps: Array<{ snap: DocumentSnapshot<DocumentData>; docData: Record<string, unknown> }> = [];
+  const primaryUserDocs: Array<Record<string, unknown>> = [];
+  const primaryAccDocs: Array<Record<string, unknown>> = [];
+  const seenPrimaryPaths = new Set<string>();
+  const recordPrimarySnap = (snap: DocumentSnapshot<DocumentData> | null, isUserColl: boolean) => {
+    if (!snap || !snap.exists()) return;
+    if (!docMatchesExpectedEmail(snap.data() as Record<string, unknown>, cleanEmail)) return;
+    if (seenPrimaryPaths.has(snap.ref.path)) return;
+    seenPrimaryPaths.add(snap.ref.path);
+    const data = snap.data() as Record<string, unknown>;
+    if (isUserColl) primaryUserDocs.push(data);
+    else primaryAccDocs.push(data);
+  };
+
+  for (let i = 0; i < primaryCandidateUids.length; i += 1) {
+    const uRes = primaryResults[i * 2];
+    const aRes = primaryResults[i * 2 + 1];
+    recordPrimarySnap(uRes?.status === 'fulfilled' ? uRes.value : null, true);
+    recordPrimarySnap(aRes?.status === 'fulfilled' ? aRes.value : null, false);
+  }
+
+  for (let i = 0; i < emailQueryResults.length; i += 1) {
+    const r = emailQueryResults[i];
+    if (r?.status === 'fulfilled' && r.value) {
+      r.value.docs.forEach((d) => {
+        const isShadowId = d.id.startsWith('usr_');
+        if (!isShadowId) {
+          recordPrimarySnap(d, i === 0);
+        }
+      });
+    }
+  }
+
+  const shadowDocs: Array<Record<string, unknown>> = [];
   for (const r of shadowResults) {
     if (r.status === 'fulfilled' && r.value && r.value.exists()) {
-      shadowSnaps.push({ snap: r.value, docData: r.value.data() as Record<string, unknown> });
-    }
-  }
-
-  const initialRes = resolveAccountSuspensionState({
-    userDoc,
-    accountDoc,
-    shadowDocs: shadowSnaps.map((s) => s.docData),
-  });
-
-  const anyFromCache =
-    (uSnap && uSnap.metadata.fromCache) ||
-    (aSnap && aSnap.metadata.fromCache) ||
-    shadowSnaps.some((s) => s.snap.metadata.fromCache);
-
-  if (initialRes.isBlocked && anyFromCache) {
-    const [uServerRes, aServerRes, ...serverShadowResults] = await Promise.allSettled([
-      cleanUid ? getDocFromServer(doc(db, 'users', cleanUid)) : Promise.resolve(null),
-      cleanUid ? getDocFromServer(doc(db, 'userAccounts', cleanUid)) : Promise.resolve(null),
-      ...shadowIds.flatMap((sId) => [
-        getDocFromServer(doc(db, 'users', sId)),
-        getDocFromServer(doc(db, 'userAccounts', sId)),
-      ]),
-    ]);
-
-    const serverUserDoc =
-      uServerRes.status === 'fulfilled' && uServerRes.value && uServerRes.value.exists()
-        ? (uServerRes.value.data() as Record<string, unknown>)
-        : null;
-    const serverAccountDoc =
-      aServerRes.status === 'fulfilled' && aServerRes.value && aServerRes.value.exists()
-        ? (aServerRes.value.data() as Record<string, unknown>)
-        : null;
-
-    const serverShadowDocs: Array<Record<string, unknown>> = [];
-    for (const r of serverShadowResults) {
-      if (r.status === 'fulfilled' && r.value && r.value.exists()) {
-        serverShadowDocs.push(r.value.data() as Record<string, unknown>);
+      const data = r.value.data() as Record<string, unknown>;
+      if (docMatchesExpectedEmail(data, cleanEmail)) {
+        shadowDocs.push(data);
       }
     }
-
-    return resolveAccountSuspensionState({
-      userDoc: serverUserDoc,
-      accountDoc: serverAccountDoc,
-      shadowDocs: serverShadowDocs,
-    });
   }
 
-  return initialRes;
+  const res = resolveAccountSuspensionState({
+    userDoc: primaryUserDocs[0] ?? null,
+    accountDoc: primaryAccDocs[0] ?? null,
+    extraPrimaryDocs: [...primaryUserDocs.slice(1), ...primaryAccDocs.slice(1)],
+    shadowDocs,
+  });
+
+  setClientBlockedState({
+    uid: cleanUid || authUid,
+    email: cleanEmail,
+    linkedUids: primaryCandidateUids,
+    blocked: res.isBlocked,
+    persist: true,
+  });
+
+  return res;
 }
 
 export function normalizePhoneVariants(rawPhone?: string | null): string[] {
@@ -3705,11 +3972,22 @@ export async function resolveHighestValueCanonicalAccount(params: {
   const winnerUserSnap = winnerBucket?.userSnap || null;
   const winnerAccSnap = winnerBucket?.accSnap || null;
 
+  const extraPrimaryMatchedDocs = matchedExistingUids
+    .filter((id) => id !== canonicalUid && !id.startsWith('usr_'))
+    .flatMap((id) => {
+      const b = candidateDocsMap.get(id);
+      return [
+        b?.userSnap?.exists() ? (b.userSnap.data() as Record<string, unknown>) : null,
+        b?.accSnap?.exists() ? (b.accSnap.data() as Record<string, unknown>) : null,
+      ];
+    });
+
   let blockRes = resolveAccountSuspensionState({
     userDoc: winnerUserSnap?.exists() ? (winnerUserSnap.data() as Record<string, unknown>) : null,
     accountDoc: winnerAccSnap?.exists() ? (winnerAccSnap.data() as Record<string, unknown>) : null,
+    extraPrimaryDocs: extraPrimaryMatchedDocs,
     shadowDocs: matchedExistingUids
-      .filter((id) => id !== canonicalUid)
+      .filter((id) => id !== canonicalUid && id.startsWith('usr_'))
       .flatMap((id) => {
         const b = candidateDocsMap.get(id);
         return [
@@ -3724,7 +4002,10 @@ export async function resolveHighestValueCanonicalAccount(params: {
   let refreshedServerWalletDoc: Record<string, unknown> | null = null;
   let refreshedServerLegacyWalletDoc: Record<string, unknown> | null = null;
 
-  if (blockRes.isBlocked && canonicalUid) {
+  const anyPrimaryCached = Boolean(
+    winnerUserSnap?.metadata.fromCache || winnerAccSnap?.metadata.fromCache
+  );
+  if ((blockRes.isBlocked || anyPrimaryCached) && canonicalUid) {
     const [sUserRes, sAccRes, sWalletRes, sLegacyWalletRes] = await Promise.allSettled([
       getDocFromServer(doc(db, 'users', canonicalUid)),
       getDocFromServer(doc(db, 'userAccounts', canonicalUid)),
@@ -3745,8 +4026,9 @@ export async function resolveHighestValueCanonicalAccount(params: {
     }
     if (sUserRes.status === 'fulfilled' || sAccRes.status === 'fulfilled') {
       blockRes = resolveAccountSuspensionState({
-        userDoc: refreshedServerUserDoc,
-        accountDoc: refreshedServerAccDoc,
+        userDoc: refreshedServerUserDoc ?? (winnerUserSnap?.exists() ? (winnerUserSnap.data() as Record<string, unknown>) : null),
+        accountDoc: refreshedServerAccDoc ?? (winnerAccSnap?.exists() ? (winnerAccSnap.data() as Record<string, unknown>) : null),
+        extraPrimaryDocs: extraPrimaryMatchedDocs,
       });
     }
   }
@@ -4111,7 +4393,7 @@ export async function syncAndMergeCanonicalUserAccount(
     shadowDocs: shadowAccountDocs,
   });
 
-  if (blockResolution.isBlocked) {
+  if (blockResolution.isBlocked || resolution.isBlocked) {
     const [serverUserRes, serverAccRes, serverWalletRes, ...serverShadowReads] = await Promise.allSettled([
       getDocFromServer(userRef),
       getDocFromServer(accRef),
@@ -4165,6 +4447,16 @@ export async function syncAndMergeCanonicalUserAccount(
       });
     }
   }
+
+  const resolvedEmailForBlock = (cleanEmail || params.fbUser.email || '').trim().toLowerCase();
+  const isEffectiveBlocked = blockResolution.isBlocked || resolution.isBlocked;
+  setClientBlockedState({
+    uid,
+    email: resolvedEmailForBlock,
+    linkedUids: allLinkedUids,
+    blocked: isEffectiveBlocked,
+    persist: true,
+  });
 
   const canonKyc = storage.getUserKycProfile(uid);
   const shadowKycs = candidateShadowIds
@@ -4248,7 +4540,7 @@ export async function syncAndMergeCanonicalUserAccount(
   const canonAccBal = readDocBalancePKR(canonAcc);
   const canonVoucherBal = Math.max(0, safeNum(canonWallet?.returnVoucherBalancePKR, 0));
 
-  if (blockResolution.isBlocked) {
+  if (isEffectiveBlocked) {
     return {
       uid,
       email: safeEmail,
@@ -4827,6 +5119,7 @@ export function observeUserAccount(
     let authUserFromCache = false;
     let serverBlockVerifyInFlight = false;
     let serverBlockVerifyDone = false;
+    let serverUnblockVerifyTimer: ReturnType<typeof setTimeout> | null = null;
     let accountObserverDisposed = false;
     let adminRoleRaw: Record<string, unknown> | null = null;
     let authAdminRoleRaw: Record<string, unknown> | null = null;
@@ -4836,6 +5129,46 @@ export function observeUserAccount(
       1 +
       (!userAccountsPermissionDenied ? 1 : 0) +
       (authUid && authUid !== ownerUid ? 2 : 0);
+
+    const refreshAllPrimaryFromServer = () => {
+      if (serverBlockVerifyInFlight || accountObserverDisposed) return;
+      serverBlockVerifyInFlight = true;
+      void Promise.allSettled([
+        getDocFromServer(doc(db, 'users', ownerUid)),
+        !userAccountsPermissionDenied
+          ? getDocFromServer(doc(db, 'userAccounts', ownerUid))
+          : Promise.resolve(null),
+        ...(authUid && authUid !== ownerUid
+          ? [
+              getDocFromServer(doc(db, 'users', authUid)),
+              !userAccountsPermissionDenied
+                ? getDocFromServer(doc(db, 'userAccounts', authUid))
+                : Promise.resolve(null),
+            ]
+          : []),
+      ]).then(([sU, sA, sAU, sAA]) => {
+        serverBlockVerifyInFlight = false;
+        serverBlockVerifyDone = true;
+        if (accountObserverDisposed) return;
+        if (sU.status === 'fulfilled') {
+          userFromCache = false;
+          userRaw = sU.value.exists() ? (sU.value.data() as Record<string, unknown>) : null;
+        }
+        if (sA.status === 'fulfilled' && sA.value) {
+          accFromCache = false;
+          accRaw = sA.value.exists() ? (sA.value.data() as Record<string, unknown>) : null;
+        }
+        if (sAU && sAU.status === 'fulfilled' && sAU.value) {
+          authUserFromCache = false;
+          authUserRaw = sAU.value.exists() ? (sAU.value.data() as Record<string, unknown>) : null;
+        }
+        if (sAA && sAA.status === 'fulfilled' && sAA.value) {
+          authAccFromCache = false;
+          authAccRaw = sAA.value.exists() ? (sAA.value.data() as Record<string, unknown>) : null;
+        }
+        emitMerged();
+      });
+    };
 
     const emitMerged = () => {
       if (accountObserverDisposed) return;
@@ -4855,54 +5188,52 @@ export function observeUserAccount(
       const blockResolution = resolveAccountSuspensionState({
         userDoc: safeUser || safeAuthUser,
         accountDoc: safeAcc || safeAuthAcc,
+        extraPrimaryDocs: [
+          safeUser && safeAuthUser ? safeAuthUser : null,
+          safeAcc && safeAuthAcc ? safeAuthAcc : null,
+        ],
       });
 
-      // Prevent stale persistent cache (`fromCache: true`) from falsely kicking out an Admin-unblocked user
-      const anyBlockedSourceFromCache =
-        (safeUser && userFromCache) ||
-        (safeAcc && accFromCache) ||
-        (safeAuthUser && authUserFromCache) ||
-        (safeAuthAcc && authAccFromCache);
-      if (blockResolution.isBlocked && anyBlockedSourceFromCache && !serverBlockVerifyDone) {
-        if (!serverBlockVerifyInFlight) {
-          serverBlockVerifyInFlight = true;
-          void Promise.allSettled([
-            getDocFromServer(doc(db, 'users', ownerUid)),
-            !userAccountsPermissionDenied
-              ? getDocFromServer(doc(db, 'userAccounts', ownerUid))
-              : Promise.resolve(null),
-            ...(authUid && authUid !== ownerUid
-              ? [
-                  getDocFromServer(doc(db, 'users', authUid)),
-                  !userAccountsPermissionDenied
-                    ? getDocFromServer(doc(db, 'userAccounts', authUid))
-                    : Promise.resolve(null),
-                ]
-              : []),
-          ]).then(([sU, sA, sAU, sAA]) => {
-            serverBlockVerifyInFlight = false;
-            serverBlockVerifyDone = true;
-            if (accountObserverDisposed) return;
-            if (sU.status === 'fulfilled') {
-              userFromCache = false;
-              userRaw = sU.value.exists() ? (sU.value.data() as Record<string, unknown>) : null;
-            }
-            if (sA.status === 'fulfilled' && sA.value) {
-              accFromCache = false;
-              accRaw = sA.value.exists() ? (sA.value.data() as Record<string, unknown>) : null;
-            }
-            if (sAU && sAU.status === 'fulfilled' && sAU.value) {
-              authUserFromCache = false;
-              authUserRaw = sAU.value.exists() ? (sAU.value.data() as Record<string, unknown>) : null;
-            }
-            if (sAA && sAA.status === 'fulfilled' && sAA.value) {
-              authAccFromCache = false;
-              authAccRaw = sAA.value.exists() ? (sAA.value.data() as Record<string, unknown>) : null;
-            }
-            emitMerged();
-          });
-        }
+      const docPairs: Array<{ doc: Record<string, unknown> | null; fromCache: boolean }> = [
+        { doc: safeUser, fromCache: userFromCache },
+        { doc: safeAcc, fromCache: accFromCache },
+        { doc: safeAuthUser, fromCache: authUserFromCache },
+        { doc: safeAuthAcc, fromCache: authAccFromCache },
+      ].filter((p) => Boolean(p.doc));
+
+      const hasServerBlockingDoc = docPairs.some((p) => {
+        if (p.fromCache) return false;
+        const sig = getDocBlockSignal(p.doc);
+        return sig.explicitBlocked || sig.legacySuspendedOnly;
+      });
+      const allSourcesFromCache = docPairs.length > 0 && docPairs.every((p) => p.fromCache);
+
+      // Prevent stale persistent cache (`fromCache: true`) from falsely kicking out an Admin-unblocked user,
+      // but NEVER delay if any live server doc already reports blocked!
+      if (
+        blockResolution.isBlocked &&
+        !hasServerBlockingDoc &&
+        allSourcesFromCache &&
+        !serverBlockVerifyDone
+      ) {
+        refreshAllPrimaryFromServer();
         return;
+      }
+
+      // Conversely, if cache says NOT blocked on resume and no server snapshot has arrived within 1.2s,
+      // do one server verification so an offline/cached Android APK cannot bypass a fresh Admin block.
+      if (!blockResolution.isBlocked && allSourcesFromCache && !serverBlockVerifyDone) {
+        if (!serverUnblockVerifyTimer && !serverBlockVerifyInFlight) {
+          serverUnblockVerifyTimer = setTimeout(() => {
+            serverUnblockVerifyTimer = null;
+            if (!accountObserverDisposed && !serverBlockVerifyDone) {
+              refreshAllPrimaryFromServer();
+            }
+          }, 1200);
+        }
+      } else if (!allSourcesFromCache && serverUnblockVerifyTimer) {
+        clearTimeout(serverUnblockVerifyTimer);
+        serverUnblockVerifyTimer = null;
       }
 
       const resolvedEmail = safeStr(
@@ -4910,6 +5241,25 @@ export function observeUserAccount(
       )
         .trim()
         .toLowerCase();
+
+      if (blockResolution.isBlocked) {
+        setClientBlockedState({
+          uid: ownerUid,
+          email: resolvedEmail || authEmailLower,
+          linkedUids: authUid && authUid !== ownerUid ? [ownerUid, authUid] : [ownerUid],
+          blocked: true,
+          persist: true,
+        });
+      } else if (!allSourcesFromCache || serverBlockVerifyDone) {
+        setClientBlockedState({
+          uid: ownerUid,
+          email: resolvedEmail || authEmailLower,
+          linkedUids: authUid && authUid !== ownerUid ? [ownerUid, authUid] : [ownerUid],
+          blocked: false,
+          persist: true,
+        });
+      }
+
       const resolvedName = resolveBestRealUserName(
         [primary.name, secondary.name, auth.currentUser?.displayName],
         resolvedEmail
@@ -5067,6 +5417,9 @@ export function observeUserAccount(
           (snapshot) => {
             receivedAccountSources.add('auth_user');
             authUserFromCache = snapshot.metadata.fromCache;
+            if (!snapshot.metadata.fromCache) {
+              serverBlockVerifyDone = false;
+            }
             authUserRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
@@ -5082,6 +5435,9 @@ export function observeUserAccount(
           (snapshot) => {
             receivedAccountSources.add('auth_acc');
             authAccFromCache = snapshot.metadata.fromCache;
+            if (!snapshot.metadata.fromCache) {
+              serverBlockVerifyDone = false;
+            }
             authAccRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
             emitMerged();
           },
@@ -5119,6 +5475,10 @@ export function observeUserAccount(
 
     return () => {
       accountObserverDisposed = true;
+      if (serverUnblockVerifyTimer) {
+        clearTimeout(serverUnblockVerifyTimer);
+        serverUnblockVerifyTimer = null;
+      }
       unsubs.forEach((u) => u());
     };
   });
@@ -5130,9 +5490,9 @@ export async function upsertUserAccount(params: {
   accountType?: 'earner' | 'channel_owner' | 'both';
   authProvider?: 'google' | 'gmail_otp';
 }): Promise<void> {
-  if (userAccountsPermissionDenied || !isCloudUserVerified()) return;
+  if (userAccountsPermissionDenied || !isCloudUserVerified() || isCurrentAccountBlocked(undefined, params.email)) return;
   const uid = requireVerifiedUid();
-  if (!canWriteToTargetUid(uid)) return;
+  if (!canWriteToTargetUid(uid) || isCurrentAccountBlocked(uid, params.email)) return;
   const docRef = doc(db, 'userAccounts', uid);
   const safeEmail = (params.email.trim() || auth.currentUser?.email || 'user@gmail.com')
     .trim()
@@ -5528,7 +5888,7 @@ export async function bindUserReferralInviter(params: {
 }
 
 export async function fetchUserReferralsOnce(referrerUid: string): Promise<FsReferral[]> {
-  if (!isCloudUserVerified(referrerUid)) return [];
+  if (!isCloudUserVerified(referrerUid) || isCurrentAccountBlocked(referrerUid)) return [];
   try {
     const refQ = query(collection(db, 'referrals'), where('referrerUid', '==', referrerUid), limit(30));
     const userQ = query(collection(db, 'users'), where('referrerUid', '==', referrerUid), limit(30));
@@ -5607,7 +5967,7 @@ export function observeUserReferrals(
   onData: (referrals: FsReferral[]) => void
 ): Unsubscribe {
   return createVisibilityAwareObserver(() => {
-    if (!isCloudUserVerified(referrerUid)) {
+    if (!isCloudUserVerified(referrerUid) || isCurrentAccountBlocked(referrerUid)) {
       return () => {};
     }
     const bucketMaps = new Map<string, Map<string, FsReferral>>();
@@ -5736,7 +6096,7 @@ export async function ensureUserWalletInitialized(params: {
   referredByCode?: string | null;
 }): Promise<void> {
   const uid = requireVerifiedUid();
-  if (!canWriteToTargetUid(uid)) return;
+  if (!canWriteToTargetUid(uid) || isCurrentAccountBlocked(uid, params.userEmail)) return;
   const docRef = doc(db, 'userWallets', uid);
   const todayDate = currentPktDateString();
   const myDefaultCode = `BOSS-${uid.slice(-6).toUpperCase()}`;
@@ -5849,7 +6209,7 @@ export async function updateUserWalletDailyActivity(params: {
   deviceId?: string;
 }): Promise<void> {
   const uid = requireVerifiedUid();
-  if (!canWriteToTargetUid(uid)) return;
+  if (!canWriteToTargetUid(uid) || isCurrentAccountBlocked(uid)) return;
   const docRef = doc(db, 'userWallets', uid);
   try {
     const snap = await getDoc(docRef);
@@ -5895,6 +6255,7 @@ export async function updateUserKycProfileInFirestore(params: {
   referredByCode?: string | null;
 }): Promise<void> {
   const uid = requireVerifiedUid();
+  assertNotBlockedAccount(uid, params.userEmail);
   const docRef = doc(db, 'userWallets', uid);
   const safeEmail = (params.userEmail.trim() || auth.currentUser?.email || 'user@gmail.com')
     .trim()
@@ -6027,7 +6388,7 @@ export async function fetchUserPayoutsOnce(
   ownerUid: string,
   userEmail?: string | null
 ): Promise<FsPayout[]> {
-  if (!isCloudUserVerified(ownerUid)) return [];
+  if (!isCloudUserVerified(ownerUid) || isCurrentAccountBlocked(ownerUid, userEmail)) return [];
   const byId = new Map<string, FsPayout>();
   const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
   const authUid = auth.currentUser?.uid || '';
@@ -6067,7 +6428,7 @@ export function observeUserWithdrawals(
   userEmail: string | null | undefined,
   onData: (payouts: FsPayout[]) => void
 ): Unsubscribe {
-  if (!isCloudUserVerified(ownerUid)) return () => {};
+  if (!isCloudUserVerified(ownerUid) || isCurrentAccountBlocked(ownerUid, userEmail)) return () => {};
   const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
   const authUid = auth.currentUser?.uid || '';
   const uidList = Array.from(new Set([ownerUid, authUid].filter((v) => v.length > 0)));
@@ -6166,6 +6527,7 @@ export async function createPayoutRequestInFirestore(params: {
   userEmail: string;
 }): Promise<string> {
   const uid = requireVerifiedUid();
+  assertNotBlockedAccount(uid, params.userEmail);
   const authUid = auth.currentUser?.uid || uid;
   const safeAmount = Math.round(params.amountPKR * 100) / 100;
   if (!Number.isFinite(safeAmount) || safeAmount < 100) {

@@ -221,8 +221,23 @@ export const App: React.FC = () => {
     sanitizeAppUid(cachedGoogleUser?.userId) ||
     null;
 
+  const initialEmail =
+    firebaseUser?.email ||
+    backendSession?.email ||
+    cachedGoogleUser?.identifier ||
+    null;
+
+  const initialPersistedBlockLock = fsService.getPersistedBlockedLockForAccount(
+    initialUid,
+    initialEmail
+  );
+
   const [isSessionUnlocked, setIsSessionUnlocked] = useState<boolean>(
-    () => !storage.isSessionLocked() && Boolean(initialUid)
+    () =>
+      !storage.isSessionLocked() &&
+      Boolean(initialUid) &&
+      !initialPersistedBlockLock &&
+      !fsService.isCurrentAccountBlocked(initialUid, initialEmail)
   );
 
   const [pendingKycData, setPendingKycData] = useState<KycRegistrationData | null>(null);
@@ -251,7 +266,9 @@ export const App: React.FC = () => {
   const [modalReferralCodeInput, setModalReferralCodeInput] = useState('');
 
   const [uiToast, setUiToast] = useState<string | null>(null);
-  const [adminBlockedNotice, setAdminBlockedNotice] = useState<string | null>(null);
+  const [adminBlockedNotice, setAdminBlockedNotice] = useState<string | null>(
+    () => initialPersistedBlockLock?.reason || null
+  );
   const [releaseLinks, setReleaseLinks] = useState<ReleaseLinksConfig>(DEFAULT_RELEASE_LINKS);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
 
@@ -277,15 +294,19 @@ export const App: React.FC = () => {
     saveSessionString('boss_show_deposit_modal_v1', showDepositModal ? '1' : null);
   }, [showDepositModal]);
 
-  // Unlock app cleanly once persisted Firebase Auth session restores (unless user soft-locked via Sign Out)
+  // Unlock app cleanly once persisted Firebase Auth session restores (unless soft-locked or Admin-blocked)
   useEffect(() => {
     if (firebaseUser) {
       setGuestProfile(null);
-      if (!storage.isSessionLocked()) {
+      const isKnownBlocked =
+        canonicalUser?.isBlocked === true ||
+        canonicalUser?.isSuspended === true ||
+        fsService.isCurrentAccountBlocked(firebaseUser.uid, firebaseUser.email);
+      if (!storage.isSessionLocked() && !isKnownBlocked) {
         setIsSessionUnlocked(true);
       }
     }
-  }, [firebaseUser]);
+  }, [firebaseUser, canonicalUser?.isBlocked, canonicalUser?.isSuspended]);
 
   // Prevent stranding APK/Web users inside an unauthenticated localStorage-only shell
   // where Firestore Security Rules block Balance, Earn Tasks, and Selling Posts.
@@ -455,7 +476,15 @@ export const App: React.FC = () => {
         isDemoGuest: true,
       };
     }
-    if ((isAuthLoading || isSessionUnlocked) && cachedGoogleUser && !cachedGoogleUser.userId.startsWith('guest_')) {
+    if (
+      (isAuthLoading || isSessionUnlocked) &&
+      cachedGoogleUser &&
+      !cachedGoogleUser.userId.startsWith('guest_') &&
+      !fsService.getPersistedBlockedLockForAccount(
+        cachedGoogleUser.userId,
+        cachedGoogleUser.identifier
+      )
+    ) {
       const mappedByEmail = cachedGoogleUser.identifier
         ? storage.findUidByEmail(cachedGoogleUser.identifier)
         : null;
@@ -618,7 +647,8 @@ export const App: React.FC = () => {
       activeSession &&
         !activeSession.isDemoGuest &&
         activeSession.isFirebaseUser &&
-        isSessionUnlocked
+        isSessionUnlocked &&
+        !fsService.isCurrentAccountBlocked(activeSession.uid, activeSession.email)
     ),
     watchListings: hasVisitedEscrow,
     onAlert: showToast,
@@ -780,9 +810,10 @@ export const App: React.FC = () => {
   }, [refreshAllLiveData]);
 
   const handleSignOut = useCallback(
-    async (options?: { hardDisconnect?: boolean; deleteAccount?: boolean }) => {
+    async (options?: { hardDisconnect?: boolean; deleteAccount?: boolean; blockedLock?: boolean }) => {
       const hardDisconnect = Boolean(options?.hardDisconnect);
       const deleteAccount = Boolean(options?.deleteAccount);
+      const blockedLock = Boolean(options?.blockedLock);
 
       if (!hardDisconnect) {
         // Soft lock: keep Gmail / Firebase Auth connected so tapping the saved account card logs straight back in
@@ -821,7 +852,7 @@ export const App: React.FC = () => {
       }
       storage.clearBackendAuthSession(deleteAccount);
       storage.clearUser();
-      storage.setSessionLocked(false);
+      storage.setSessionLocked(blockedLock);
       if (deleteAccount) {
         storage.clearLastSavedGoogleAccount();
       }
@@ -839,7 +870,7 @@ export const App: React.FC = () => {
     [signOutFirebase, setCanonicalUser]
   );
 
-  const handleQuickResumeSavedAccount = useCallback((): boolean => {
+  const handleQuickResumeSavedAccount = useCallback(async (): Promise<boolean> => {
     const fb = firebaseUser || auth.currentUser;
     const isFbVerified =
       Boolean(fb) &&
@@ -856,6 +887,36 @@ export const App: React.FC = () => {
       return false;
     }
 
+    const targetResumeUid =
+      fsService.resolveActiveCanonicalUid(fb.uid) ||
+      (savedAcc?.uid && !savedAcc.uid.includes('@') ? savedAcc.uid : fb.uid);
+
+    // Server-first block verification before allowing 1-tap resume from AuthScreen
+    try {
+      const serverBlockCheck = await fsService.checkAccountBlockStatusForAuth({
+        uid: targetResumeUid,
+        email: fbEmail || savedEmail,
+        preferServer: true,
+      });
+      if (serverBlockCheck.isBlocked) {
+        const msg = `Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`;
+        fsService.setClientBlockedState({
+          uid: targetResumeUid,
+          email: fbEmail || savedEmail,
+          blocked: true,
+          persist: true,
+          reason: msg,
+        });
+        setAdminBlockedNotice(msg);
+        await handleSignOut({ hardDisconnect: true, blockedLock: true });
+        return false;
+      }
+    } catch {
+      if (fsService.isCurrentAccountBlocked(targetResumeUid, fbEmail || savedEmail)) {
+        return false;
+      }
+    }
+
     setAdminBlockedNotice(null);
     storage.setSessionLocked(false);
     const savedBackend = storage.getBackendAuthSession();
@@ -865,9 +926,6 @@ export const App: React.FC = () => {
     ) {
       setBackendSession(savedBackend);
     }
-    const targetResumeUid =
-      fsService.resolveActiveCanonicalUid(fb.uid) ||
-      (savedAcc?.uid && !savedAcc.uid.includes('@') ? savedAcc.uid : fb.uid);
     // Reset per-session sync latch so server account/wallet state always re-hydrates on resume
     try {
       window.sessionStorage.removeItem(`boss_session_account_synced_v1_${targetResumeUid}`);
@@ -887,28 +945,93 @@ export const App: React.FC = () => {
     setGuestProfile(null);
     setIsSessionUnlocked(true);
     return true;
-  }, [firebaseUser, syncUserSessionPresence]);
+  }, [firebaseUser, syncUserSessionPresence, earn.supportInfo.whatsapp, earn.supportInfo.email, handleSignOut]);
+
+  const serverSessionBlockVerifiedUidRef = useRef<string | null>(null);
+
+  // Cold-resume / APK session server block check (catches newly blocked accounts even before stale cache expires)
+  useEffect(() => {
+    if (!isSessionUnlocked || !activeSession || activeSession.isDemoGuest || !activeSession.isFirebaseUser) {
+      return;
+    }
+    if (serverSessionBlockVerifiedUidRef.current === activeSession.uid) {
+      return;
+    }
+    serverSessionBlockVerifiedUidRef.current = activeSession.uid;
+    let cancelled = false;
+    void fsService
+      .checkAccountBlockStatusForAuth({
+        uid: activeSession.uid,
+        email: activeSession.email,
+        preferServer: true,
+      })
+      .then((res) => {
+        if (cancelled || !res.isBlocked) return;
+        const msg = `Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`;
+        fsService.setClientBlockedState({
+          uid: activeSession.uid,
+          email: activeSession.email,
+          blocked: true,
+          persist: true,
+          reason: msg,
+        });
+        setAdminBlockedNotice(msg);
+        setUiToast('Account blocked by Admin — Logging out immediately.');
+        void handleSignOut({ hardDisconnect: true, blockedLock: true });
+      })
+      .catch(() => {
+        // Non-fatal offline check; live observer handles updates once online
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isSessionUnlocked,
+    activeSession,
+    earn.supportInfo.whatsapp,
+    earn.supportInfo.email,
+    handleSignOut,
+  ]);
 
   // Real-time Admin Block / Suspend auto-logout (<1s)
   const isAccountBlocked = Boolean(
-    isSessionUnlocked &&
-      activeSession &&
+    activeSession &&
       !activeSession.isDemoGuest &&
-      (earn.walletState.isSuspended || promote.isSuspended)
+      (canonicalUser?.isBlocked ||
+        canonicalUser?.isSuspended ||
+        fsService.isCurrentAccountBlocked(activeSession.uid, activeSession.email) ||
+        (isSessionUnlocked && (earn.walletState.isSuspended || promote.isSuspended)))
   );
   useEffect(() => {
-    if (isAccountBlocked) {
-      setAdminBlockedNotice(
-        `Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`
-      );
+    if (isAccountBlocked && activeSession) {
+      const msg = `Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`;
+      fsService.setClientBlockedState({
+        uid: activeSession.uid,
+        email: activeSession.email,
+        blocked: true,
+        persist: true,
+        reason: msg,
+      });
+      setAdminBlockedNotice(msg);
       setUiToast('Account blocked by Admin — Logging out immediately.');
-      void handleSignOut({ hardDisconnect: true });
-    } else if (activeSession && !activeSession.isDemoGuest && adminBlockedNotice) {
+      void handleSignOut({ hardDisconnect: true, blockedLock: true });
+    } else if (
+      isSessionUnlocked &&
+      activeSession &&
+      !activeSession.isDemoGuest &&
+      adminBlockedNotice &&
+      canonicalUser &&
+      !canonicalUser.isBlocked &&
+      !canonicalUser.isSuspended &&
+      !fsService.isCurrentAccountBlocked(activeSession.uid, activeSession.email)
+    ) {
       setAdminBlockedNotice(null);
     }
   }, [
     isAccountBlocked,
+    isSessionUnlocked,
     activeSession,
+    canonicalUser,
     adminBlockedNotice,
     earn.supportInfo.whatsapp,
     earn.supportInfo.email,
@@ -926,6 +1049,15 @@ export const App: React.FC = () => {
           releaseLinks={releaseLinks}
           onQuickResumeSavedAccount={handleQuickResumeSavedAccount}
           onGoogleFirebaseSuccess={({ uid, name, email, photoUrl, kycData, balancePKR, role }) => {
+            fsService.setClientBlockedState({
+              uid,
+              email,
+              linkedUids: Array.from(
+                new Set([uid, ...(auth.currentUser?.uid ? [auth.currentUser.uid] : [])])
+              ),
+              blocked: false,
+              persist: true,
+            });
             setAdminBlockedNotice(null);
             storage.setSessionLocked(false);
             if (email) storage.mapEmailToUid(email, uid);

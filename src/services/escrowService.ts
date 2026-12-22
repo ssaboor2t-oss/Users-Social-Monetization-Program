@@ -26,9 +26,11 @@ import {
 } from '../firebase';
 import { safeNum, safeStr } from '../utils/crypto';
 import {
+  assertNotBlockedAccount,
   buildSyncDownwardBalanceUpdate,
   getActiveLinkedUids,
   isCloudUserVerified,
+  isCurrentAccountBlocked,
   resolveActiveCanonicalUid,
   resolveAuthoritativeBalanceFromDocs,
 } from './firestoreService';
@@ -280,6 +282,7 @@ function requireAuthUid(): string {
   if (!authUid) {
     throw new Error('Please sign in with a verified cloud account to use Escrow Marketplace.');
   }
+  assertNotBlockedAccount(authUid, auth.currentUser?.email, 'Escrow');
   return authUid;
 }
 
@@ -321,6 +324,10 @@ export function observeMarketplaceListings(
   currentUid: string | null | undefined,
   onListings: (listings: MarketplaceListing[]) => void
 ): Unsubscribe {
+  if (isCurrentAccountBlocked(currentUid || auth.currentUser?.uid, auth.currentUser?.email)) {
+    onListings([]);
+    return () => {};
+  }
   const buckets = new Map<string, Map<string, MarketplaceListing>>();
   let cancelled = false;
   let started = false;
@@ -655,7 +662,11 @@ export function observeUserEscrowDeals(
   currentEmail: string | null | undefined,
   onDeals: (deals: EscrowDeal[]) => void
 ): Unsubscribe {
-  if (!currentUid || !isCloudUserVerified(currentUid)) {
+  if (
+    !currentUid ||
+    !isCloudUserVerified(currentUid) ||
+    isCurrentAccountBlocked(currentUid, currentEmail || auth.currentUser?.email)
+  ) {
     onDeals([]);
     return () => {};
   }
@@ -1761,7 +1772,7 @@ export async function raiseEscrowDispute(params: {
 export async function claimSellerUidOnDeal(deal: EscrowDeal): Promise<void> {
   const uid = auth.currentUser?.uid;
   const email = (auth.currentUser?.email || '').trim().toLowerCase();
-  if (!uid || deal.buyerUid === uid) return;
+  if (!uid || deal.buyerUid === uid || isCurrentAccountBlocked(uid, email)) return;
   const matchesEmail = Boolean(email && deal.sellerEmail && deal.sellerEmail.toLowerCase() === email);
   const matchesUid = Boolean(deal.sellerUid && deal.sellerUid === uid);
   if (!matchesEmail && !matchesUid) return;
@@ -1786,6 +1797,10 @@ export function observeEscrowDealMessages(
   dealId: string,
   onMessages: (messages: EscrowChatMessage[]) => void
 ): Unsubscribe {
+  if (!dealId || isCurrentAccountBlocked(auth.currentUser?.uid, auth.currentUser?.email)) {
+    onMessages([]);
+    return () => {};
+  }
   return onSnapshot(
     query(
       collection(db, 'escrowDeals', dealId, 'messages'),
@@ -1947,7 +1962,7 @@ export function clearEscrowObserverCaches(): void {
 export function observeAllSellerReviews(
   onReviews: (reviews: SellerReview[]) => void
 ): Unsubscribe {
-  if (!auth.currentUser?.uid) {
+  if (!auth.currentUser?.uid || isCurrentAccountBlocked(auth.currentUser.uid, auth.currentUser.email)) {
     onReviews([]);
     return () => {};
   }
@@ -1991,7 +2006,11 @@ export function observeUserNotifications(
   userEmail: string | null | undefined,
   onNotifications: (notifications: AppNotification[]) => void
 ): Unsubscribe {
-  if (!userUid || !isCloudUserVerified(userUid)) {
+  if (
+    !userUid ||
+    !isCloudUserVerified(userUid) ||
+    isCurrentAccountBlocked(userUid, userEmail || auth.currentUser?.email)
+  ) {
     onNotifications([]);
     return () => {};
   }
@@ -2070,7 +2089,7 @@ export function observeUserNotifications(
 }
 
 export async function markNotificationRead(notifId: string): Promise<void> {
-  if (!auth.currentUser?.uid || !notifId) return;
+  if (!auth.currentUser?.uid || !notifId || isCurrentAccountBlocked(auth.currentUser.uid, auth.currentUser.email)) return;
   try {
     await updateDoc(doc(db, 'notifications', notifId), {
       read: true,
@@ -2081,7 +2100,11 @@ export async function markNotificationRead(notifId: string): Promise<void> {
 }
 
 export async function markAllNotificationsRead(userUid: string, userEmail?: string): Promise<void> {
-  if (!userUid || !isCloudUserVerified(userUid)) return;
+  if (
+    !userUid ||
+    !isCloudUserVerified(userUid) ||
+    isCurrentAccountBlocked(userUid, userEmail || auth.currentUser?.email)
+  ) return;
   try {
     const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
     const batch = writeBatch(db);
@@ -2120,7 +2143,7 @@ export async function markAllNotificationsRead(userUid: string, userEmail?: stri
 
 export async function markDealNotificationsRead(dealId: string): Promise<void> {
   const uid = auth.currentUser?.uid;
-  if (!uid || !dealId) return;
+  if (!uid || !dealId || isCurrentAccountBlocked(uid, auth.currentUser?.email)) return;
   const canonUid = resolveActiveCanonicalUid(uid) || uid;
   const queryUids = Array.from(new Set([canonUid, uid]));
   try {
@@ -2154,7 +2177,7 @@ export async function markDealNotificationsRead(dealId: string): Promise<void> {
  */
 export async function updateEscrowPresenceHeartbeat(isOnline: boolean): Promise<void> {
   const uid = auth.currentUser?.uid;
-  if (!uid) return;
+  if (!uid || isCurrentAccountBlocked(uid, auth.currentUser?.email)) return;
   const presencePayload = {
     uid,
     isOnline,
@@ -2184,7 +2207,7 @@ export async function updateEscrowPresenceHeartbeat(isOnline: boolean): Promise<
 export function observeEscrowPresenceMap(
   onMap: (map: Record<string, UserPresenceInfo>) => void
 ): Unsubscribe {
-  if (!auth.currentUser?.uid) {
+  if (!auth.currentUser?.uid || isCurrentAccountBlocked(auth.currentUser.uid, auth.currentUser.email)) {
     onMap({});
     return () => {};
   }
@@ -2257,7 +2280,11 @@ export function observeUserListingInquiries(
   currentEmail: string | null | undefined,
   onInquiries: (inquiries: ListingInquiry[]) => void
 ): Unsubscribe {
-  if (!currentUid || !isCloudUserVerified(currentUid)) {
+  if (
+    !currentUid ||
+    !isCloudUserVerified(currentUid) ||
+    isCurrentAccountBlocked(currentUid, currentEmail || auth.currentUser?.email)
+  ) {
     onInquiries([]);
     return () => {};
   }
@@ -2329,7 +2356,11 @@ export function observeListingInquiryMessages(
   inquiryId: string,
   onMessages: (messages: ListingInquiryMessage[]) => void
 ): Unsubscribe {
-  if (!inquiryId || !auth.currentUser?.uid) {
+  if (
+    !inquiryId ||
+    !auth.currentUser?.uid ||
+    isCurrentAccountBlocked(auth.currentUser.uid, auth.currentUser.email)
+  ) {
     onMessages([]);
     return () => {};
   }

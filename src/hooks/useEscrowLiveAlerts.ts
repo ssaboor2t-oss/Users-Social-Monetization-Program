@@ -11,6 +11,7 @@ import {
   observeUserListingInquiries,
   observeUserNotifications,
 } from '../services/escrowService';
+import { isCurrentAccountBlocked } from '../services/firestoreService';
 import { triggerRealtimeAlert } from '../utils/notificationSound';
 
 function loadSeenInquiryMap(uid: string): Record<string, number> {
@@ -91,7 +92,7 @@ export function useEscrowLiveAlerts(params: {
   );
 
   useEffect(() => {
-    if (!enabled || !uid) {
+    if (!enabled || !uid || isCurrentAccountBlocked(uid, cleanEmail)) {
       setListings([]);
       setDeals([]);
       setInquiries([]);
@@ -205,7 +206,7 @@ export function useEscrowLiveAlerts(params: {
   }, [enabled, uid, cleanEmail]);
 
   useEffect(() => {
-    if (!enabled || !uid || !watchListings) {
+    if (!enabled || !uid || !watchListings || isCurrentAccountBlocked(uid, cleanEmail)) {
       setListings([]);
       return;
     }

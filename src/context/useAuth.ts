@@ -16,6 +16,8 @@ export interface CanonicalUserAccount {
   walletBalance: number;
   balancePKR: number;
   isVerified: boolean;
+  isBlocked?: boolean;
+  isSuspended?: boolean;
   role?: string;
   photoURL?: string;
   referredBy?: string;

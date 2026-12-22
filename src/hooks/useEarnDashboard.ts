@@ -1558,7 +1558,11 @@ export function useEarnDashboard(params: {
     const unsubs: (() => void)[] = [];
     const currentEmail = userEmailRef.current;
 
-    if (isFirebaseUser && fsService.canWriteToTargetUid(userId)) {
+    if (
+      isFirebaseUser &&
+      fsService.canWriteToTargetUid(userId) &&
+      !fsService.isCurrentAccountBlocked(userId, currentEmail)
+    ) {
       const initKey = `boss_wallet_init_v1_${userId}`;
       let alreadyInitInSession = false;
       try {
@@ -2227,7 +2231,10 @@ export function useEarnDashboard(params: {
         window.clearTimeout(autoPlayTimerRef.current);
         autoPlayTimerRef.current = null;
       }
-      if (walletRef.current.isSuspended) {
+      if (
+        walletRef.current.isSuspended ||
+        fsService.isCurrentAccountBlocked(userIdRef.current, userEmailRef.current)
+      ) {
         setToastMessage(
           `Account suspended: Support se rabta karein (${supportInfo.whatsapp} / ${supportInfo.email})`
         );
@@ -2313,7 +2320,10 @@ export function useEarnDashboard(params: {
       }
     ): Promise<boolean> => {
       const isInstalledOnDevice = options?.isInstalledOnDevice ?? true;
-      if (walletRef.current.isSuspended) {
+      if (
+        walletRef.current.isSuspended ||
+        fsService.isCurrentAccountBlocked(userIdRef.current, userEmailRef.current)
+      ) {
         const err = `Account suspended: Support se rabta karein (${supportInfo.whatsapp} / ${supportInfo.email})`;
         setVerificationError(err);
         setToastMessage(err);
@@ -2787,7 +2797,7 @@ export function useEarnDashboard(params: {
 
   const openWithdrawalSheet = useCallback(() => {
     const state = walletRef.current;
-    if (state.isSuspended) {
+    if (state.isSuspended || fsService.isCurrentAccountBlocked(userIdRef.current, userEmailRef.current)) {
       setToastMessage(
         `Account suspended: Support se rabta karein (${supportInfo.whatsapp} / ${supportInfo.email})`
       );
@@ -2823,7 +2833,7 @@ export function useEarnDashboard(params: {
       const cleanAmount = Math.round(amount * 100) / 100;
       const state = walletRef.current;
 
-      if (state.isSuspended) {
+      if (state.isSuspended || fsService.isCurrentAccountBlocked(userIdRef.current, userEmailRef.current)) {
         setToastMessage(
           `Account suspended: Support se rabta karein (${supportInfo.whatsapp} / ${supportInfo.email})`
         );
