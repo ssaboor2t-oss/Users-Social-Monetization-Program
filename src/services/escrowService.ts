@@ -29,6 +29,8 @@ import {
   assertNotBlockedAccount,
   buildSyncDownwardBalanceUpdate,
   getActiveLinkedUids,
+  getCachedPlatformMainSettings,
+  getReferrerAuthorityRole,
   isCloudUserVerified,
   isCurrentAccountBlocked,
   resolveActiveCanonicalUid,
@@ -1602,8 +1604,49 @@ export async function approveAndReleaseEscrowDeal(params: {
   const msgRef = doc(db, 'escrowDeals', params.deal.id, 'messages', msgId);
 
   const sellerUid = (params.deal.sellerUid || '').trim();
+  const buyerUid = params.deal.buyerUid;
   const netPayout = Math.round(params.deal.sellerNetPayoutPKR * 100) / 100;
   const actorEmailClean = (params.actorEmail || auth.currentUser?.email || '').trim().toLowerCase();
+
+  // Look up buyer's referrer (Seller's referrer gets 0%, self-deals buyerUid == sellerUid get 0%)
+  let buyerReferrerUid = safeStr(params.deal.buyerReferrerUid).trim();
+  if (!buyerReferrerUid && buyerUid) {
+    try {
+      const bSnap = await getDoc(doc(db, 'users', buyerUid));
+      if (bSnap.exists()) {
+        buyerReferrerUid = safeStr(bSnap.get('referrerUid') || bSnap.get('referredByUid')).trim();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const settings = getCachedPlatformMainSettings();
+  let escrowRefPercent = 0;
+  let buyerCommissionPKR = 0;
+  let hasBuyerRefWallet = false;
+  if (
+    buyerReferrerUid &&
+    buyerUid !== sellerUid &&
+    buyerReferrerUid !== buyerUid &&
+    buyerReferrerUid !== sellerUid
+  ) {
+    const refRole = await getReferrerAuthorityRole(buyerReferrerUid);
+    if (refRole === 'admin_partner') {
+      escrowRefPercent = settings.adminEscrowRefPercent ?? 5;
+    } else {
+      escrowRefPercent = settings.normalEscrowRefPercent ?? 0;
+    }
+    if (escrowRefPercent > 0) {
+      buyerCommissionPKR = Math.round(params.deal.askingPricePKR * (escrowRefPercent / 100) * 100) / 100;
+      try {
+        const wSnap = await getDoc(doc(db, 'userWallets', buyerReferrerUid));
+        hasBuyerRefWallet = wSnap.exists();
+      } catch {
+        hasBuyerRefWallet = false;
+      }
+    }
+  }
 
   const runReleaseBatch = async (
     sellerTargetRefs: Array<ReturnType<typeof doc>>,
@@ -1615,6 +1658,9 @@ export async function approveAndReleaseEscrowDeal(params: {
       settled: true,
       sellerCredited: sellerCreditedFlag,
       commissionRecorded: true,
+      buyerReferrerUid: buyerReferrerUid || null,
+      buyerReferralCommissionPercent: escrowRefPercent,
+      buyerReferralCommissionPKR: buyerCommissionPKR,
       completedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1629,12 +1675,27 @@ export async function approveAndReleaseEscrowDeal(params: {
       });
     }
 
+    if (buyerCommissionPKR > 0 && buyerReferrerUid && hasBuyerRefWallet) {
+      const buyerRefWallet = doc(db, 'userWallets', buyerReferrerUid);
+      batch.update(buyerRefWallet, {
+        balancePKR: increment(buyerCommissionPKR),
+        referralCommissionPKR: increment(buyerCommissionPKR),
+        referralCommissionEarnedPKR: increment(buyerCommissionPKR),
+        totalEarnedPKR: increment(buyerCommissionPKR),
+        lastEscrowDealId: params.deal.id,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
     batch.set(ledgerRef, {
       dealId: params.deal.id,
       source: 'escrow_marketplace',
       title: params.deal.title.slice(0, 140),
       buyerUid: params.deal.buyerUid,
       buyerEmail: params.deal.buyerEmail,
+      buyerReferrerUid: buyerReferrerUid || null,
+      buyerReferralCommissionPercent: escrowRefPercent,
+      buyerReferralCommissionPKR: buyerCommissionPKR,
       sellerUid: sellerUid || 'pending_seller_claim',
       sellerEmail: params.deal.sellerEmail,
       askingPricePKR: params.deal.askingPricePKR,
@@ -1654,7 +1715,7 @@ export async function approveAndReleaseEscrowDeal(params: {
       senderEmail: actorEmailClean,
       senderRole: 'system',
       text: sellerCreditedFlag
-        ? `Deal APPROVED & COMPLETED by ${params.actorName}. Rs. ${netPayout.toLocaleString()} credited to Seller wallet (after 5% seller fee). 10% platform commission (Rs. ${params.deal.adminCommissionPKR.toLocaleString()}) logged to Owner ledger.`
+        ? `Deal APPROVED & COMPLETED by ${params.actorName}. Rs. ${netPayout.toLocaleString()} credited to Seller wallet (after 5% seller fee). 10% platform commission (Rs. ${params.deal.adminCommissionPKR.toLocaleString()}) logged to Owner ledger.${buyerCommissionPKR > 0 ? ` Rs. ${buyerCommissionPKR.toLocaleString()} (5%) buyer referral bonus credited to inviter.` : ''}`
         : `Deal APPROVED & COMPLETED by ${params.actorName}. Rs. ${netPayout.toLocaleString()} queued for Admin payout credit to Seller (${params.deal.sellerEmail}).`,
       createdAt: serverTimestamp(),
     });
@@ -2278,7 +2339,8 @@ function mapDocToInquiry(id: string, raw: Record<string, unknown>): ListingInqui
 export function observeUserListingInquiries(
   currentUid: string | null | undefined,
   currentEmail: string | null | undefined,
-  onInquiries: (inquiries: ListingInquiry[]) => void
+  onInquiries: (inquiries: ListingInquiry[]) => void,
+  options?: { includeAllForAdmin?: boolean }
 ): Unsubscribe {
   if (
     !currentUid ||
@@ -2341,6 +2403,15 @@ export function observeUserListingInquiries(
     );
   }
 
+  if (options?.includeAllForAdmin) {
+    unsubs.push(
+      attach(
+        'admin_all_inquiries',
+        query(collection(db, 'listingInquiries'), limit(50))
+      )
+    );
+  }
+
   return () => {
     unsubs.forEach((u) => {
       try {
@@ -2382,7 +2453,12 @@ export function observeListingInquiryMessages(
             senderUid: safeStr(raw.senderUid),
             senderName: safeStr(raw.senderName, 'Member'),
             senderEmail: safeStr(raw.senderEmail),
-            senderRole: roleRaw === 'seller' ? 'seller' : 'buyer',
+            senderRole:
+              roleRaw === 'admin'
+                ? 'admin'
+                : roleRaw === 'seller'
+                  ? 'seller'
+                  : 'buyer',
             text: safeStr(raw.text),
             attachmentUrl: safeStr(raw.attachmentUrl) || undefined,
             createdAtMillis: tsToMillis(raw.createdAt),
@@ -2413,7 +2489,7 @@ export async function sendListingInquiryMessage(params: {
   sellerUid: string;
   sellerName: string;
   sellerEmail: string;
-  senderRole: 'buyer' | 'seller';
+  senderRole: 'buyer' | 'seller' | 'admin';
   senderName: string;
   senderEmail: string;
   text: string;
@@ -2452,6 +2528,9 @@ export async function sendListingInquiryMessage(params: {
   const batch = writeBatch(db);
 
   if (!threadExists) {
+    if (params.senderRole === 'admin') {
+      throw new Error('Thread abhi exist nahi karta.');
+    }
     if (resolvedBuyerUid !== uid) {
       throw new Error('Thread initiate karne ke liye Buyer ka message zaroori hai.');
     }

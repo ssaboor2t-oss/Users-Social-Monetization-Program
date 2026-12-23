@@ -3,6 +3,7 @@ import { Download, ExternalLink, Monitor, RefreshCw, Smartphone, Sparkles, X } f
 import { DEFAULT_RELEASE_LINKS, ReleaseLinksConfig } from '../types/models';
 import { APP_VERSION } from '../version';
 import { isAndroidNativeOrWebView, openExternalCampaignUrl } from '../utils/externalLinks';
+import { normalizeExternalUrl } from '../utils/videoLinks';
 
 const FALLBACK_ANDROID_APK_URL =
   'https://github.com/ssaboor2t-oss/users-social-monetization-program/releases/download/latest-build/BossSocial.apk';
@@ -155,7 +156,7 @@ export const NativeAppDownloads: React.FC<NativeAppDownloadsProps> = ({
   };
 
   const executeDirectApkDownload = () => {
-    const target = apkDownloadUrl || FALLBACK_ANDROID_APK_URL;
+    const target = normalizeExternalUrl(apkDownloadUrl || FALLBACK_ANDROID_APK_URL) || FALLBACK_ANDROID_APK_URL;
     setShowApkPromptModal(false);
 
     // 1. Try native JS bridge

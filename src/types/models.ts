@@ -1934,6 +1934,15 @@ export interface PlatformMainSettings {
   promo10kThresholdPKR: number;
   promo10kRewardPKR: number;
   promo10kExpiresAt: string;
+  referralSignupBonusPKR: number;
+  normalTaskRefPercent: number;
+  adminTaskRefPercent: number;
+  normalCampaignRefPercent: number;
+  adminCampaignRefPercent: number;
+  normalAuctionRefPercent: number;
+  adminAuctionRefPercent: number;
+  normalEscrowRefPercent: number;
+  adminEscrowRefPercent: number;
 }
 
 export const DEFAULT_FEATURE_FLAGS: PlatformFeatureFlags = {
@@ -1969,6 +1978,15 @@ export const DEFAULT_PLATFORM_MAIN_SETTINGS: PlatformMainSettings = {
   promo10kThresholdPKR: 10000,
   promo10kRewardPKR: 500,
   promo10kExpiresAt: '2027-02-07T23:59:59Z',
+  referralSignupBonusPKR: 10,
+  normalTaskRefPercent: 10,
+  adminTaskRefPercent: 10,
+  normalCampaignRefPercent: 10,
+  adminCampaignRefPercent: 15,
+  normalAuctionRefPercent: 10,
+  adminAuctionRefPercent: 15,
+  normalEscrowRefPercent: 0,
+  adminEscrowRefPercent: 5,
 };
 
 // --- UNIVERSAL P2P ESCROW MARKETPLACE ("Buy & Sell Anything Safely") ---
@@ -2234,6 +2252,9 @@ export interface EscrowDeal {
   settled?: boolean;
   sellerCredited: boolean;
   commissionRecorded: boolean;
+  buyerReferrerUid?: string;
+  buyerReferralCommissionPercent?: number;
+  buyerReferralCommissionPKR?: number;
   creditedToOwnerAccount: string;
   orderCreatedAtMillis?: number;
   deliveryDeadlineAtMillis?: number;
@@ -2315,7 +2336,7 @@ export interface ListingInquiryMessage {
   senderUid: string;
   senderName: string;
   senderEmail: string;
-  senderRole: 'buyer' | 'seller';
+  senderRole: 'buyer' | 'seller' | 'admin';
   text: string;
   attachmentUrl?: string;
   createdAtMillis: number;

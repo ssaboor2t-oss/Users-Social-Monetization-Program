@@ -142,11 +142,15 @@ export async function clearCachesAndReload(
 ): Promise<void> {
   const targetVersionKey = (versionTag || '').trim() || String(Date.now());
   if (versionTag && getLastReloadedVersion() === targetVersionKey) {
-    console.log(`[OTA Update] Skipping duplicate reload for version ${targetVersionKey}`);
+    if (import.meta.env.DEV) {
+      console.log(`[OTA Update] Skipping duplicate reload for version ${targetVersionKey}`);
+    }
     return;
   }
 
-  console.log(`[OTA Update] Triggering instant reload: ${reason}`);
+  if (import.meta.env.DEV) {
+    console.log(`[OTA Update] Triggering instant reload: ${reason}`);
+  }
   markReloadedVersion(targetVersionKey);
   try {
     sessionStorage.setItem(LAST_RELOAD_KEY, String(Date.now()));
@@ -291,9 +295,11 @@ export async function checkForOtaUpdate(
         !alreadyReloadedSameVersion &&
         (!isDevOrPreview || manual)
       ) {
-        console.log(
-          `[OTA Update] New build detected! Local: ${localVersion} (${localBuildKey}), Remote: ${remoteVersion} (${remoteBuildKey})`
-        );
+        if (import.meta.env.DEV) {
+          console.log(
+            `[OTA Update] New build detected! Local: ${localVersion} (${localBuildKey}), Remote: ${remoteVersion} (${remoteBuildKey})`
+          );
+        }
         if (remoteBuildKey) {
           writeStoredBuildTs(remoteBuildKey);
         }
@@ -374,7 +380,9 @@ export function initOtaAutoUpdater(
       getLastReloadedVersion() !== forceTag
     ) {
       lastKnownForceAt = forceAt;
-      console.log('[OTA] Admin forceOtaRefreshAt received:', forceAt);
+      if (import.meta.env.DEV) {
+        console.log('[OTA] Admin forceOtaRefreshAt received:', forceAt);
+      }
       void clearCachesAndReload('Admin instant live update triggered', forceTag);
     }
   });

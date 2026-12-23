@@ -27,7 +27,7 @@ const nextConfig = {
   server: {
     ...(config.server || {}),
     url: LIVE_URL,
-    cleartext: true,
+    cleartext: false,
     androidScheme: 'https',
     allowNavigation: [
       'users-social-monetization-program-ebon.vercel.app',
@@ -38,7 +38,7 @@ const nextConfig = {
   android: {
     ...(config.android || {}),
     overrideUserAgent: CHROME_MOBILE_UA,
-    allowMixedContent: true,
+    allowMixedContent: false,
   },
   plugins: {
     ...(config.plugins || {}),
@@ -95,7 +95,12 @@ if (fs.existsSync(androidAppDir)) {
     if (!manifest.includes('android:usesCleartextTraffic')) {
       manifest = manifest.replace(
         '<application',
-        '<application\n        android:usesCleartextTraffic="true"'
+        '<application\n        android:usesCleartextTraffic="false"'
+      );
+    } else {
+      manifest = manifest.replace(
+        /android:usesCleartextTraffic="true"/g,
+        'android:usesCleartextTraffic="false"'
       );
     }
     if (!manifest.includes('<queries>')) {

@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 
 const LIVE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
+const LIVE_ORIGIN = new URL(LIVE_URL).origin;
 const SESSION_PARTITION = 'persist:bosssocial';
 const CHROME_WIN_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -12,9 +13,11 @@ app.userAgentFallback = CHROME_WIN_UA;
 
 function isOAuthOrInternalUrl(rawUrl) {
   if (!rawUrl || rawUrl === 'about:blank') return true;
-  if (rawUrl.startsWith(LIVE_URL) || rawUrl.startsWith('file://')) return true;
   try {
-    const host = new URL(rawUrl).hostname.toLowerCase();
+    const parsed = new URL(rawUrl);
+    if (parsed.origin === LIVE_ORIGIN) return true;
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
     return (
       host === 'accounts.google.com' ||
       host.endsWith('.accounts.google.com') ||
@@ -28,6 +31,21 @@ function isOAuthOrInternalUrl(rawUrl) {
   } catch {
     return false;
   }
+}
+
+function isSafeExternalUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:';
+  } catch {
+    return false;
+  }
+}
+
+function openExternalSafely(rawUrl) {
+  if (!isSafeExternalUrl(rawUrl)) return;
+  shell.openExternal(rawUrl).catch(() => {});
 }
 
 function configurePersistentSession() {
@@ -62,6 +80,7 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
       partition: SESSION_PARTITION,
       ...(hasPreload ? { preload: preloadPath } : {}),
     },
@@ -77,6 +96,17 @@ function createWindow() {
   win.webContents.on('did-fail-load', (_event, errorCode, _desc, validatedURL, isMainFrame) => {
     if (isMainFrame && errorCode !== -3 && validatedURL && validatedURL.startsWith('http')) {
       if (fs.existsSync(localIndex)) win.loadFile(localIndex);
+    }
+  });
+
+  // Prevent main window from navigating to untrusted external sites
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    if (targetUrl.startsWith('file://') && targetUrl.endsWith('/dist/index.html')) {
+      return;
+    }
+    if (!isOAuthOrInternalUrl(targetUrl)) {
+      event.preventDefault();
+      openExternalSafely(targetUrl);
     }
   });
 
@@ -98,19 +128,26 @@ function createWindow() {
           webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
+            sandbox: true,
             partition: SESSION_PARTITION,
           },
         },
       };
     }
 
-    shell.openExternal(url).catch(() => {});
+    openExternalSafely(url);
     return { action: 'deny' };
   });
 
-  // Ensure every created OAuth popup child window inherits the clean Windows Chrome User-Agent
+  // Ensure every created OAuth popup child window inherits strict security & Chrome User-Agent
   win.webContents.on('did-create-window', (childWin) => {
     childWin.webContents.setUserAgent(CHROME_WIN_UA);
+    childWin.webContents.on('will-navigate', (event, targetUrl) => {
+      if (!isOAuthOrInternalUrl(targetUrl)) {
+        event.preventDefault();
+        openExternalSafely(targetUrl);
+      }
+    });
     childWin.webContents.setWindowOpenHandler(({ url }) => {
       if (isOAuthOrInternalUrl(url)) {
         return {
@@ -123,12 +160,13 @@ function createWindow() {
             webPreferences: {
               nodeIntegration: false,
               contextIsolation: true,
+              sandbox: true,
               partition: SESSION_PARTITION,
             },
           },
         };
       }
-      shell.openExternal(url).catch(() => {});
+      openExternalSafely(url);
       return { action: 'deny' };
     });
   });

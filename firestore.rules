@@ -131,12 +131,50 @@ service cloud.firestore {
           && authEmail() != ''
           && (
             docId.lower() == authEmail()
+            || (docData != null
+                && docData.get('emailLower', '') is string
+                && docData.get('emailLower', '').lower() == authEmail())
             || (exists(/databases/$(database)/documents/users/$(docId))
               && matchesAuthEmailInDoc(get(/databases/$(database)/documents/users/$(docId)).data))
             || (exists(/databases/$(database)/documents/userAccounts/$(docId))
               && matchesAuthEmailInDoc(get(/databases/$(database)/documents/userAccounts/$(docId)).data))
           )
         );
+    }
+
+    function canListOwnByVerifiedEmail(docData) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && authEmail() != ''
+        && (
+          docData.email == authEmail()
+          || docData.email == request.auth.token.email
+          || docData.userEmail == authEmail()
+          || docData.userEmail == request.auth.token.email
+          || docData.emailLower == authEmail()
+        );
+    }
+
+    function isOwnWalletForList(docId, docData) {
+      return isSelfDocId(docId)
+        || canListOwnByVerifiedEmail(docData)
+        || docData.userId == request.auth.uid
+        || docData.ownerUid == request.auth.uid
+        || docData.uid == request.auth.uid
+        || request.auth.uid in docData.linkedUids;
+    }
+
+    function isOwnOrReferredForList(docId, docData) {
+      return isOwnWalletForList(docId, docData)
+        || docData.referrerUid == request.auth.uid
+        || docData.referredByUid == request.auth.uid
+        || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.referralCode is string
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.referralCode != ''
+            && (
+              docData.referredBy == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.referralCode
+              || docData.referredByCode == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.referralCode
+            ));
     }
 
     function hasUnblockedCanonicalAccount() {
@@ -283,7 +321,72 @@ service cloud.firestore {
             + 0.01);
     }
 
-    // Allow Return Voucher balance update when credited from an ended auction
+    // Strict check: allow buyer to credit buyer referrer (Admin/Partner) 5% referral bonus when releasing completed escrow deal
+    function isBuyerSettlingEscrowReferralCredit(targetDocId) {
+      return isSignedIn()
+        && targetDocId != request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['balancePKR', 'referralCommissionPKR', 'referralCommissionEarnedPKR', 'totalEarnedPKR', 'lastEscrowDealId', 'updatedAt'])
+        && request.resource.data.lastEscrowDealId is string
+        && request.resource.data.lastEscrowDealId.size() >= 6
+        && request.resource.data.lastEscrowDealId.size() <= 128
+        && exists(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId))
+        && get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.buyerUid == request.auth.uid
+        && get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.sellerUid != request.auth.uid
+        && get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.sellerUid != targetDocId
+        && get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.settled == false
+        && (get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.status == 'ESCROW_HELD'
+            || get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.status == 'DELIVERED')
+        && getAfter(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.status == 'COMPLETED'
+        && getAfter(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.settled == true
+        && getAfter(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.buyerReferrerUid == targetDocId
+        && nonNegNum(request.resource.data.balancePKR)
+        && request.resource.data.balancePKR <= (resource.data.get('balancePKR', 0)
+            + (get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.askingPricePKR * 0.05)
+            + 0.01)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['referralCommissionPKR'])
+            || (nonNegNum(request.resource.data.referralCommissionPKR)
+                && request.resource.data.referralCommissionPKR <= (resource.data.get('referralCommissionPKR', 0)
+                    + (get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.askingPricePKR * 0.05)
+                    + 0.01)))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['referralCommissionEarnedPKR'])
+            || (nonNegNum(request.resource.data.referralCommissionEarnedPKR)
+                && request.resource.data.referralCommissionEarnedPKR <= (resource.data.get('referralCommissionEarnedPKR', 0)
+                    + (get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.askingPricePKR * 0.05)
+                    + 0.01)))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['totalEarnedPKR'])
+            || (nonNegNum(request.resource.data.totalEarnedPKR)
+                && request.resource.data.totalEarnedPKR <= (resource.data.get('totalEarnedPKR', 0)
+                    + (get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.askingPricePKR * 0.05)
+                    + 0.01)));
+    }
+
+    // Strict check: allow referee to credit referrer with signup bonus (Rs. 10, max 25 PKR) atomically once on creating referrals/{auth.uid}
+    function isVerifiedReferralSignupBonusCredit(targetDocId) {
+      return isSignedIn()
+        && targetDocId != request.auth.uid
+        && !exists(/databases/$(database)/documents/referrals/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == targetDocId
+        && getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referredUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'referralCount',
+          'referredUsersCount',
+          'totalReferralsCount',
+          'balancePKR',
+          'referralBonusEarnedPKR',
+          'totalEarnedPKR',
+          'updatedAt'
+        ])
+        && nonNegNum(request.resource.data.balancePKR)
+        && request.resource.data.balancePKR <= resource.data.get('balancePKR', 0) + 25.01
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['referralBonusEarnedPKR'])
+            || (nonNegNum(request.resource.data.referralBonusEarnedPKR) && request.resource.data.referralBonusEarnedPKR <= resource.data.get('referralBonusEarnedPKR', 0) + 25.01))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['totalEarnedPKR'])
+            || (nonNegNum(request.resource.data.totalEarnedPKR) && request.resource.data.totalEarnedPKR <= resource.data.get('totalEarnedPKR', 0) + 25.01));
+    }
+
+    // Allow Return Voucher balance update when credited once from an ended auction (strictly bounded delta)
     function isAuctionVoucherRefund(targetDocId) {
       return isSignedIn()
         && request.resource.data.diff(resource.data).affectedKeys()
@@ -291,6 +394,7 @@ service cloud.firestore {
         && request.resource.data.lastVoucherAuctionId is string
         && request.resource.data.lastVoucherAuctionId.size() >= 3
         && request.resource.data.lastVoucherAuctionId.size() <= 128
+        && resource.data.get('lastVoucherAuctionId', '') != request.resource.data.lastVoucherAuctionId
         && exists(/databases/$(database)/documents/auctions/$(request.resource.data.lastVoucherAuctionId))
         && (get(/databases/$(database)/documents/auctions/$(request.resource.data.lastVoucherAuctionId)).data.status in [
               'ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled'
@@ -298,7 +402,9 @@ service cloud.firestore {
             || getAfter(/databases/$(database)/documents/auctions/$(request.resource.data.lastVoucherAuctionId)).data.status in [
               'ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled'
             ])
-        && nonNegNum(request.resource.data.returnVoucherBalancePKR);
+        && nonNegNum(request.resource.data.returnVoucherBalancePKR)
+        && request.resource.data.returnVoucherBalancePKR >= resource.data.get('returnVoucherBalancePKR', 0)
+        && request.resource.data.returnVoucherBalancePKR <= resource.data.get('returnVoucherBalancePKR', 0) + 50000;
     }
 
     // Self balance update: users may NEVER increase their own balancePKR, walletBalance, or returnVoucherBalancePKR
@@ -319,6 +425,14 @@ service cloud.firestore {
               || request.resource.data.totalEarnedPKR == resource.data.get('totalEarnedPKR', 0));
     }
 
+    function emailFieldUnchangedOrInitial(fieldName) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([fieldName])
+        || !(resource.data.get(fieldName, '') is string)
+        || resource.data.get(fieldName, '') == ''
+        || (request.resource.data.get(fieldName, '') is string
+            && request.resource.data.get(fieldName, '').lower() == resource.data.get(fieldName, '').lower());
+    }
+
     function noPrivilegeEscalation() {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
         'role',
@@ -326,6 +440,20 @@ service cloud.firestore {
         'isOwner',
         'isSuspended',
         'isBanned',
+        'isBlocked',
+        'blocked',
+        'isBlockedByAdmin',
+        'isDisabled',
+        'disabled',
+        'status',
+        'accountStatus',
+        'blockedAt',
+        'bannedAt',
+        'suspendedAt',
+        'unblockedAt',
+        'blockReason',
+        'suspendReason',
+        'banReason',
         'goldenCardTier',
         'goldenCardDiscountPct',
         'goldenCardShoppingLimitPKR',
@@ -334,7 +462,10 @@ service cloud.firestore {
         'referralEarningsPKR',
         'totalEarnedPKR',
         'bonusUnlocked'
-      ]);
+      ])
+      && emailFieldUnchangedOrInitial('email')
+      && emailFieldUnchangedOrInitial('userEmail')
+      && emailFieldUnchangedOrInitial('emailLower');
     }
 
     function withinAutoDelta(newVal, oldVal, maxDelta) {
@@ -659,8 +790,10 @@ service cloud.firestore {
     // =========================================================================
     match /users/{userId} {
       allow read, write: if isAdmin();
-      allow get: if isSignedIn();
-      allow list: if isSignedIn();
+      allow get: if isAdmin()
+        || isOwnEmailAccountDoc(userId, resource.data)
+        || (isSignedIn() && (resource.data.get('referrerUid', '') == request.auth.uid || resource.data.get('referredByUid', '') == request.auth.uid));
+      allow list: if isAdmin() || isOwnOrReferredForList(userId, resource.data);
       allow create: if (isSelfDocId(userId)
         && request.resource.data.get('role', 'user') == 'user'
         && request.resource.data.get('isAdmin', false) == false
@@ -695,6 +828,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(userId)
+        || isVerifiedReferralSignupBonusCredit(userId)
         || isVerifiedAutoTaskRewardCredit(userId)
         || isVerifiedWithdrawalDeductionUpdate(userId, false);
       allow delete: if isOwnShadowDoc(userId, resource.data) && isShadowUnblockedForMerge(resource.data);
@@ -702,8 +836,10 @@ service cloud.firestore {
 
     match /userAccounts/{accountId} {
       allow read, write: if isAdmin();
-      allow get: if isSignedIn();
-      allow list: if isSignedIn();
+      allow get: if isAdmin()
+        || isOwnEmailAccountDoc(accountId, resource.data)
+        || (isSignedIn() && (resource.data.get('referrerUid', '') == request.auth.uid || resource.data.get('referredByUid', '') == request.auth.uid));
+      allow list: if isAdmin() || isOwnOrReferredForList(accountId, resource.data);
       allow create: if (isSelfDocId(accountId)
         && request.resource.data.get('role', 'user') == 'user'
         && request.resource.data.get('isAdmin', false) == false
@@ -738,6 +874,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(accountId)
+        || isVerifiedReferralSignupBonusCredit(accountId)
         || isVerifiedAutoTaskRewardCredit(accountId)
         || isVerifiedWithdrawalDeductionUpdate(accountId, false);
       allow delete: if isOwnShadowDoc(accountId, resource.data) && isShadowUnblockedForMerge(resource.data);
@@ -748,8 +885,8 @@ service cloud.firestore {
     // =========================================================================
     match /userWallets/{uid} {
       allow read, write: if isAdmin();
-      allow get: if isSignedIn();
-      allow list: if isSignedIn();
+      allow get: if isAdmin() || isOwnLinkedWalletDoc(uid, resource.data);
+      allow list: if isAdmin() || isOwnWalletForList(uid, resource.data);
       allow create: if (isSelfDocId(uid)
         && request.resource.data.get('pendingBalancePKR', 0) == 0
         && request.resource.data.get('totalEarnedPKR', 0) == 0
@@ -780,6 +917,8 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
           && noSelfBalanceInflation())
         || isBuyerSettlingEscrowCredit(uid)
+        || isBuyerSettlingEscrowReferralCredit(uid)
+        || isVerifiedReferralSignupBonusCredit(uid)
         || isAuctionVoucherRefund(uid)
         || isVerifiedAutoTaskRewardCredit(uid)
         || isVerifiedAutoTaskReferralCredit(uid)
@@ -789,8 +928,8 @@ service cloud.firestore {
 
     match /wallets/{uid} {
       allow read, write: if isAdmin();
-      allow get: if isSignedIn();
-      allow list: if isSignedIn();
+      allow get: if isAdmin() || isOwnLinkedWalletDoc(uid, resource.data);
+      allow list: if isAdmin() || isOwnWalletForList(uid, resource.data);
       allow create: if isSelfDocId(uid)
         && request.resource.data.get('pendingBalancePKR', 0) == 0
         && request.resource.data.get('totalEarnedPKR', 0) == 0
@@ -948,7 +1087,21 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && (resource.data.status == 'ACTIVE' || resource.data.status == 'LIVE' || resource.data.status == 'APPROVED' || resource.data.status == 'active')
         && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['currentProgress', 'completedCount', 'remainingCount', 'submissionsCount', 'updatedAt']);
+            .hasOnly(['currentProgress', 'completedCount', 'remainingCount', 'submissionsCount', 'updatedAt'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['currentProgress'])
+            || (nonNegNum(request.resource.data.currentProgress)
+                && request.resource.data.currentProgress >= resource.data.get('currentProgress', 0)
+                && request.resource.data.currentProgress <= resource.data.get('currentProgress', 0) + 1))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['completedCount'])
+            || (nonNegNum(request.resource.data.completedCount)
+                && request.resource.data.completedCount >= resource.data.get('completedCount', 0)
+                && request.resource.data.completedCount <= resource.data.get('completedCount', 0) + 1))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['submissionsCount'])
+            || (nonNegNum(request.resource.data.submissionsCount)
+                && request.resource.data.submissionsCount >= resource.data.get('submissionsCount', 0)
+                && request.resource.data.submissionsCount <= resource.data.get('submissionsCount', 0) + 1))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['remainingCount'])
+            || nonNegNum(request.resource.data.remainingCount));
       allow delete: if false;
     }
 
@@ -1030,7 +1183,25 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && (resource.data.referredUid == request.auth.uid
             || resource.data.refereeUid == request.auth.uid
-            || resource.data.referrerUid == request.auth.uid);
+            || resource.data.referrerUid == request.auth.uid)
+        && request.resource.data.get('referrerUid', '') == resource.data.get('referrerUid', '')
+        && request.resource.data.get('referredUid', '') == resource.data.get('referredUid', '')
+        && request.resource.data.get('refereeUid', '') == resource.data.get('refereeUid', '')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'isActive',
+          'qualified',
+          'qualifiedAt',
+          'approvedTasksCount',
+          'completedTasksCount',
+          'firstPurchaseCompleted',
+          'firstPurchaseAmountPKR',
+          'signupBonusPKR',
+          'commissionEarned',
+          'referralBonusEarnedPKR',
+          'lastEscrowDealId',
+          'updatedAt'
+        ]);
       allow delete: if isAdmin();
     }
 
@@ -1156,7 +1327,14 @@ service cloud.firestore {
           && request.resource.data.bidAmount <= 1000000;
         allow update: if isSignedIn()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
-          && request.resource.data.status in ['WON', 'LOST_REFUNDED_VOUCHER', 'CANCELLED', 'ACTIVE'];
+          && request.resource.data.status in ['WON', 'LOST_REFUNDED_VOUCHER', 'CANCELLED', 'ACTIVE']
+          && (
+            request.resource.data.status == 'ACTIVE'
+            || (request.resource.data.status == 'CANCELLED' && (resource.data.get('userId', '') == request.auth.uid || resource.data.get('uid', '') == request.auth.uid))
+            || (exists(/databases/$(database)/documents/auctions/$(auctionId))
+                && (get(/databases/$(database)/documents/auctions/$(auctionId)).data.get('status', '') in ['ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled']
+                    || getAfter(/databases/$(database)/documents/auctions/$(auctionId)).data.get('status', '') in ['ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled']))
+          );
         allow delete: if false;
       }
 
@@ -1281,7 +1459,15 @@ service cloud.firestore {
         );
       allow update: if isSignedIn()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
-        && request.resource.data.status in ['WON', 'LOST_REFUNDED_VOUCHER', 'CANCELLED', 'ACTIVE'];
+        && request.resource.data.status in ['WON', 'LOST_REFUNDED_VOUCHER', 'CANCELLED', 'ACTIVE']
+        && (
+          request.resource.data.status == 'ACTIVE'
+          || (request.resource.data.status == 'CANCELLED' && resource.data.get('userId', '') == request.auth.uid)
+          || (resource.data.get('auctionId', '') is string
+              && exists(/databases/$(database)/documents/auctions/$(resource.data.auctionId))
+              && (get(/databases/$(database)/documents/auctions/$(resource.data.auctionId)).data.get('status', '') in ['ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled']
+                  || getAfter(/databases/$(database)/documents/auctions/$(resource.data.auctionId)).data.get('status', '') in ['ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled']))
+        );
       allow delete: if false;
     }
 
@@ -1671,6 +1857,9 @@ service cloud.firestore {
             'settled',
             'sellerCredited',
             'commissionRecorded',
+            'buyerReferrerUid',
+            'buyerReferralCommissionPercent',
+            'buyerReferralCommissionPKR',
             'completedAt',
             'updatedAt'
           ]))
@@ -1790,8 +1979,23 @@ service cloud.firestore {
         && request.resource.data.read == false
         && request.resource.data.type in ['ESCROW_NEW_ORDER', 'ESCROW_DELIVERED', 'ESCROW_COMPLETED', 'GENERAL']
         && nonEmptyStr(request.resource.data.userId, 2, 160)
+        && (!('recipientEmail' in request.resource.data) || safeStr(request.resource.data.recipientEmail, 160))
+        && (!('dealId' in request.resource.data) || safeStr(request.resource.data.dealId, 128))
         && nonEmptyStr(request.resource.data.title, 2, 140)
-        && nonEmptyStr(request.resource.data.body, 2, 600);
+        && nonEmptyStr(request.resource.data.body, 2, 600)
+        && (
+          request.resource.data.type == 'GENERAL'
+          || ('dealId' in request.resource.data
+              && request.resource.data.dealId is string
+              && request.resource.data.dealId.size() >= 3
+              && (
+                (exists(/databases/$(database)/documents/escrowDeals/$(request.resource.data.dealId))
+                  && isDealParticipant(get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.dealId)).data))
+                || (existsAfter(/databases/$(database)/documents/escrowDeals/$(request.resource.data.dealId))
+                  && (getAfter(/databases/$(database)/documents/escrowDeals/$(request.resource.data.dealId)).data.get('buyerUid', '') == request.auth.uid
+                      || getAfter(/databases/$(database)/documents/escrowDeals/$(request.resource.data.dealId)).data.get('sellerUid', '') == request.auth.uid))
+              ))
+        );
       allow update: if isSignedIn()
         && (resource.data.userId == request.auth.uid
             || (authEmail() != '' && resource.data.recipientEmail is string && resource.data.recipientEmail.lower() == authEmail()))

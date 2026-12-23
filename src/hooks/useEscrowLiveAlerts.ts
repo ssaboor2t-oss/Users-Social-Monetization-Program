@@ -53,9 +53,10 @@ export function useEscrowLiveAlerts(params: {
   email: string | null | undefined;
   enabled: boolean;
   watchListings?: boolean;
+  isAdminView?: boolean;
   onAlert: (message: string) => void;
 }): EscrowLiveState {
-  const { uid, email, enabled, watchListings = true, onAlert } = params;
+  const { uid, email, enabled, watchListings = true, isAdminView = false, onAlert } = params;
   const cleanEmail = (email || '').trim().toLowerCase();
 
   const [listings, setListings] = useState<MarketplaceListing[]>([]);
@@ -108,30 +109,42 @@ export function useEscrowLiveAlerts(params: {
       isWarmRef.current = true;
     }, 2000);
 
-    const unsubInquiries = observeUserListingInquiries(uid, cleanEmail, (nextInquiries) => {
-      setInquiries(nextInquiries);
+    const unsubInquiries = observeUserListingInquiries(
+      uid,
+      cleanEmail,
+      (nextInquiries) => {
+        setInquiries(nextInquiries);
 
-      let alertedInBatch = false;
-      for (const inq of nextInquiries) {
-        const key = `inq_${inq.id}_${inq.lastMessageAtMillis}_${inq.lastMessageText || ''}`;
-        if (seenKeysRef.current.has(key)) continue;
-        seenKeysRef.current.add(key);
+        let alertedInBatch = false;
+        for (const inq of nextInquiries) {
+          const key = `inq_${inq.id}_${inq.lastMessageAtMillis}_${inq.lastMessageText || ''}`;
+          if (seenKeysRef.current.has(key)) continue;
+          seenKeysRef.current.add(key);
 
-        if (!isWarmRef.current) continue;
-        if (!inq.lastSenderUid || inq.lastSenderUid === uid) continue;
-        if (!inq.lastMessageText && !inq.lastMessageAtMillis) continue;
+          if (!isWarmRef.current) continue;
+          if (!inq.lastSenderUid || inq.lastSenderUid === uid) continue;
+          if (!inq.lastMessageText && !inq.lastMessageAtMillis) continue;
 
-        if (!alertedInBatch) {
-          alertedInBatch = true;
-          const isSellerView =
-            inq.sellerUid === uid || (cleanEmail.length > 0 && inq.sellerEmail === cleanEmail);
-          const senderLabel = isSellerView ? inq.buyerName : inq.sellerName;
-          const preview = (inq.lastMessageText || 'New photo message').slice(0, 55);
-          triggerRealtimeAlert('message');
-          onAlertRef.current(`💬 ${senderLabel} (${inq.listingTitle}): ${preview}`);
+          if (!alertedInBatch) {
+            alertedInBatch = true;
+            const isSellerView =
+              inq.sellerUid === uid || (cleanEmail.length > 0 && inq.sellerEmail === cleanEmail);
+            const isBuyerView =
+              inq.buyerUid === uid || (cleanEmail.length > 0 && inq.buyerEmail === cleanEmail);
+            const preview = (inq.lastMessageText || 'New photo message').slice(0, 55);
+            const senderLabel =
+              isAdminView && !isSellerView && !isBuyerView
+                ? `${inq.buyerName} ↔ ${inq.sellerName}`
+                : isSellerView
+                  ? inq.buyerName
+                  : inq.sellerName;
+            triggerRealtimeAlert('message');
+            onAlertRef.current(`💬 ${senderLabel} (${inq.listingTitle}): ${preview}`);
+          }
         }
-      }
-    });
+      },
+      { includeAllForAdmin: isAdminView }
+    );
 
     const unsubDeals = observeUserEscrowDeals(uid, cleanEmail, (nextDeals) => {
       setDeals(nextDeals);
@@ -203,7 +216,7 @@ export function useEscrowLiveAlerts(params: {
       unsubDeals();
       unsubNotifs();
     };
-  }, [enabled, uid, cleanEmail]);
+  }, [enabled, uid, cleanEmail, isAdminView]);
 
   useEffect(() => {
     if (!enabled || !uid || !watchListings || isCurrentAccountBlocked(uid, cleanEmail)) {
@@ -214,7 +227,7 @@ export function useEscrowLiveAlerts(params: {
     return () => {
       unsubListings();
     };
-  }, [enabled, uid, watchListings]);
+  }, [enabled, uid, watchListings, cleanEmail]);
 
   const unreadInquiryCount = useMemo(() => {
     if (!uid) return 0;

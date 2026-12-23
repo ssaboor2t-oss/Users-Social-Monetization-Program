@@ -327,7 +327,16 @@ export function handleFirestoreError(
         })) || [],
     },
   };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
+  console.error(
+    'Firestore Error:',
+    JSON.stringify({
+      error: errInfo.error,
+      operationType: errInfo.operationType,
+      path: errInfo.path,
+      signedIn: Boolean(currentUser),
+      isAnonymous: errInfo.authInfo.isAnonymous,
+    })
+  );
   if (shouldThrow) {
     throw new Error(JSON.stringify(errInfo));
   }

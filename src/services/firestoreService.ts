@@ -83,7 +83,6 @@ import {
   ensureFirebaseAuth,
   handleFirestoreError,
   OperationType,
-  safeAddDoc as addDoc,
   safeSetDoc as setDoc,
   safeUpdateDoc as updateDoc,
   safeWriteBatch as writeBatch,
@@ -1793,6 +1792,14 @@ export async function createCampaignInFirestore(
       : 0;
   if (voucherUsedPKR > 0) {
     payload.voucherDiscountPKR = voucherUsedPKR;
+    payload.isVoucherCampaign = true;
+    payload.hasVoucherDiscount = true;
+    payload.referralCommissionEligible = false;
+    payload.referralCommissionPercent = 0;
+    payload.referralCommissionPKR = 0;
+  } else {
+    payload.isVoucherCampaign = false;
+    payload.hasVoucherDiscount = false;
   }
   const isWalletPayment = Boolean(campaign.paidViaWallet) && campaign.totalPayablePKR > 0;
   if (isWalletPayment) {
@@ -1802,6 +1809,44 @@ export async function createCampaignInFirestore(
     const roundedDur = Math.round(campaign.durationSeconds);
     payload.durationSeconds = roundedDur;
     payload.watchDuration = roundedDur;
+  }
+
+  // Calculate live referral rates for campaign (0% if voucher used or free, 10% Normal, 15% Admin/Partner)
+  if (voucherUsedPKR <= 0 && !isFreeCampaign && resolvedAmountPKR > 0) {
+    let promoterReferrerUid = '';
+    try {
+      const uSnap = await getDoc(doc(db, 'users', authUid));
+      if (uSnap.exists()) {
+        promoterReferrerUid = safeStr(uSnap.get('referrerUid') || uSnap.get('referredByUid')).trim();
+      }
+    } catch {
+      // ignore
+    }
+    if (!promoterReferrerUid && uid !== authUid) {
+      try {
+        const cSnap = await getDoc(doc(db, 'users', uid));
+        if (cSnap.exists()) {
+          promoterReferrerUid = safeStr(cSnap.get('referrerUid') || cSnap.get('referredByUid')).trim();
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const settings = getCachedPlatformMainSettings();
+    let campaignRefPercent = 0;
+    let campaignCommissionPKR = 0;
+    if (promoterReferrerUid && promoterReferrerUid !== authUid && promoterReferrerUid !== uid) {
+      const refRole = await getReferrerAuthorityRole(promoterReferrerUid);
+      campaignRefPercent = refRole === 'admin_partner'
+        ? (settings.adminCampaignRefPercent ?? 15)
+        : (settings.normalCampaignRefPercent ?? 10);
+      campaignCommissionPKR = Math.round(resolvedAmountPKR * (campaignRefPercent / 100) * 100) / 100;
+    }
+    payload.referrerUid = promoterReferrerUid || null;
+    payload.referralCommissionPercent = campaignRefPercent;
+    payload.referralCommissionPKR = campaignCommissionPKR;
+    payload.referralCommissionEligible = campaignCommissionPKR > 0;
   }
 
   const rawTid = (campaign.transactionId || '').trim();
@@ -2488,7 +2533,7 @@ export async function submitTaskProofAtomic(params: {
 
   let referrerUid = '';
   let referralCommissionPKR = 0;
-  const refPercent = Math.max(0, Math.min(25, Number(params.referralCommissionPercent ?? 5) || 5));
+  let refPercent = 10;
 
   // Read earner docs to locate referrerUid (only when auto-approving) and existing balance docs to credit
   const earnerBalanceRefs = [
@@ -2521,11 +2566,18 @@ export async function submitTaskProofAtomic(params: {
         }
       }
     }
-    if (referrerUid && refPercent > 0) {
-      referralCommissionPKR = Math.min(
-        50,
-        Math.round(currentLiveEarnerRate * (refPercent / 100) * 100) / 100
-      );
+    if (referrerUid) {
+      const settings = getCachedPlatformMainSettings();
+      const refRole = await getReferrerAuthorityRole(referrerUid);
+      refPercent = refRole === 'admin_partner'
+        ? (settings.adminTaskRefPercent ?? 10)
+        : (settings.normalTaskRefPercent ?? 10);
+      if (refPercent > 0) {
+        referralCommissionPKR = Math.min(
+          50,
+          Math.round(currentLiveEarnerRate * (refPercent / 100) * 100) / 100
+        );
+      }
     }
   }
 
@@ -5774,6 +5826,9 @@ export async function bindUserReferralInviter(params: {
   const authUid = auth.currentUser?.uid || refereeUid;
   const referralDocId = authUid.replace(/^usr_/, '') || authUid;
 
+  const settings = getCachedPlatformMainSettings();
+  const signupBonus = Math.max(0, safeNum(settings.referralSignupBonusPKR, 10));
+
   const referralDocPayload = {
     refereeUid: authUid,
     referredUid: authUid,
@@ -5787,7 +5842,8 @@ export async function bindUserReferralInviter(params: {
     status: 'active',
     isActive: true,
     commissionEarned: 0,
-    referralBonusEarnedPKR: 0,
+    signupBonusPKR: signupBonus,
+    referralBonusEarnedPKR: signupBonus,
     approvedTasksCount: 0,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -5818,6 +5874,9 @@ export async function bindUserReferralInviter(params: {
         referralCount: increment(1),
         referredUsersCount: increment(1),
         totalReferralsCount: increment(1),
+        balancePKR: increment(signupBonus),
+        referralBonusEarnedPKR: increment(signupBonus),
+        totalEarnedPKR: increment(signupBonus),
         updatedAt: serverTimestamp(),
       });
     }
@@ -5826,6 +5885,9 @@ export async function bindUserReferralInviter(params: {
         referralCount: increment(1),
         referredUsersCount: increment(1),
         totalReferralsCount: increment(1),
+        balancePKR: increment(signupBonus),
+        referralBonusEarnedPKR: increment(signupBonus),
+        totalEarnedPKR: increment(signupBonus),
         updatedAt: serverTimestamp(),
       });
     }
@@ -5833,6 +5895,9 @@ export async function bindUserReferralInviter(params: {
       batch.update(doc(db, 'userWallets', referrerUid), {
         totalReferralsCount: increment(1),
         referredUsersCount: increment(1),
+        balancePKR: increment(signupBonus),
+        referralBonusEarnedPKR: increment(signupBonus),
+        totalEarnedPKR: increment(signupBonus),
         updatedAt: serverTimestamp(),
       });
     }
@@ -5854,6 +5919,9 @@ export async function bindUserReferralInviter(params: {
                 referralCount: increment(1),
                 referredUsersCount: increment(1),
                 totalReferralsCount: increment(1),
+                balancePKR: increment(signupBonus),
+                referralBonusEarnedPKR: increment(signupBonus),
+                totalEarnedPKR: increment(signupBonus),
                 updatedAt: serverTimestamp(),
               }),
             ]
@@ -5864,6 +5932,9 @@ export async function bindUserReferralInviter(params: {
                 referralCount: increment(1),
                 referredUsersCount: increment(1),
                 totalReferralsCount: increment(1),
+                balancePKR: increment(signupBonus),
+                referralBonusEarnedPKR: increment(signupBonus),
+                totalEarnedPKR: increment(signupBonus),
                 updatedAt: serverTimestamp(),
               }),
             ]
@@ -5873,6 +5944,9 @@ export async function bindUserReferralInviter(params: {
               updateDoc(doc(db, 'userWallets', referrerUid), {
                 totalReferralsCount: increment(1),
                 referredUsersCount: increment(1),
+                balancePKR: increment(signupBonus),
+                referralBonusEarnedPKR: increment(signupBonus),
+                totalEarnedPKR: increment(signupBonus),
                 updatedAt: serverTimestamp(),
               }),
             ]
@@ -7032,33 +7106,6 @@ export async function incrementCampaignProgressSafe(campaignId: string): Promise
   ]);
 }
 
-/**
- * Logs a generated 6-digit OTP to Firestore `otp_codes` for Admin audit / verification tracking.
- */
-export async function logOtpCodeToFirestore(params: {
-  email: string;
-  otp: string;
-  purpose?: 'auth' | 'login' | 'register';
-}): Promise<void> {
-  const cleanEmail = params.email.trim().toLowerCase().slice(0, 160);
-  const cleanOtp = params.otp.replace(/\D/g, '').slice(0, 6);
-  if (!cleanEmail || cleanOtp.length !== 6) return;
-  try {
-    await addDoc(collection(db, 'otp_codes'), {
-      email: cleanEmail,
-      otp: cleanOtp,
-      purpose: params.purpose || 'auth',
-      createdAt: serverTimestamp(),
-      used: false,
-    });
-  } catch (err) {
-    console.warn(
-      'otp_codes Firestore log notice:',
-      err instanceof Error ? err.message : String(err)
-    );
-  }
-}
-
 function normalizeGatewayFromRaw(raw: Record<string, unknown>, idx: number): OfficialGateway | null {
   const bankName = safeStr(
     raw.bankName || raw.provider || raw.method || raw.walletName || raw.label || raw.name
@@ -7109,6 +7156,12 @@ function normalizeStringList(raw: unknown): string[] {
       .filter((k) => k.length > 0);
   }
   return [];
+}
+
+let cachedPlatformMainSettings: PlatformMainSettings = DEFAULT_PLATFORM_MAIN_SETTINGS;
+
+export function getCachedPlatformMainSettings(): PlatformMainSettings {
+  return cachedPlatformMainSettings;
 }
 
 /**
@@ -7402,7 +7455,82 @@ export function observePlatformMainSettings(
           ? rawPromoExp.toDate().toISOString()
           : '2027-02-07T23:59:59Z';
 
-    onData({
+    const parseRatePct = (val: unknown, fallback: number): number => {
+      const n = typeof val === 'number' ? val : Number(val);
+      if (!Number.isFinite(n) || n < 0 || n > 100) return fallback;
+      return Math.round(n * 100) / 100;
+    };
+    const parseBonusPkr = (val: unknown, fallback: number): number => {
+      const n = typeof val === 'number' ? val : Number(val);
+      if (!Number.isFinite(n) || n < 0 || n > 50000) return fallback;
+      return Math.round(n * 100) / 100;
+    };
+
+    const referralSignupBonusPKR = parseBonusPkr(
+      mainData.referralSignupBonusPKR ??
+        liveRatesData.referralSignupBonusPKR ??
+        mainData.referralSignupBonus ??
+        liveRatesData.referralSignupBonus,
+      10
+    );
+    const normalTaskRefPercent = parseRatePct(
+      mainData.normalTaskRefPercent ??
+        liveRatesData.normalTaskRefPercent ??
+        mainData.taskRefPercent ??
+        liveRatesData.taskRefPercent,
+      10
+    );
+    const adminTaskRefPercent = parseRatePct(
+      mainData.adminTaskRefPercent ??
+        liveRatesData.adminTaskRefPercent ??
+        mainData.partnerTaskRefPercent ??
+        liveRatesData.partnerTaskRefPercent,
+      10
+    );
+    const normalCampaignRefPercent = parseRatePct(
+      mainData.normalCampaignRefPercent ??
+        liveRatesData.normalCampaignRefPercent ??
+        mainData.campaignRefPercent ??
+        liveRatesData.campaignRefPercent,
+      10
+    );
+    const adminCampaignRefPercent = parseRatePct(
+      mainData.adminCampaignRefPercent ??
+        liveRatesData.adminCampaignRefPercent ??
+        mainData.partnerCampaignRefPercent ??
+        liveRatesData.partnerCampaignRefPercent,
+      15
+    );
+    const normalAuctionRefPercent = parseRatePct(
+      mainData.normalAuctionRefPercent ??
+        liveRatesData.normalAuctionRefPercent ??
+        mainData.auctionRefPercent ??
+        liveRatesData.auctionRefPercent,
+      10
+    );
+    const adminAuctionRefPercent = parseRatePct(
+      mainData.adminAuctionRefPercent ??
+        liveRatesData.adminAuctionRefPercent ??
+        mainData.partnerAuctionRefPercent ??
+        liveRatesData.partnerAuctionRefPercent,
+      15
+    );
+    const normalEscrowRefPercent = parseRatePct(
+      mainData.normalEscrowRefPercent ??
+        liveRatesData.normalEscrowRefPercent ??
+        mainData.escrowRefPercent ??
+        liveRatesData.escrowRefPercent,
+      0
+    );
+    const adminEscrowRefPercent = parseRatePct(
+      mainData.adminEscrowRefPercent ??
+        liveRatesData.adminEscrowRefPercent ??
+        mainData.partnerEscrowRefPercent ??
+        liveRatesData.partnerEscrowRefPercent,
+      5
+    );
+
+    const mergedSettings: PlatformMainSettings = {
       supportInfo,
       supportLink,
       bankDetails,
@@ -7423,7 +7551,19 @@ export function observePlatformMainSettings(
       promo10kThresholdPKR,
       promo10kRewardPKR,
       promo10kExpiresAt,
-    });
+      referralSignupBonusPKR,
+      normalTaskRefPercent,
+      adminTaskRefPercent,
+      normalCampaignRefPercent,
+      adminCampaignRefPercent,
+      normalAuctionRefPercent,
+      adminAuctionRefPercent,
+      normalEscrowRefPercent,
+      adminEscrowRefPercent,
+    };
+
+    cachedPlatformMainSettings = mergedSettings;
+    onData(mergedSettings);
   };
 
   let hasEmitted = false;
@@ -7459,6 +7599,32 @@ export function observePlatformMainSettings(
     unsubMain();
     unsubRates();
   };
+}
+
+/**
+ * Checks whether a given referrer UID holds an Admin/Partner role (Owner, Co-Owner, Partner, Admin, Sub-Admin)
+ * or is a Normal user, checking their `users` and `userAccounts` profiles.
+ */
+export async function getReferrerAuthorityRole(referrerUid: string): Promise<'admin_partner' | 'normal'> {
+  const cleanUid = (referrerUid || '').trim();
+  if (!cleanUid) return 'normal';
+  try {
+    const [uSnap, aSnap] = await Promise.allSettled([
+      getDoc(doc(db, 'users', cleanUid)),
+      getDoc(doc(db, 'userAccounts', cleanUid)),
+    ]);
+    const uData = uSnap.status === 'fulfilled' && uSnap.value.exists() ? (uSnap.value.data() as Record<string, unknown>) : null;
+    const aData = aSnap.status === 'fulfilled' && aSnap.value.exists() ? (aSnap.value.data() as Record<string, unknown>) : null;
+    const email = safeStr(uData?.email || aData?.email).trim().toLowerCase();
+    const role = pickHighestAuthorityRole(uData?.role as string, aData?.role as string);
+    const settings = getCachedPlatformMainSettings();
+    if (isStaffRole(role, email, settings.ownerEmails)) {
+      return 'admin_partner';
+    }
+  } catch {
+    // fallback to normal
+  }
+  return 'normal';
 }
 
 

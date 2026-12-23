@@ -8,6 +8,7 @@ import {
   Gavel,
   Gift,
   History,
+  Info,
   Loader2,
   PartyPopper,
   Plus,
@@ -37,6 +38,7 @@ import {
   submitAuctionWinnerClaim,
 } from '../services/auctionService';
 import { formatPkr, formatPkrFixed } from '../utils/crypto';
+import { normalizeExternalUrl } from '../utils/videoLinks';
 import { triggerRealtimeAlert } from '../utils/notificationSound';
 import { RomanUrduGuideCard } from './RomanUrduGuideCard';
 import { WinnerAnnouncementModal } from './WinnerAnnouncementModal';
@@ -92,10 +94,11 @@ function extractYoutubeEmbedUrl(rawUrl: string): string | null {
 }
 
 const WinnerVideoPlayerCard: React.FC<{ video: AuctionWinnerVideo }> = ({ video }) => {
-  const ytEmbed = extractYoutubeEmbedUrl(video.videoUrl);
+  const safeVideoUrl = normalizeExternalUrl(video.videoUrl);
+  const ytEmbed = extractYoutubeEmbedUrl(safeVideoUrl);
   const isDirectVideo =
     video.videoType === 'storage' ||
-    /\.(mp4|webm|mov|ogg)(\?|$)/i.test(video.videoUrl);
+    /\.(mp4|webm|mov|ogg)(\?|$)/i.test(safeVideoUrl);
 
   return (
     <div className="rounded-xl bg-[#020617] border border-amber-400/35 p-2.5 space-y-2">
@@ -118,17 +121,17 @@ const WinnerVideoPlayerCard: React.FC<{ video: AuctionWinnerVideo }> = ({ video 
             allowFullScreen
           />
         </div>
-      ) : isDirectVideo ? (
+      ) : isDirectVideo && safeVideoUrl ? (
         <video
           controls
           playsInline
           preload="metadata"
-          src={video.videoUrl}
+          src={safeVideoUrl}
           className="w-full max-h-64 rounded-lg bg-black border border-white/10"
         />
-      ) : (
+      ) : safeVideoUrl ? (
         <a
-          href={video.videoUrl}
+          href={safeVideoUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="w-full py-2 px-3 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/45 text-amber-200 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
@@ -136,6 +139,8 @@ const WinnerVideoPlayerCard: React.FC<{ video: AuctionWinnerVideo }> = ({ video 
           <ExternalLink className="w-3.5 h-3.5" />
           Watch Gift Receiving Video
         </a>
+      ) : (
+        <p className="text-[11px] text-slate-400">Invalid video link.</p>
       )}
       {video.caption && (
         <p className="text-[11px] text-slate-200 italic leading-snug">“{video.caption}”</p>
@@ -1060,7 +1065,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
             detail: 'Winners ko 24–48 ghante mein prize deliver hota hai. Na jeetne walon ko 100% bid fee Return Voucher mein wapas milti hai!',
           },
         ]}
-        tip={`Return Voucher balance shopping discount ke liye hai (non-withdrawable — Promote par up to ${voucherMaxDiscountPct}% OFF).`}
+        tip={`Return Voucher balance sirf Campaign (Ads) discount ke liye hai (non-withdrawable — Promote par up to ${voucherMaxDiscountPct}% OFF). Auction bids sirf Cash Wallet se lagti hain.`}
       />
 
       {/* Compact Hero + Live Wallet & Return Voucher Strip */}
@@ -1095,7 +1100,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
           <div className="rounded-lg bg-black/35 border border-emerald-400/30 p-2 flex items-center justify-between gap-1.5">
             <div className="min-w-0">
               <p className="text-[9px] font-bold uppercase text-emerald-300 flex items-center gap-1 whitespace-nowrap">
-                <Wallet className="w-2.5 h-2.5 shrink-0" /> Wallet
+                <Wallet className="w-2.5 h-2.5 shrink-0" /> Cash Wallet (Bids)
               </p>
               <p className="text-sm font-black font-mono text-white tabular-nums whitespace-nowrap leading-tight mt-0.5">
                 {formatPkrFixed(walletBalancePkr)}
@@ -1113,7 +1118,7 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
           <div className="rounded-lg bg-black/35 border border-purple-400/35 p-2 flex items-center justify-between gap-1.5">
             <div className="min-w-0">
               <p className="text-[9px] font-bold uppercase text-purple-300 flex items-center gap-1 whitespace-nowrap">
-                <Ticket className="w-2.5 h-2.5 shrink-0" /> Voucher
+                <Ticket className="w-2.5 h-2.5 shrink-0" /> Voucher (Ads Only)
               </p>
               <p className="text-sm font-black font-mono text-purple-200 tabular-nums whitespace-nowrap leading-tight mt-0.5">
                 {formatPkr(returnVoucherBalancePkr)}
@@ -1125,10 +1130,15 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
                 onClick={onNavigateToPromote}
                 className="px-2 py-1 rounded-md bg-purple-400/20 hover:bg-purple-400/30 border border-purple-300/45 text-purple-100 text-[10px] font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
               >
-                Use →
+                Ads Mein Use →
               </button>
             )}
           </div>
+        </div>
+
+        <div className="text-[10px] text-slate-400 bg-black/20 border border-white/[0.06] rounded-md px-2 py-1 flex items-center gap-1.5">
+          <Info className="w-3 h-3 text-amber-400 shrink-0" />
+          <span>Auction bids sirf <strong>Cash Wallet</strong> se lagti hain. <strong>Return Voucher</strong> sirf Campaign (Ads) create karne ke liye hai.</span>
         </div>
       </section>
 

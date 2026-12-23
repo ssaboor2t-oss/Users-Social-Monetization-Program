@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { openExternalCampaignUrl } from '../utils/externalLinks';
+import { normalizeExternalUrl } from '../utils/videoLinks';
 import {
   ArrowDownToLine,
   BadgeCheck,
@@ -129,6 +130,16 @@ interface EarnDashboardProps {
   promo10kThresholdPKR?: number;
   promo10kRewardPKR?: number;
   promo10kExpiresAt?: string;
+  isStaffOrPartner?: boolean;
+  referralSignupBonusPKR?: number;
+  normalTaskRefPercent?: number;
+  adminTaskRefPercent?: number;
+  normalCampaignRefPercent?: number;
+  adminCampaignRefPercent?: number;
+  normalAuctionRefPercent?: number;
+  adminAuctionRefPercent?: number;
+  normalEscrowRefPercent?: number;
+  adminEscrowRefPercent?: number;
   onInitiateWithdrawal: (
     amount: number,
     method: PaymentMethod,
@@ -279,6 +290,16 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
   promo10kThresholdPKR = 10000,
   promo10kRewardPKR = 500,
   promo10kExpiresAt = '2027-02-07T23:59:59Z',
+  isStaffOrPartner = false,
+  referralSignupBonusPKR = 10,
+  normalTaskRefPercent = 10,
+  adminTaskRefPercent = 10,
+  normalCampaignRefPercent = 10,
+  adminCampaignRefPercent = 15,
+  normalAuctionRefPercent = 10,
+  adminAuctionRefPercent = 15,
+  normalEscrowRefPercent = 0,
+  adminEscrowRefPercent = 5,
   onInitiateWithdrawal,
   onNavigateToPromote,
   onNotify,
@@ -286,6 +307,11 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
   onToggleAutoPlay,
   onSkipTask,
 }) => {
+  const activeTaskRate = isStaffOrPartner ? adminTaskRefPercent : normalTaskRefPercent;
+  const activeCampaignRate = isStaffOrPartner ? adminCampaignRefPercent : normalCampaignRefPercent;
+  const activeAuctionRate = isStaffOrPartner ? adminAuctionRefPercent : normalAuctionRefPercent;
+  const activeEscrowRate = isStaffOrPartner ? adminEscrowRefPercent : normalEscrowRefPercent;
+
   const [limitsExpanded, setLimitsExpanded] = useState(false);
   const [showAllQueuedTasks, setShowAllQueuedTasks] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -775,15 +801,15 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
         <>
           <RomanUrduGuideCard
             sectionTitle="Referrals & VIP Golden Card"
-            subtitle="Doston ko invite karein, 10% commission aur up to 8% Golden Card discount payein"
+            subtitle={`Doston ko invite karein, Rs. ${referralSignupBonusPKR} join bonus aur ${activeCampaignRate}% tak commission payein`}
             steps={[
               {
                 title: 'Referral Link Share Karein',
                 detail: 'Apna unique link Copy karein ya WhatsApp button se doston aur groups mein share karein.',
               },
               {
-                title: 'Bonus & 10% Commission',
-                detail: 'Har active dost par Rs. 10 bonus aur un ki earning par 10% lifetime commission milta hai.',
+                title: `Bonus & ${activeCampaignRate}% Commission`,
+                detail: `Har active dost par Rs. ${referralSignupBonusPKR} bonus aur un ki earning par live commission milta hai.`,
               },
               {
                 title: 'VIP Golden Card Unlock',
@@ -799,18 +825,29 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
             onUseDiscount={onNavigateToPromote}
           />
 
-        <section className="rounded-xl bg-[#0B1221]/95 border border-white/[0.08] p-2.5 space-y-2 shadow-lg">
+        <section className="rounded-xl bg-[#0B1221]/95 border border-white/[0.08] p-2.5 space-y-2.5 shadow-lg">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-emerald-400/15 border border-emerald-400/40 flex items-center justify-center text-emerald-400 shrink-0">
               <Users className="w-3.5 h-3.5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-bold text-white leading-snug">
-                Referral Bonus (Rs. 10 + 10% Lifetime)
-              </h3>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <h3 className="text-sm font-bold text-white leading-snug">
+                  Referral Bonus (Rs. {referralSignupBonusPKR} Join + {activeCampaignRate}% Max Lifetime)
+                </h3>
+                <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded border ${
+                  isStaffOrPartner
+                    ? 'bg-amber-400/15 border-amber-400/40 text-amber-300'
+                    : 'bg-emerald-400/15 border-emerald-400/40 text-emerald-300'
+                }`}>
+                  {isStaffOrPartner ? 'Admin/Partner Tier' : 'Normal Tier'}
+                </span>
+              </div>
               <p className="text-[11px] text-slate-400 leading-snug">
-                Rs. 200+ pack ke baad withdraw open hai — refer extra income ke liye hai
+                {isStaffOrPartner
+                  ? 'Admin/Partner Rates: 15% Ads & Auction • 10% Tasks • 5% Escrow (Buyer Ref)'
+                  : 'Normal Rates: 10% Tasks, Cash Ads & Auction • 0% Escrow'}
               </p>
             </div>
           </div>
@@ -824,6 +861,32 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
             {copiedCode ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
             {referralCode}
           </button>
+        </div>
+
+        {/* Live Rates Breakdown Chips */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+          <div className="rounded-lg bg-[#020617] border border-[#334155]/60 p-1.5 text-center">
+            <span className="text-[9px] text-slate-400 uppercase font-bold block">Tasks</span>
+            <span className="text-xs font-extrabold text-emerald-400 font-mono">{activeTaskRate}%</span>
+          </div>
+          <div className="rounded-lg bg-[#020617] border border-[#334155]/60 p-1.5 text-center">
+            <span className="text-[9px] text-slate-400 uppercase font-bold block">Ads (Cash)</span>
+            <span className="text-xs font-extrabold text-emerald-400 font-mono">{activeCampaignRate}%</span>
+          </div>
+          <div className="rounded-lg bg-[#020617] border border-[#334155]/60 p-1.5 text-center">
+            <span className="text-[9px] text-slate-400 uppercase font-bold block">Ads (Voucher)</span>
+            <span className="text-xs font-extrabold text-slate-400 font-mono">0%</span>
+          </div>
+          <div className="rounded-lg bg-[#020617] border border-[#334155]/60 p-1.5 text-center">
+            <span className="text-[9px] text-slate-400 uppercase font-bold block">Auctions</span>
+            <span className="text-xs font-extrabold text-emerald-400 font-mono">{activeAuctionRate}%</span>
+          </div>
+          <div className="rounded-lg bg-[#020617] border border-[#334155]/60 p-1.5 text-center col-span-2 sm:col-span-1">
+            <span className="text-[9px] text-slate-400 uppercase font-bold block">Escrow (Buyer)</span>
+            <span className={`text-xs font-extrabold font-mono ${activeEscrowRate > 0 ? 'text-amber-400' : 'text-slate-400'}`}>
+              {activeEscrowRate}%
+            </span>
+          </div>
         </div>
 
         {/* Unique Shareable Referral Link + Copy Link & WhatsApp Share */}
@@ -888,7 +951,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
             </p>
           </div>
           <div className="rounded-xl bg-[#020617] border border-[#334155]/70 p-2">
-            <p className="text-[10px] text-slate-400 uppercase font-bold">10% Comm.</p>
+            <p className="text-[10px] text-slate-400 uppercase font-bold">{activeCampaignRate}% Comm.</p>
             <p className="text-sm font-extrabold text-emerald-400 font-mono tabular-nums">
               {formatPkr(walletState.referralStatus.lifetimeCommissionPkr)}
             </p>
@@ -903,7 +966,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
               My Team / Invited Friends ({walletState.referralStatus.invitedFriends.length})
             </h4>
             <span className="text-[10px] font-semibold text-slate-400">
-              Live 10% Commission Tracker
+              Live {activeCampaignRate}% Commission Tracker
             </span>
           </div>
 
@@ -1038,15 +1101,18 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
                 <span className="text-[10px] font-semibold text-slate-400">Featured 7-Day Placements</span>
               </div>
               <div data-drag-scroll="x" className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
-                {activeBannerAds.map((ad) => (
+                {activeBannerAds.map((ad) => {
+                  const safeAdUrl = normalizeExternalUrl(ad.targetUrl);
+                  if (!safeAdUrl) return null;
+                  return (
                   <a
                     key={ad.id}
-                    href={ad.targetUrl}
+                    href={safeAdUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={(e) => {
                       e.preventDefault();
-                      void openExternalCampaignUrl(ad.targetUrl);
+                      void openExternalCampaignUrl(safeAdUrl);
                     }}
                     className="shrink-0 min-w-[230px] max-w-[280px] rounded-xl bg-[#020617]/90 border border-cyan-400/30 hover:border-cyan-300 p-3 flex items-center justify-between gap-2 transition"
                   >
@@ -1056,7 +1122,8 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
                     </div>
                     <ExternalLink className="w-4 h-4 text-cyan-300 shrink-0" />
                   </a>
-                ))}
+                  );
+                })}
               </div>
             </section>
           )}

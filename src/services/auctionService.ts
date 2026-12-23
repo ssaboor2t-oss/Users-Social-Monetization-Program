@@ -38,6 +38,8 @@ import { safeNum, safeStr } from '../utils/crypto';
 import {
   assertNotBlockedAccount,
   buildSyncDownwardBalanceUpdate,
+  getCachedPlatformMainSettings,
+  getReferrerAuthorityRole,
   isCurrentAccountBlocked,
   readDocBalancePKR,
   resolveActiveCanonicalUid,
@@ -953,6 +955,26 @@ export async function placeAuctionBid(params: {
     balanceUpdates.find((u) => u.isSelf) || balanceUpdates[0] || null;
   const secondaryBalanceUpdates = balanceUpdates.filter((u) => u !== primaryBalanceUpdate);
 
+  // Look up bidder's referrer and apply live auction rates (10% normal, 15% admin/partner)
+  let bidderReferrerUid = '';
+  for (const docData of existingBidMirrorDocs) {
+    const cand = safeStr(docData.referredByUid || docData.referrerUid).trim();
+    if (cand && cand !== authUid && cand !== uid) {
+      bidderReferrerUid = cand;
+      break;
+    }
+  }
+  const settings = getCachedPlatformMainSettings();
+  let auctionRefPercent = 0;
+  let auctionRefCommissionPKR = 0;
+  if (bidderReferrerUid) {
+    const refRole = await getReferrerAuthorityRole(bidderReferrerUid);
+    auctionRefPercent = refRole === 'admin_partner'
+      ? (settings.adminAuctionRefPercent ?? 15)
+      : (settings.normalAuctionRefPercent ?? 10);
+    auctionRefCommissionPKR = Math.round(totalDeductPKR * (auctionRefPercent / 100) * 100) / 100;
+  }
+
   // 2. Create immutable integer-only auctionBid document + subcollection bids + PII-free bidNumbers entry
   const bidPayload = {
     id: bidId,
@@ -975,6 +997,12 @@ export async function placeAuctionBid(params: {
     isComboBid: false,
     roundNumber: Math.max(1, Math.floor(auction.roundNumber ?? 1)),
     status: 'ACTIVE',
+    ...(bidderReferrerUid ? {
+      referredByUid: bidderReferrerUid,
+      referrerUid: bidderReferrerUid,
+      referralCommissionPercent: auctionRefPercent,
+      referralCommissionPKR: auctionRefCommissionPKR,
+    } : {}),
     createdAt: serverTimestamp(),
   };
   batch.set(bidRef, bidPayload);
@@ -1200,6 +1228,26 @@ export async function placeAuctionComboBids(params: {
     balanceUpdates.find((u) => u.isSelf) || balanceUpdates[0] || null;
   const secondaryBalanceUpdates = balanceUpdates.filter((u) => u !== primaryBalanceUpdate);
 
+  // Look up bidder's referrer and apply live auction rates (10% normal, 15% admin/partner)
+  let bidderReferrerUid = '';
+  for (const docData of existingComboDocs) {
+    const cand = safeStr(docData.referredByUid || docData.referrerUid).trim();
+    if (cand && cand !== authUid && cand !== uid) {
+      bidderReferrerUid = cand;
+      break;
+    }
+  }
+  const settings = getCachedPlatformMainSettings();
+  let comboAuctionRefPercent = 0;
+  let comboAuctionRefCommissionPKR = 0;
+  if (bidderReferrerUid) {
+    const refRole = await getReferrerAuthorityRole(bidderReferrerUid);
+    comboAuctionRefPercent = refRole === 'admin_partner'
+      ? (settings.adminAuctionRefPercent ?? 15)
+      : (settings.normalAuctionRefPercent ?? 10);
+    comboAuctionRefCommissionPKR = Math.round(totalDeductPKR * (comboAuctionRefPercent / 100) * 100) / 100;
+  }
+
   const perBidRecordedFee = Math.round((comboBidsFeePKR / 3) * 100) / 100;
   const bidPayloads = bidAmounts.map((num, idx) => ({
     bidRef: doc(db, 'auctionBids', bidIds[idx]),
@@ -1229,6 +1277,12 @@ export async function placeAuctionComboBids(params: {
       comboDiscountPercent: discountPercent,
       roundNumber: Math.max(1, Math.floor(auction.roundNumber ?? 1)),
       status: 'ACTIVE',
+      ...(bidderReferrerUid ? {
+        referredByUid: bidderReferrerUid,
+        referrerUid: bidderReferrerUid,
+        referralCommissionPercent: comboAuctionRefPercent,
+        referralCommissionPKR: idx === 0 ? comboAuctionRefCommissionPKR : 0,
+      } : {}),
       createdAt: serverTimestamp(),
     },
     numberPayload: {

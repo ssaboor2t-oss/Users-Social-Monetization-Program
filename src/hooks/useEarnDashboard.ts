@@ -1402,38 +1402,61 @@ export function useEarnDashboard(params: {
     setTasks(
       mappedTasks.sort((a, b) => Number(b.isBoostedCampaign) - Number(a.isBoostedCampaign))
     );
-  }, []);
+  }, [
+    isUnsupportedStandaloneLikeTask,
+    resolveLiveDailyLimitOverride,
+    resolveLiveEarnerRewardForTask,
+  ]);
 
   const applyTaskSubmissions = useCallback(
     (subs: Record<string, unknown>[]) => {
       const statusByTaskId = new Map<string, 'completed' | 'pending'>();
       const lockedIds: string[] = [];
+      let pendingSum = 0;
+      let hasPendingSubmissions = false;
       subs.forEach((raw) => {
         const cId = safeStr(raw.campaignId).trim();
         const tId = (safeStr(raw.taskId).trim() || (cId ? `campaign_${cId}` : '')).trim();
         const hash = safeStr(raw.imageHash).toLowerCase();
         if (hash) submittedImageHashesRef.current.add(hash);
         const st = safeStr(raw.status).trim().toUpperCase();
+        const isApprovedOrCompleted = st === 'APPROVED' || st === 'COMPLETED';
+        const isPending =
+          st === 'PENDING' ||
+          st === 'PENDING_APPROVAL' ||
+          st === 'UNDER_REVIEW' ||
+          st === 'IN_REVIEW' ||
+          st === 'PENDING_VERIFICATION';
+        if (isPending) {
+          hasPendingSubmissions = true;
+          pendingSum += safeNum(raw.rewardPKR, 0.30);
+        }
         // Permanently lock all non-rejected submissions (pending, pending_verification, approved, under_review, completed, in_review, etc.)
         if ((tId || cId) && st !== 'REJECTED') {
           if (tId) {
             lockedIds.push(tId);
             statusByTaskId.set(
               tId,
-              st === 'APPROVED' || st === 'COMPLETED' ? 'completed' : 'pending'
+              isApprovedOrCompleted ? 'completed' : 'pending'
             );
           }
           if (cId) {
             lockedIds.push(cId, `campaign_${cId}`);
             statusByTaskId.set(
               `campaign_${cId}`,
-              st === 'APPROVED' || st === 'COMPLETED' ? 'completed' : 'pending'
+              isApprovedOrCompleted ? 'completed' : 'pending'
             );
           }
         }
       });
       if (lockedIds.length > 0) {
         mergeCompletedIds(lockedIds);
+      }
+      if (subs.length > 0) {
+        setWalletState((current) => ({
+          ...current,
+          pendingEarningsPkr: hasPendingSubmissions ? roundPkr(pendingSum) : 0,
+        }));
       }
       if (statusByTaskId.size > 0) {
         setTasks((prev) =>
@@ -1676,7 +1699,7 @@ export function useEarnDashboard(params: {
             return {
               ...current,
               balancePkr: computeLiveBalancePkrRef.current(),
-              pendingEarningsPkr: fsWallet.pendingEarningsPKR,
+              pendingEarningsPkr: fsWallet.pendingTasksCount === 0 ? 0 : fsWallet.pendingEarningsPKR,
               totalLifetimeEarnedPkr: fsWallet.totalEarnedPKR,
               completedTasksCount: fsWallet.approvedTasksCount,
               hasPurchasedMin200Package: unlocked,
@@ -1740,9 +1763,9 @@ export function useEarnDashboard(params: {
     };
   }, [userId, isFirebaseUser, authReadyUid]);
 
-  // Secondary TEAM listener: lazily attach ONLY when user opens TEAM tab and latch for the session
+  // Live Referrals & Team listener: immediately attached and latched for the session
   useEffect(() => {
-    if (!hasVisitedTeam || !isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+    if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
       return;
     }
     const activeRefCode =
@@ -2047,9 +2070,11 @@ export function useEarnDashboard(params: {
               ...current,
               balancePkr: nextBal,
               pendingEarningsPkr:
-                wDto?.pendingEarningsPKR !== undefined
-                  ? safeNum(wDto.pendingEarningsPKR, current.pendingEarningsPkr)
-                  : current.pendingEarningsPkr,
+                wDto?.pendingTasksCount === 0
+                  ? 0
+                  : wDto?.pendingEarningsPKR !== undefined
+                    ? safeNum(wDto.pendingEarningsPKR, current.pendingEarningsPkr)
+                    : current.pendingEarningsPkr,
               totalLifetimeEarnedPkr:
                 wDto?.totalEarnedPKR !== undefined
                   ? safeNum(wDto.totalEarnedPKR, current.totalLifetimeEarnedPkr)
@@ -2139,7 +2164,14 @@ export function useEarnDashboard(params: {
     return () => {
       cancelled = true;
     };
-  }, [userId, isFirebaseUser, syncLimitsFromPricingPlans, computeLiveBalancePkr]);
+  }, [
+    userId,
+    isFirebaseUser,
+    syncLimitsFromPricingPlans,
+    computeLiveBalancePkr,
+    computeLiveWithdrawUnlocked,
+    resolveLiveEarnerRewardForTask,
+  ]);
 
   // 24-hour reverse countdown timer ticker (runs only while a withdrawal countdown is active)
   const hasActiveWithdrawalCountdown = Boolean(
@@ -2782,6 +2814,8 @@ export function useEarnDashboard(params: {
       supportInfo,
       rolloverDailyLimitsIfNeeded,
       mergeCompletedIds,
+      COMBO_PART_COUNTS,
+      resolveLiveEarnerRewardForTask,
     ]
   );
 

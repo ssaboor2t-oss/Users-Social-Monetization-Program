@@ -59,6 +59,7 @@ jobs:
           const fs = require('fs');
 
           const LIVE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
+          const LIVE_ORIGIN = new URL(LIVE_URL).origin;
           const SESSION_PARTITION = 'persist:bosssocial';
           const CHROME_WIN_UA =
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -66,9 +67,11 @@ jobs:
 
           function isOAuthOrInternalUrl(rawUrl) {
             if (!rawUrl || rawUrl === 'about:blank') return true;
-            if (rawUrl.startsWith(LIVE_URL) || rawUrl.startsWith('file://')) return true;
             try {
-              const host = new URL(rawUrl).hostname.toLowerCase();
+              const parsed = new URL(rawUrl);
+              if (parsed.origin === LIVE_ORIGIN) return true;
+              if (parsed.protocol !== 'https:') return false;
+              const host = parsed.hostname.toLowerCase();
               return (
                 host === 'accounts.google.com' ||
                 host.endsWith('.accounts.google.com') ||
@@ -76,10 +79,22 @@ jobs:
                 host === 'oauth2.googleapis.com' ||
                 host.endsWith('.firebaseapp.com') ||
                 host.endsWith('.web.app') ||
-                host.endsWith('.googleusercontent.com')
+                host.endsWith('.googleusercontent.com') ||
+                host === 'appleid.apple.com'
               );
             } catch {
               return false;
+            }
+          }
+
+          function openExternalSafely(rawUrl) {
+            try {
+              const parsed = new URL(rawUrl);
+              if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+                shell.openExternal(rawUrl).catch(() => {});
+              }
+            } catch {
+              // ignore invalid URL
             }
           }
 
@@ -103,6 +118,7 @@ jobs:
               webPreferences: {
                 nodeIntegration: false,
                 contextIsolation: true,
+                sandbox: true,
                 partition: SESSION_PARTITION,
                 ...(fs.existsSync(preloadPath) ? { preload: preloadPath } : {})
               }
@@ -118,6 +134,13 @@ jobs:
                 win.loadFile(localIndex);
               }
             });
+            win.webContents.on('will-navigate', (event, targetUrl) => {
+              if (targetUrl.startsWith('file://') && targetUrl.endsWith('/dist/index.html')) return;
+              if (!isOAuthOrInternalUrl(targetUrl)) {
+                event.preventDefault();
+                openExternalSafely(targetUrl);
+              }
+            });
             win.webContents.setWindowOpenHandler(({ url }) => {
               if (isOAuthOrInternalUrl(url)) {
                 return {
@@ -131,16 +154,23 @@ jobs:
                     webPreferences: {
                       nodeIntegration: false,
                       contextIsolation: true,
+                      sandbox: true,
                       partition: SESSION_PARTITION
                     }
                   }
                 };
               }
-              shell.openExternal(url).catch(() => {});
+              openExternalSafely(url);
               return { action: 'deny' };
             });
             win.webContents.on('did-create-window', (childWin) => {
               childWin.webContents.setUserAgent(CHROME_WIN_UA);
+              childWin.webContents.on('will-navigate', (event, targetUrl) => {
+                if (!isOAuthOrInternalUrl(targetUrl)) {
+                  event.preventDefault();
+                  openExternalSafely(targetUrl);
+                }
+              });
             });
           }
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { normalizeExternalUrl } from '../utils/videoLinks';
 import {
   AlertTriangle,
   Bell,
@@ -526,7 +527,12 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
       ? observeUserEscrowDeals(isFirebaseUser ? currentUid : null, cleanEmail, setLocalDeals)
       : () => {};
     const unsubInquiries = !hasSharedInquiries
-      ? observeUserListingInquiries(isFirebaseUser ? currentUid : null, cleanEmail, setLocalInquiries)
+      ? observeUserListingInquiries(
+          isFirebaseUser ? currentUid : null,
+          cleanEmail,
+          setLocalInquiries,
+          { includeAllForAdmin: isOwner || isAdmin }
+        )
       : () => {};
     const unsubReviews = isFirebaseUser
       ? observeAllSellerReviews(setReviews)
@@ -549,6 +555,8 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
     currentUid,
     cleanEmail,
     isFirebaseUser,
+    isOwner,
+    isAdmin,
     hasSharedListings,
     hasSharedDeals,
     hasSharedInquiries,
@@ -1033,14 +1041,14 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
             }`}
           >
             <Package className="w-3.5 h-3.5" />
-            My Ads ({myListings.length})
+            {isOwner || isAdmin ? `My Ads & Chats (${myListings.length})` : `My Ads (${myListings.length})`}
             {unreadInquiryIds.size > 0 ? (
               <span className="px-1.5 py-0.5 rounded-md bg-red-500 text-white text-[10px] font-black animate-pulse">
                 💬 {unreadInquiryIds.size} NEW
               </span>
-            ) : sellerInquiriesCount > 0 ? (
+            ) : (isOwner || isAdmin ? inquiries.length : sellerInquiriesCount) > 0 ? (
               <span className="px-1.5 py-0.5 rounded-md bg-cyan-400 text-[#020617] text-[10px] font-black">
-                💬 {sellerInquiriesCount}
+                💬 {isOwner || isAdmin ? inquiries.length : sellerInquiriesCount}
               </span>
             ) : null}
           </button>
@@ -1264,14 +1272,14 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
                         <p className="text-xs text-slate-300/90 line-clamp-3 leading-relaxed">
                           {item.description}
                         </p>
-                        {item.previewUrl && (
+                        {item.previewUrl && normalizeExternalUrl(item.previewUrl) && (
                           <a
-                            href={item.previewUrl}
+                            href={normalizeExternalUrl(item.previewUrl)}
                             target="_blank"
                             rel="noopener noreferrer"
                             onClick={(e) => {
                               e.preventDefault();
-                              void openExternalCampaignUrl(item.previewUrl || '');
+                              void openExternalCampaignUrl(normalizeExternalUrl(item.previewUrl || ''));
                             }}
                             className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 hover:underline"
                           >
@@ -1556,14 +1564,18 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
         <div className="space-y-4">
           {/* Pre-Purchase Buyer-Seller Inquiries Inbox */}
           {inquiries.length > 0 && (
-            <div className="rounded-2xl bg-[#0B1221] border border-cyan-400/35 p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
+            <div className="rounded-2xl bg-[#0B1221] border border-cyan-400/35 p-3 sm:p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <h3 className="text-xs sm:text-sm font-extrabold text-cyan-300 inline-flex items-center gap-1.5">
-                  <MessageSquare className="w-4 h-4 text-cyan-400" />
-                  Pre-Purchase Buyer-Seller Inquiries ({inquiries.length})
+                  <MessageSquare className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <span>
+                    Pre-Purchase Buyer-Seller Inquiries ({inquiries.length})
+                  </span>
                 </h3>
-                <span className="text-[10px] text-slate-400">
-                  Payment lock karne se pehle sawal-jawab
+                <span className="text-[10px] font-semibold text-slate-400">
+                  {isOwner || isAdmin
+                    ? 'Admin View: Tamam Buyer-Seller chats'
+                    : 'Payment lock karne se pehle sawal-jawab'}
                 </span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -1571,32 +1583,46 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
                   const amSeller =
                     inq.sellerUid === currentUid ||
                     (cleanEmail.length > 0 && inq.sellerEmail.toLowerCase() === cleanEmail);
+                  const amBuyer =
+                    inq.buyerUid === currentUid ||
+                    (cleanEmail.length > 0 && inq.buyerEmail.toLowerCase() === cleanEmail);
+                  const isAdminMonitorCard = (isOwner || isAdmin) && !amSeller && !amBuyer;
                   const liveListing = listings.find((li) => li.id === inq.listingId);
                   const isUnreadInq = unreadInquiryIds.has(inq.id);
                   return (
                     <div
                       key={inq.id}
                       className={`rounded-xl bg-[#020617] border p-3 flex items-center justify-between gap-2.5 ${
-                        isUnreadInq ? 'border-cyan-400/75 shadow-sm shadow-cyan-500/20' : 'border-white/[0.08]'
+                        isUnreadInq
+                          ? 'border-cyan-400/75 shadow-sm shadow-cyan-500/20'
+                          : isAdminMonitorCard
+                            ? 'border-purple-400/35'
+                            : 'border-white/[0.08]'
                       }`}
                     >
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
-                            className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${
-                              amSeller
-                                ? 'bg-amber-400/15 text-amber-200 border-amber-400/40'
-                                : 'bg-cyan-400/15 text-cyan-200 border-cyan-400/40'
+                            className={`text-[9px] font-black px-1.5 py-0.5 rounded border whitespace-nowrap ${
+                              isAdminMonitorCard
+                                ? 'bg-purple-500/15 text-purple-200 border-purple-400/40'
+                                : amSeller
+                                  ? 'bg-amber-400/15 text-amber-200 border-amber-400/40'
+                                  : 'bg-cyan-400/15 text-cyan-200 border-cyan-400/40'
                             }`}
                           >
-                            {amSeller ? `Buyer: ${inq.buyerName}` : `Seller: ${inq.sellerName}`}
+                            {isAdminMonitorCard
+                              ? `${inq.buyerName} ↔ ${inq.sellerName}`
+                              : amSeller
+                                ? `Buyer: ${inq.buyerName}`
+                                : `Seller: ${inq.sellerName}`}
                           </span>
                           {isUnreadInq && (
-                            <span className="px-1.5 py-0.5 rounded bg-red-500 text-white text-[9px] font-black animate-pulse">
+                            <span className="px-1.5 py-0.5 rounded bg-red-500 text-white text-[9px] font-black animate-pulse whitespace-nowrap">
                               NEW MSG
                             </span>
                           )}
-                          <span className="text-[10px] font-mono text-emerald-400 font-bold">
+                          <span className="text-[10px] font-mono text-emerald-400 font-bold whitespace-nowrap">
                             {formatPkr(liveListing?.askingPricePKR ?? inq.listingPricePKR)}
                           </span>
                         </div>
@@ -1620,9 +1646,9 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
                             });
                           }
                         }}
-                        className="h-9 px-3 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-[#020617] font-extrabold text-[11px] shrink-0 cursor-pointer"
+                        className="h-9 px-3 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-[#020617] font-extrabold text-[11px] shrink-0 whitespace-nowrap cursor-pointer"
                       >
-                        {amSeller ? '💬 Reply' : '💬 Open Chat'}
+                        {isAdminMonitorCard ? '👁 Monitor' : amSeller ? '💬 Reply' : '💬 Open Chat'}
                       </button>
                     </div>
                   );
@@ -1908,6 +1934,8 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
           currentUid={currentUid}
           currentUserName={currentUserName}
           currentUserEmail={cleanEmail}
+          isOwner={isOwner}
+          isAdmin={isAdmin}
           ownerEmails={ownerEmails}
           presenceMap={presenceMap}
           onMarkInquirySeen={onMarkInquirySeen}
@@ -4452,6 +4480,8 @@ const PrePurchaseInquiryModal: React.FC<{
   currentUid: string;
   currentUserName: string;
   currentUserEmail: string;
+  isOwner?: boolean;
+  isAdmin?: boolean;
   ownerEmails?: string[];
   presenceMap: Record<string, UserPresenceInfo>;
   onMarkInquirySeen?: (inquiryId: string, upToMillis?: number) => void;
@@ -4466,6 +4496,8 @@ const PrePurchaseInquiryModal: React.FC<{
   currentUid,
   currentUserName,
   currentUserEmail,
+  isOwner = false,
+  isAdmin = false,
   ownerEmails,
   presenceMap,
   onMarkInquirySeen,
@@ -4487,6 +4519,12 @@ const PrePurchaseInquiryModal: React.FC<{
     (currentUserEmail.length > 0 && sellerEmail.toLowerCase() === currentUserEmail);
 
   const buyerUid = initialInquiry?.buyerUid || (isSeller ? '' : currentUid);
+  const isBuyer =
+    Boolean(initialInquiry) &&
+    (buyerUid === currentUid ||
+      (currentUserEmail.length > 0 &&
+        (initialInquiry?.buyerEmail || '').toLowerCase() === currentUserEmail));
+  const isAdminObserver = (isOwner || isAdmin) && !isSeller && Boolean(initialInquiry) && !isBuyer;
   const inquiryId =
     initialInquiry?.id ||
     (listingId && buyerUid ? getListingInquiryId(listingId, buyerUid) : '');
@@ -4599,7 +4637,7 @@ const PrePurchaseInquiryModal: React.FC<{
         sellerUid,
         sellerName,
         sellerEmail,
-        senderRole: isSeller ? 'seller' : 'buyer',
+        senderRole: isSeller ? 'seller' : isAdminObserver ? 'admin' : 'buyer',
         senderName: currentUserName,
         senderEmail: currentUserEmail,
         text,
@@ -4622,15 +4660,16 @@ const PrePurchaseInquiryModal: React.FC<{
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
       <div className="w-full max-w-xl rounded-2xl bg-[#0F172A] border border-cyan-400/45 shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden">
-        {/* Header with Direct Buy Now & Lock Payment CTA */}
-        <div className="px-4 sm:px-5 py-3 border-b border-[#334155] flex flex-wrap items-center justify-between gap-2 bg-[#0B1221]">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] font-black px-2 py-0.5 rounded bg-cyan-400/15 border border-cyan-400/40 text-cyan-200">
+        {/* Mobile-first Header with horizontal badge row + Direct Buy Now & Lock Payment CTA */}
+        <div className="px-3.5 sm:px-5 py-3 border-b border-[#334155] bg-[#0B1221] space-y-2">
+          {/* Row 1: Badges in a clean horizontal row + Close button */}
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span className="text-[10px] font-black px-2 py-0.5 rounded bg-cyan-400/15 border border-cyan-400/40 text-cyan-200 whitespace-nowrap shrink-0">
                 Pre-Purchase Inquiry
               </span>
               <span
-                className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${
+                className={`text-[10px] font-extrabold px-2 py-0.5 rounded border whitespace-nowrap shrink-0 ${
                   isOutOfStock
                     ? 'bg-red-500/15 text-red-300 border-red-400/45'
                     : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40'
@@ -4638,20 +4677,54 @@ const PrePurchaseInquiryModal: React.FC<{
               >
                 {isOutOfStock ? 'Out of Stock' : `In Stock: ${liveStock}`}
               </span>
-              <span className="text-[10px] font-bold text-slate-300 inline-flex items-center gap-1">
-                <Clock className="w-3 h-3 text-cyan-400" />
+              <span className="text-[10px] font-bold text-slate-300 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] whitespace-nowrap shrink-0">
+                <Clock className="w-3 h-3 text-cyan-400 shrink-0" />
                 {deliveryLabel}
               </span>
+              {isAdminObserver && (
+                <span className="text-[10px] font-black px-2 py-0.5 rounded bg-purple-500/20 border border-purple-400/45 text-purple-200 whitespace-nowrap shrink-0">
+                  Admin View
+                </span>
+              )}
             </div>
-            <h3 className="text-sm font-extrabold text-white truncate mt-1">{listingTitle}</h3>
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300 mt-0.5">
-              <span className="font-mono font-extrabold text-emerald-400">
-                {formatPkr(listingPrice)}
-              </span>
-              <span className="text-slate-600">•</span>
-              <span className="inline-flex items-center gap-1.5">
-                {isSeller ? 'Buyer:' : 'Seller:'}{' '}
-                <strong className="text-white">{counterpartyName}</strong>
+            <button
+              type="button"
+              onClick={onClose}
+              className="text-slate-400 hover:text-white p-1 -mt-0.5 -mr-1 shrink-0 cursor-pointer"
+              aria-label="Close inquiry chat"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Row 2: Listing Title & Price */}
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+            <h3 className="text-sm sm:text-base font-extrabold text-white leading-snug min-w-0 truncate">
+              {listingTitle}
+            </h3>
+            <span className="text-xs sm:text-sm font-mono font-extrabold text-emerald-400 whitespace-nowrap shrink-0">
+              {formatPkr(listingPrice)}
+            </span>
+          </div>
+
+          {/* Row 3: Seller / Buyer Info + Role & Presence Pills */}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-300">
+            {isAdminObserver ? (
+              <>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  Buyer: <strong className="text-cyan-200">{buyerName}</strong>
+                </span>
+                <span className="text-slate-600">↔</span>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  Seller: <strong className="text-amber-200">{sellerName}</strong>
+                </span>
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 flex-wrap">
+                <span className="whitespace-nowrap">
+                  {isSeller ? 'Buyer:' : 'Seller:'}{' '}
+                  <strong className="text-white">{counterpartyName}</strong>
+                </span>
                 <RoleBadgePill
                   short
                   badge={computeUserRoleBadge({
@@ -4661,30 +4734,21 @@ const PrePurchaseInquiryModal: React.FC<{
                 />
                 {counterpartyUid && <PresencePill info={presenceMap[counterpartyUid]} compact />}
               </span>
-            </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {!isSeller && liveListing && liveListing.status === 'ACTIVE' && (
-              <button
-                type="button"
-                disabled={isOutOfStock}
-                onClick={() => onBuyNow(liveListing)}
-                className="h-9 px-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-red-950/70 disabled:text-red-300 disabled:border disabled:border-red-400/40 disabled:cursor-not-allowed text-[#020617] font-black text-xs inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                {isOutOfStock ? 'Out of Stock' : '🔒 Buy Now & Lock Payment'}
-              </button>
-            )}
+          {/* Row 4: Full-width Buy Now CTA on mobile */}
+          {!isSeller && !isAdminObserver && liveListing && liveListing.status === 'ACTIVE' && (
             <button
               type="button"
-              onClick={onClose}
-              className="text-slate-400 hover:text-white p-1 cursor-pointer"
-              aria-label="Close inquiry chat"
+              disabled={isOutOfStock}
+              onClick={() => onBuyNow(liveListing)}
+              className="w-full h-9 px-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:bg-red-950/70 disabled:text-red-300 disabled:border disabled:border-red-400/40 disabled:cursor-not-allowed text-[#020617] font-black text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
-              <X className="w-5 h-5" />
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              {isOutOfStock ? 'Out of Stock' : 'Buy Now & Lock Payment'}
             </button>
-          </div>
+          )}
         </div>
 
         {/* Mandatory Escrow Safety Reminder */}
@@ -4719,12 +4783,18 @@ const PrePurchaseInquiryModal: React.FC<{
                 >
                   <div
                     className={`max-w-[85%] rounded-xl px-3 py-2 text-[11px] space-y-1 ${
-                      isMine
-                        ? 'bg-emerald-500/20 border border-emerald-400/40 text-white'
-                        : 'bg-[#1E293B] border border-[#334155] text-slate-100'
+                      m.senderRole === 'admin'
+                        ? 'bg-purple-500/20 border border-purple-400/45 text-purple-50'
+                        : isMine
+                          ? 'bg-emerald-500/20 border border-emerald-400/40 text-white'
+                          : 'bg-[#1E293B] border border-[#334155] text-slate-100'
                     }`}
                   >
-                    <div className="flex items-center gap-1.5 text-[9px] font-extrabold uppercase text-cyan-300">
+                    <div
+                      className={`flex items-center gap-1.5 text-[9px] font-extrabold uppercase ${
+                        m.senderRole === 'admin' ? 'text-purple-300' : 'text-cyan-300'
+                      }`}
+                    >
                       <span>
                         {m.senderName} ({m.senderRole})
                       </span>
@@ -4812,19 +4882,21 @@ const PrePurchaseInquiryModal: React.FC<{
               }
             }}
             placeholder={
-              isSeller
-                ? 'Buyer ke sawal ka jawab likhein...'
-                : 'Seller se item/channel ke bare mein sawal poochein...'
+              isAdminObserver
+                ? 'Admin note ya reply likhein...'
+                : isSeller
+                  ? 'Buyer ke sawal ka jawab likhein...'
+                  : 'Seller se item/channel ke bare mein sawal poochein...'
             }
-            className="flex-1 h-9 px-3 rounded-lg bg-[#020617] border border-[#334155] text-white text-xs outline-none focus:border-cyan-400"
+            className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-[#020617] border border-[#334155] text-white text-xs outline-none focus:border-cyan-400"
           />
           <button
             type="button"
             disabled={sending || (!text.trim() && !attachment)}
             onClick={() => void handleSend()}
-            className="h-9 px-3.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-[#020617] font-extrabold text-xs inline-flex items-center gap-1 cursor-pointer"
+            className="h-9 px-3.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-[#020617] font-extrabold text-xs inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer"
           >
-            <Send className="w-3.5 h-3.5" />
+            <Send className="w-3.5 h-3.5 shrink-0" />
             Send
           </button>
         </div>

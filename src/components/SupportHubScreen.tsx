@@ -25,6 +25,7 @@ import {
   type UserRoleBadgeInfo,
 } from '../utils/userRoleBadge';
 import { NativeAppDownloads } from './NativeAppDownloads';
+import { normalizeExternalUrl } from '../utils/videoLinks';
 
 export type SupportHubSection = 'ALL' | 'PROFILE' | 'DOWNLOAD' | 'RULES' | 'SUPPORT';
 
@@ -140,7 +141,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <a
-              href={supportInfo.whatsappUrl}
+              href={normalizeExternalUrl(supportInfo.whatsappUrl) || '#'}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center justify-center gap-2 rounded-xl bg-[#25D366] hover:bg-[#1fc25c] text-[#020617] font-extrabold text-xs py-2 px-3 transition-colors text-center"

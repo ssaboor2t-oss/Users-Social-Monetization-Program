@@ -27,6 +27,7 @@ import {
 import { APP_VERSION } from './version';
 import { checkForOtaUpdate, initOtaAutoUpdater } from './services/otaService';
 import { formatPkr } from './utils/crypto';
+import { normalizeExternalUrl } from './utils/videoLinks';
 import { computeUserRoleBadge, isStaffRole, pickHighestAuthorityRole } from './utils/userRoleBadge';
 import * as storage from './utils/storage';
 import * as adminApi from './services/adminApi';
@@ -640,20 +641,6 @@ export const App: React.FC = () => {
     }
   }, [isSessionUnlocked, activeSession?.uid, canonicalUser]);
 
-  const escrowLive = useEscrowLiveAlerts({
-    uid: activeSession?.isFirebaseUser ? effectiveUserId : null,
-    email: activeSession?.email ?? null,
-    enabled: Boolean(
-      activeSession &&
-        !activeSession.isDemoGuest &&
-        activeSession.isFirebaseUser &&
-        isSessionUnlocked &&
-        !fsService.isCurrentAccountBlocked(activeSession.uid, activeSession.email)
-    ),
-    watchListings: hasVisitedEscrow,
-    onAlert: showToast,
-  });
-
   const normalizedSessionEmail = (activeSession?.email || '').trim().toLowerCase();
   const isOwner = useMemo(() => {
     if (!normalizedSessionEmail) return false;
@@ -665,6 +652,23 @@ export const App: React.FC = () => {
     !isOwner &&
     (isStaffRole(earn.userAccountMeta.role, activeSession?.email, earn.platformSettings.ownerEmails) ||
       isStaffRole(canonicalUser?.role, activeSession?.email, earn.platformSettings.ownerEmails));
+
+  const isStaffOrPartner = isOwner || isAdmin;
+
+  const escrowLive = useEscrowLiveAlerts({
+    uid: activeSession?.isFirebaseUser ? effectiveUserId : null,
+    email: activeSession?.email ?? null,
+    enabled: Boolean(
+      activeSession &&
+        !activeSession.isDemoGuest &&
+        activeSession.isFirebaseUser &&
+        isSessionUnlocked &&
+        !fsService.isCurrentAccountBlocked(activeSession.uid, activeSession.email)
+    ),
+    watchListings: hasVisitedEscrow,
+    isAdminView: isStaffOrPartner,
+    onAlert: showToast,
+  });
 
   const effectiveFreeMonetization = earn.freeMonetizationEnabled || isOwner;
 
@@ -1433,7 +1437,7 @@ export const App: React.FC = () => {
               <p className="text-xs text-red-200 mt-0.5">
                 Tasks, campaigns aur payouts temporarily block hain.{' '}
                 <a
-                  href={earn.supportInfo.whatsappUrl}
+                  href={normalizeExternalUrl(earn.supportInfo.whatsappUrl) || '#'}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="underline font-bold text-white"
@@ -1480,6 +1484,16 @@ export const App: React.FC = () => {
             promo10kThresholdPKR={earn.platformSettings.promo10kThresholdPKR}
             promo10kRewardPKR={earn.platformSettings.promo10kRewardPKR}
             promo10kExpiresAt={earn.platformSettings.promo10kExpiresAt}
+            isStaffOrPartner={isStaffOrPartner}
+            referralSignupBonusPKR={earn.platformSettings.referralSignupBonusPKR}
+            normalTaskRefPercent={earn.platformSettings.normalTaskRefPercent}
+            adminTaskRefPercent={earn.platformSettings.adminTaskRefPercent}
+            normalCampaignRefPercent={earn.platformSettings.normalCampaignRefPercent}
+            adminCampaignRefPercent={earn.platformSettings.adminCampaignRefPercent}
+            normalAuctionRefPercent={earn.platformSettings.normalAuctionRefPercent}
+            adminAuctionRefPercent={earn.platformSettings.adminAuctionRefPercent}
+            normalEscrowRefPercent={earn.platformSettings.normalEscrowRefPercent}
+            adminEscrowRefPercent={earn.platformSettings.adminEscrowRefPercent}
             onInitiateWithdrawal={earn.initiateWithdrawal}
             onNavigateToPromote={() => setCurrentTab('PROMOTE')}
             onNotify={showToast}
@@ -1792,7 +1806,7 @@ export const App: React.FC = () => {
               <li>• <strong className="text-white">Official Receiving Accounts:</strong> Payment screen aur Support Hub mein live Admin-synced bank details check karein.</li>
               <li>• <strong className="text-white">Support:</strong>{' '}
                 <a
-                  href={earn.supportInfo.whatsappUrl}
+                  href={normalizeExternalUrl(earn.supportInfo.whatsappUrl) || '#'}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-emerald-400 underline font-semibold"
