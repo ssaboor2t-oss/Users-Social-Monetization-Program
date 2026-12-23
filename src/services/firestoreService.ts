@@ -7481,9 +7481,9 @@ export function observePlatformMainSettings(
     );
 
     const allowEarningsPromotion =
-      mainData.allowEarningsPromotion === true ||
-      liveRatesData.allowEarningsPromotion === true ||
-      rawFlags.allowEarningsPromotion === true;
+      mainData.allowEarningsPromotion !== false &&
+      liveRatesData.allowEarningsPromotion !== false &&
+      rawFlags.allowEarningsPromotion !== false;
     const auctionsEnabled = featureFlags.auctions !== false;
     const rawVoucherPct = Number(
       mainData.voucherMaxDiscountPct ?? liveRatesData.voucherMaxDiscountPct ?? 30

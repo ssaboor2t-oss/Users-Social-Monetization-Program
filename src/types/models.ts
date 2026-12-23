@@ -2059,7 +2059,7 @@ export const DEFAULT_PLATFORM_MAIN_SETTINGS: PlatformMainSettings = {
   escrowEnabled: true,
   escrowBuyerFeePct: 5,
   escrowSellerFeePct: 5,
-  allowEarningsPromotion: false,
+  allowEarningsPromotion: true,
   auctionsEnabled: true,
   voucherMaxDiscountPct: 30,
   promo10kBonusEnabled: true,
