@@ -1633,7 +1633,10 @@ export const App: React.FC = () => {
                   : undefined
               }
               seenInquiryAtMap={escrowLive.seenInquiryAtMap}
+              clearedInquiryAtMap={escrowLive.clearedInquiryAtMap}
               onMarkInquirySeen={escrowLive.markInquirySeen}
+              onClearInquiryChat={escrowLive.clearInquiryChat}
+              onMarkDealNotificationsSeen={escrowLive.markDealNotificationsSeenLocal}
               onNotify={showToast}
             />
           </Suspense>

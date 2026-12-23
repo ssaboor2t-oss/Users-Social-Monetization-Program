@@ -2353,6 +2353,7 @@ export interface EscrowDeal {
   createdAtMillis: number;
   updatedAtMillis: number;
   completedAtMillis?: number;
+  clearedAtByUid?: Record<string, number>;
 }
 
 export interface SellerReview {
@@ -2418,6 +2419,8 @@ export interface ListingInquiry {
   lastMessageAtMillis: number;
   createdAtMillis: number;
   updatedAtMillis: number;
+  readAtByUid?: Record<string, number>;
+  clearedAtByUid?: Record<string, number>;
 }
 
 export interface ListingInquiryMessage {

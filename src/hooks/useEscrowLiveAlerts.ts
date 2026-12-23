@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { auth } from '../firebase';
 import {
   AppNotification,
   EscrowDeal,
@@ -6,6 +7,11 @@ import {
   MarketplaceListing,
 } from '../types/models';
 import {
+  clearInquiryChatForUser,
+  getUidTimestampFromMap,
+  isInquiryParticipantForUser,
+  markDealNotificationsRead,
+  markInquiryReadInFirestore,
   observeMarketplaceListings,
   observeUserEscrowDeals,
   observeUserListingInquiries,
@@ -14,10 +20,10 @@ import {
 import { isCurrentAccountBlocked } from '../services/firestoreService';
 import { triggerRealtimeAlert } from '../utils/notificationSound';
 
-function loadSeenInquiryMap(uid: string): Record<string, number> {
-  if (!uid || typeof window === 'undefined') return {};
+function loadUidTimestampMap(storageKey: string): Record<string, number> {
+  if (!storageKey || typeof window === 'undefined') return {};
   try {
-    const raw = window.localStorage.getItem(`boss_seen_inquiries_v1_${uid}`);
+    const raw = window.localStorage.getItem(storageKey);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
@@ -26,10 +32,10 @@ function loadSeenInquiryMap(uid: string): Record<string, number> {
   }
 }
 
-function saveSeenInquiryMap(uid: string, map: Record<string, number>): void {
-  if (!uid || typeof window === 'undefined') return;
+function saveUidTimestampMap(storageKey: string, map: Record<string, number>): void {
+  if (!storageKey || typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(`boss_seen_inquiries_v1_${uid}`, JSON.stringify(map));
+    window.localStorage.setItem(storageKey, JSON.stringify(map));
   } catch {
     // non-fatal
   }
@@ -41,7 +47,10 @@ export interface EscrowLiveState {
   inquiries: ListingInquiry[];
   notifications: AppNotification[];
   seenInquiryAtMap: Record<string, number>;
+  clearedInquiryAtMap: Record<string, number>;
   markInquirySeen: (inquiryId: string, upToMillis?: number) => void;
+  clearInquiryChat: (inquiryId: string, upToMillis?: number) => void;
+  markDealNotificationsSeenLocal: (dealId: string) => void;
   unreadInquiryCount: number;
   unreadNotificationsCount: number;
   awaitingBuyerDealsCount: number;
@@ -58,38 +67,102 @@ export function useEscrowLiveAlerts(params: {
 }): EscrowLiveState {
   const { uid, email, enabled, watchListings = true, isAdminView = false, onAlert } = params;
   const cleanEmail = (email || '').trim().toLowerCase();
+  const authUid = auth.currentUser?.uid || '';
 
   const [listings, setListings] = useState<MarketplaceListing[]>([]);
   const [deals, setDeals] = useState<EscrowDeal[]>([]);
   const [inquiries, setInquiries] = useState<ListingInquiry[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [locallyReadNotifIds, setLocallyReadNotifIds] = useState<Record<string, boolean>>({});
   const [seenInquiryAtMap, setSeenInquiryAtMap] = useState<Record<string, number>>(() =>
-    uid ? loadSeenInquiryMap(uid) : {}
+    uid ? loadUidTimestampMap(`boss_seen_inquiries_v1_${uid}`) : {}
+  );
+  const [clearedInquiryAtMap, setClearedInquiryAtMap] = useState<Record<string, number>>(() =>
+    uid ? loadUidTimestampMap(`boss_cleared_inquiries_v1_${uid}`) : {}
   );
 
   const onAlertRef = useRef(onAlert);
   onAlertRef.current = onAlert;
 
-  const isWarmRef = useRef(false);
+  const seenInquiryAtMapRef = useRef(seenInquiryAtMap);
+  seenInquiryAtMapRef.current = seenInquiryAtMap;
+  const clearedInquiryAtMapRef = useRef(clearedInquiryAtMap);
+  clearedInquiryAtMapRef.current = clearedInquiryAtMap;
+
+  const inquiriesHydratedRef = useRef(false);
+  const dealsHydratedRef = useRef(false);
+  const notifsHydratedRef = useRef(false);
   const seenKeysRef = useRef<Set<string>>(new Set());
+  const lastPersistedReadTsRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
-    setSeenInquiryAtMap(uid ? loadSeenInquiryMap(uid) : {});
+    setSeenInquiryAtMap(uid ? loadUidTimestampMap(`boss_seen_inquiries_v1_${uid}`) : {});
+    setClearedInquiryAtMap(uid ? loadUidTimestampMap(`boss_cleared_inquiries_v1_${uid}`) : {});
+    setLocallyReadNotifIds({});
+    lastPersistedReadTsRef.current = {};
   }, [uid]);
 
   const markInquirySeen = useCallback(
     (inquiryId: string, upToMillis?: number) => {
       if (!uid || !inquiryId) return;
-      const targetMs = Math.max(Date.now(), upToMillis || 0);
+      const targetMs = Math.max(Date.now(), upToMillis || 0) + 1000;
       setSeenInquiryAtMap((prev) => {
         const current = prev[inquiryId] || 0;
         if (current >= targetMs) return prev;
         const next = { ...prev, [inquiryId]: targetMs };
-        saveSeenInquiryMap(uid, next);
+        saveUidTimestampMap(`boss_seen_inquiries_v1_${uid}`, next);
         return next;
       });
+      const lastFsWrite = lastPersistedReadTsRef.current[inquiryId] || 0;
+      if (targetMs > lastFsWrite + 1500) {
+        lastPersistedReadTsRef.current[inquiryId] = targetMs;
+        void markInquiryReadInFirestore(inquiryId, targetMs);
+      }
     },
     [uid]
+  );
+
+  const clearInquiryChat = useCallback(
+    (inquiryId: string, upToMillis?: number) => {
+      if (!uid || !inquiryId) return;
+      const cutoffMs = Math.max(Date.now(), upToMillis || 0) + 1;
+      setClearedInquiryAtMap((prev) => {
+        const current = prev[inquiryId] || 0;
+        if (current >= cutoffMs) return prev;
+        const next = { ...prev, [inquiryId]: cutoffMs };
+        saveUidTimestampMap(`boss_cleared_inquiries_v1_${uid}`, next);
+        return next;
+      });
+      setSeenInquiryAtMap((prev) => {
+        const current = prev[inquiryId] || 0;
+        if (current >= cutoffMs) return prev;
+        const next = { ...prev, [inquiryId]: cutoffMs };
+        saveUidTimestampMap(`boss_seen_inquiries_v1_${uid}`, next);
+        return next;
+      });
+      lastPersistedReadTsRef.current[inquiryId] = cutoffMs;
+      void clearInquiryChatForUser(inquiryId, cutoffMs);
+    },
+    [uid]
+  );
+
+  const markDealNotificationsSeenLocal = useCallback(
+    (dealId: string) => {
+      if (!dealId) return;
+      setLocallyReadNotifIds((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        notifications.forEach((n) => {
+          if (n.dealId === dealId && !n.read && !next[n.id]) {
+            next[n.id] = true;
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+      void markDealNotificationsRead(dealId);
+    },
+    [notifications]
   );
 
   useEffect(() => {
@@ -98,22 +171,27 @@ export function useEscrowLiveAlerts(params: {
       setDeals([]);
       setInquiries([]);
       setNotifications([]);
-      isWarmRef.current = false;
+      inquiriesHydratedRef.current = false;
+      dealsHydratedRef.current = false;
+      notifsHydratedRef.current = false;
       seenKeysRef.current.clear();
       return;
     }
 
-    isWarmRef.current = false;
+    inquiriesHydratedRef.current = false;
+    dealsHydratedRef.current = false;
+    notifsHydratedRef.current = false;
     seenKeysRef.current.clear();
-    const warmTimer = window.setTimeout(() => {
-      isWarmRef.current = true;
-    }, 2000);
 
     const unsubInquiries = observeUserListingInquiries(
       uid,
       cleanEmail,
-      (nextInquiries) => {
+      (nextInquiries, meta) => {
         setInquiries(nextInquiries);
+
+        const wasHydrated = inquiriesHydratedRef.current;
+        const isBucketComplete = meta?.hydrated === true;
+        const canAlertNow = wasHydrated;
 
         let alertedInBatch = false;
         for (const inq of nextInquiries) {
@@ -121,33 +199,51 @@ export function useEscrowLiveAlerts(params: {
           if (seenKeysRef.current.has(key)) continue;
           seenKeysRef.current.add(key);
 
-          if (!isWarmRef.current) continue;
-          if (!inq.lastSenderUid || inq.lastSenderUid === uid) continue;
+          if (!canAlertNow) continue;
+          const liveAuthUid = auth.currentUser?.uid || authUid;
+
+          // Alerts ONLY go to actual chat participants (Buyer or Seller), never Admin Monitor / everyone
+          if (!isInquiryParticipantForUser(inq, uid, cleanEmail, liveAuthUid)) continue;
+          if (!inq.lastSenderUid) continue;
+          if (inq.lastSenderUid === uid || (liveAuthUid && inq.lastSenderUid === liveAuthUid)) {
+            continue;
+          }
           if (!inq.lastMessageText && !inq.lastMessageAtMillis) continue;
+
+          const effectiveSeenAt = Math.max(
+            seenInquiryAtMapRef.current[inq.id] || 0,
+            clearedInquiryAtMapRef.current[inq.id] || 0,
+            getUidTimestampFromMap(inq.readAtByUid, uid, liveAuthUid),
+            getUidTimestampFromMap(inq.clearedAtByUid, uid, liveAuthUid)
+          );
+          if (inq.lastMessageAtMillis <= effectiveSeenAt) continue;
 
           if (!alertedInBatch) {
             alertedInBatch = true;
             const isSellerView =
-              inq.sellerUid === uid || (cleanEmail.length > 0 && inq.sellerEmail === cleanEmail);
-            const isBuyerView =
-              inq.buyerUid === uid || (cleanEmail.length > 0 && inq.buyerEmail === cleanEmail);
+              inq.sellerUid === uid ||
+              (liveAuthUid && inq.sellerUid === liveAuthUid) ||
+              (cleanEmail.length > 0 && inq.sellerEmail === cleanEmail);
             const preview = (inq.lastMessageText || 'New photo message').slice(0, 55);
-            const senderLabel =
-              isAdminView && !isSellerView && !isBuyerView
-                ? `${inq.buyerName} ↔ ${inq.sellerName}`
-                : isSellerView
-                  ? inq.buyerName
-                  : inq.sellerName;
+            const senderLabel = isSellerView ? inq.buyerName : inq.sellerName;
             triggerRealtimeAlert('message');
             onAlertRef.current(`💬 ${senderLabel} (${inq.listingTitle}): ${preview}`);
           }
+        }
+
+        if (!wasHydrated && isBucketComplete) {
+          inquiriesHydratedRef.current = true;
         }
       },
       { includeAllForAdmin: isAdminView }
     );
 
-    const unsubDeals = observeUserEscrowDeals(uid, cleanEmail, (nextDeals) => {
+    const unsubDeals = observeUserEscrowDeals(uid, cleanEmail, (nextDeals, meta) => {
       setDeals(nextDeals);
+
+      const wasHydrated = dealsHydratedRef.current;
+      const isBucketComplete = meta?.hydrated === true;
+      const canAlertNow = wasHydrated;
 
       let alertedInBatch = false;
       for (const d of nextDeals) {
@@ -155,13 +251,18 @@ export function useEscrowLiveAlerts(params: {
         if (seenKeysRef.current.has(key)) continue;
         seenKeysRef.current.add(key);
 
-        if (!isWarmRef.current) continue;
+        if (!canAlertNow) continue;
+        const liveAuthUid = auth.currentUser?.uid || authUid;
 
         const isSellerRole =
-          d.sellerUid === uid || (cleanEmail.length > 0 && d.sellerEmail === cleanEmail);
+          d.sellerUid === uid ||
+          (Boolean(liveAuthUid) && d.sellerUid === liveAuthUid) ||
+          (cleanEmail.length > 0 && d.sellerEmail === cleanEmail);
         const isBuyerRole =
           !isSellerRole &&
-          (d.buyerUid === uid || (cleanEmail.length > 0 && d.buyerEmail === cleanEmail));
+          (d.buyerUid === uid ||
+            (Boolean(liveAuthUid) && d.buyerUid === liveAuthUid) ||
+            (cleanEmail.length > 0 && d.buyerEmail === cleanEmail));
 
         let alertText: string | null = null;
         if (
@@ -178,7 +279,7 @@ export function useEscrowLiveAlerts(params: {
           alertText = `📦 Seller Marked Delivered: ${d.title}`;
         } else if (isSellerRole && d.status === 'COMPLETED') {
           alertText = `💰 Payment Released to Seller: ${d.title}`;
-        } else if (d.status === 'DISPUTED') {
+        } else if ((isBuyerRole || isSellerRole) && d.status === 'DISPUTED') {
           alertText = `⚠️ Escrow Dispute Updated: ${d.title}`;
         } else if (isBuyerRole && d.status === 'REFUNDED') {
           alertText = `💸 Escrow Refunded: ${d.title}`;
@@ -190,10 +291,18 @@ export function useEscrowLiveAlerts(params: {
           onAlertRef.current(alertText);
         }
       }
+
+      if (!wasHydrated && isBucketComplete) {
+        dealsHydratedRef.current = true;
+      }
     });
 
-    const unsubNotifs = observeUserNotifications(uid, cleanEmail, (nextNotifs) => {
+    const unsubNotifs = observeUserNotifications(uid, cleanEmail, (nextNotifs, meta) => {
       setNotifications(nextNotifs);
+
+      const wasHydrated = notifsHydratedRef.current;
+      const isBucketComplete = meta?.hydrated === true;
+      const canAlertNow = wasHydrated;
 
       let alertedInBatch = false;
       for (const n of nextNotifs) {
@@ -201,22 +310,25 @@ export function useEscrowLiveAlerts(params: {
         if (seenKeysRef.current.has(key)) continue;
         seenKeysRef.current.add(key);
 
-        if (!isWarmRef.current || n.read) continue;
+        if (!canAlertNow || n.read) continue;
         if (!alertedInBatch) {
           alertedInBatch = true;
           triggerRealtimeAlert('deal');
           onAlertRef.current(`🔔 ${n.title}${n.body ? ` — ${n.body.slice(0, 60)}` : ''}`);
         }
       }
+
+      if (!wasHydrated && isBucketComplete) {
+        notifsHydratedRef.current = true;
+      }
     });
 
     return () => {
-      window.clearTimeout(warmTimer);
       unsubInquiries();
       unsubDeals();
       unsubNotifs();
     };
-  }, [enabled, uid, cleanEmail, isAdminView]);
+  }, [enabled, uid, cleanEmail, authUid, isAdminView]);
 
   useEffect(() => {
     if (!enabled || !uid || !watchListings || isCurrentAccountBlocked(uid, cleanEmail)) {
@@ -231,28 +343,46 @@ export function useEscrowLiveAlerts(params: {
 
   const unreadInquiryCount = useMemo(() => {
     if (!uid) return 0;
-    return inquiries.filter(
-      (inq) =>
-        inq.lastSenderUid &&
-        inq.lastSenderUid !== uid &&
-        inq.lastMessageAtMillis > (seenInquiryAtMap[inq.id] || 0)
-    ).length;
-  }, [inquiries, seenInquiryAtMap, uid]);
+    const liveAuthUid = auth.currentUser?.uid || authUid;
+    return inquiries.filter((inq) => {
+      if (!isInquiryParticipantForUser(inq, uid, cleanEmail, liveAuthUid)) return false;
+      if (!inq.lastSenderUid) return false;
+      if (inq.lastSenderUid === uid || (liveAuthUid && inq.lastSenderUid === liveAuthUid)) {
+        return false;
+      }
+      const effectiveSeenAt = Math.max(
+        seenInquiryAtMap[inq.id] || 0,
+        clearedInquiryAtMap[inq.id] || 0,
+        getUidTimestampFromMap(inq.readAtByUid, uid, liveAuthUid),
+        getUidTimestampFromMap(inq.clearedAtByUid, uid, liveAuthUid)
+      );
+      return inq.lastMessageAtMillis > effectiveSeenAt;
+    }).length;
+  }, [inquiries, seenInquiryAtMap, clearedInquiryAtMap, uid, cleanEmail, authUid]);
+
+  const effectiveNotifications = useMemo(
+    () =>
+      notifications.map((n) => (locallyReadNotifIds[n.id] ? { ...n, read: true } : n)),
+    [notifications, locallyReadNotifIds]
+  );
 
   const unreadNotificationsCount = useMemo(
-    () => notifications.filter((n) => !n.read).length,
-    [notifications]
+    () => effectiveNotifications.filter((n) => !n.read).length,
+    [effectiveNotifications]
   );
 
   const awaitingBuyerDealsCount = useMemo(() => {
     if (!uid) return 0;
+    const liveAuthUid = auth.currentUser?.uid || authUid;
     return deals.filter(
       (d) =>
         d.status === 'AWAITING_BUYER_PAYMENT' &&
-        (d.buyerUid === uid || (cleanEmail.length > 0 && d.buyerEmail === cleanEmail)) &&
+        (d.buyerUid === uid ||
+          (Boolean(liveAuthUid) && d.buyerUid === liveAuthUid) ||
+          (cleanEmail.length > 0 && d.buyerEmail === cleanEmail)) &&
         d.sellerUid !== uid
     ).length;
-  }, [deals, uid, cleanEmail]);
+  }, [deals, uid, cleanEmail, authUid]);
 
   const totalAttentionCount =
     unreadInquiryCount + unreadNotificationsCount + awaitingBuyerDealsCount;
@@ -261,9 +391,12 @@ export function useEscrowLiveAlerts(params: {
     listings,
     deals,
     inquiries,
-    notifications,
+    notifications: effectiveNotifications,
     seenInquiryAtMap,
+    clearedInquiryAtMap,
     markInquirySeen,
+    clearInquiryChat,
+    markDealNotificationsSeenLocal,
     unreadInquiryCount,
     unreadNotificationsCount,
     awaitingBuyerDealsCount,

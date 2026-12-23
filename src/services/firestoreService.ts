@@ -2289,7 +2289,8 @@ export async function recordCompletedCampaignIdsForUser(params: {
 export function observeUserCompletedTaskIds(
   ownerUid: string,
   userEmail: string | null | undefined,
-  onIds: (ids: string[]) => void
+  onIds: (ids: string[]) => void,
+  onPendingSummary?: (summary: { pendingCount: number; pendingSumPKR: number }) => void
 ): Unsubscribe {
   return createVisibilityAwareObserver(() => {
     if (!isCloudUserVerified(ownerUid) || isCurrentAccountBlocked(ownerUid, userEmail)) {
@@ -2300,6 +2301,21 @@ export function observeUserCompletedTaskIds(
     const emailSubIds = new Set<string>();
     const userDocIds = new Set<string>();
     const accountDocIds = new Set<string>();
+    const uidPendingMap = new Map<string, number>();
+    const emailPendingMap = new Map<string, number>();
+    let uidSnapLoaded = false;
+    let emailSnapLoaded = !cleanEmail;
+
+    const isPendingSubStatus = (rawStatus: unknown): boolean => {
+      const st = safeStr(rawStatus).trim().toUpperCase();
+      return (
+        st === 'PENDING' ||
+        st === 'PENDING_APPROVAL' ||
+        st === 'UNDER_REVIEW' ||
+        st === 'IN_REVIEW' ||
+        st === 'PENDING_VERIFICATION'
+      );
+    };
 
     const emitMerged = () => {
       const merged = new Set<string>();
@@ -2310,6 +2326,23 @@ export function observeUserCompletedTaskIds(
       onIds(Array.from(merged));
     };
 
+    const emitPendingSummary = () => {
+      if (!onPendingSummary || (!uidSnapLoaded && !emailSnapLoaded)) return;
+      const mergedPending = new Map<string, number>();
+      uidPendingMap.forEach((reward, docId) => mergedPending.set(docId, reward));
+      emailPendingMap.forEach((reward, docId) => {
+        if (!mergedPending.has(docId)) mergedPending.set(docId, reward);
+      });
+      let pendingSumPKR = 0;
+      mergedPending.forEach((reward) => {
+        pendingSumPKR += reward;
+      });
+      onPendingSummary({
+        pendingCount: mergedPending.size,
+        pendingSumPKR: Math.round(pendingSumPKR * 100) / 100,
+      });
+    };
+
     const unsubs: Unsubscribe[] = [];
 
     // 1. Live taskSubmissions by userId
@@ -2318,8 +2351,17 @@ export function observeUserCompletedTaskIds(
         query(collection(db, 'taskSubmissions'), where('userId', '==', ownerUid), limit(30)),
         (snap) => {
           uidSubIds.clear();
+          uidPendingMap.clear();
+          uidSnapLoaded = true;
           snap.docs.forEach((d) => {
             const raw = d.data();
+            if (isPendingSubStatus(raw.status)) {
+              const r = safeNum(
+                raw.rewardPKR ?? raw.rewardAmountPKR ?? raw.rewardAmount ?? raw.liveEarnerRatePKR,
+                0.3
+              );
+              uidPendingMap.set(d.id, Math.max(0, r));
+            }
             if (!isBlockingSubmissionStatus(raw.status)) return;
             const cId = safeStr(raw.campaignId);
             const tId = safeStr(raw.taskId);
@@ -2327,9 +2369,11 @@ export function observeUserCompletedTaskIds(
             if (tId) expandTaskKeyVariants(tId, uidSubIds);
           });
           emitMerged();
+          emitPendingSummary();
         },
         () => {
-          // non-fatal
+          uidSnapLoaded = true;
+          emitPendingSummary();
         }
       )
     );
@@ -2341,8 +2385,17 @@ export function observeUserCompletedTaskIds(
           query(collection(db, 'taskSubmissions'), where('userEmail', '==', cleanEmail), limit(30)),
           (snap) => {
             emailSubIds.clear();
+            emailPendingMap.clear();
+            emailSnapLoaded = true;
             snap.docs.forEach((d) => {
               const raw = d.data();
+              if (isPendingSubStatus(raw.status)) {
+                const r = safeNum(
+                  raw.rewardPKR ?? raw.rewardAmountPKR ?? raw.rewardAmount ?? raw.liveEarnerRatePKR,
+                  0.3
+                );
+                emailPendingMap.set(d.id, Math.max(0, r));
+              }
               if (!isBlockingSubmissionStatus(raw.status)) return;
               const cId = safeStr(raw.campaignId);
               const tId = safeStr(raw.taskId);
@@ -2350,9 +2403,11 @@ export function observeUserCompletedTaskIds(
               if (tId) expandTaskKeyVariants(tId, emailSubIds);
             });
             emitMerged();
+            emitPendingSummary();
           },
           () => {
-            // non-fatal if email differs from token email
+            emailSnapLoaded = true;
+            emitPendingSummary();
           }
         )
       );
@@ -2963,12 +3018,18 @@ export function observeUserWallet(
         balanceUpdatedMs,
         hasBalanceField,
         hasExplicitBalanceWrite,
-        pendingEarningsPKR: Math.max(
-          0,
-          safeNum(safePrimary?.pendingEarningsPKR, 0),
-          safeNum(safeLegacy?.pendingEarningsPKR, 0),
-          safeNum(safeEmailLegacy?.pendingEarningsPKR, 0)
-        ),
+        pendingEarningsPKR: (() => {
+          const pCount = safeNum(primaryRaw ? primaryRaw.pendingTasksCount : raw.pendingTasksCount, 0);
+          if (pCount === 0) return 0;
+          const primaryOrFallback = primaryRaw
+            ? safeNum(safePrimary?.pendingEarningsPKR, 0)
+            : Math.max(
+                0,
+                safeNum(safeLegacy?.pendingEarningsPKR, 0),
+                safeNum(safeEmailLegacy?.pendingEarningsPKR, 0)
+              );
+          return Math.max(0, primaryOrFallback);
+        })(),
         totalEarnedPKR: Math.max(
           0,
           safeNum(safePrimary?.totalEarnedPKR, 0),
@@ -2980,7 +3041,7 @@ export function observeUserWallet(
           safeNum(primaryRaw?.approvedTasksCount, 0),
           safeNum(legacyRaw?.approvedTasksCount, 0)
         ),
-        pendingTasksCount: safeNum(raw.pendingTasksCount, 0),
+        pendingTasksCount: safeNum(primaryRaw ? primaryRaw.pendingTasksCount : raw.pendingTasksCount, 0),
         rejectedTasksCount: safeNum(raw.rejectedTasksCount, 0),
         todayCompletedTasks: todayCompletedTotal,
         todayLastActiveDate: safeStr(raw.todayLastActiveDate),

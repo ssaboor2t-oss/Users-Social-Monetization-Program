@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeExternalUrl } from '../utils/videoLinks';
 import {
   AlertTriangle,
@@ -54,17 +54,23 @@ import {
   SellerReview,
   UserPresenceInfo,
 } from '../types/models';
+import { auth } from '../firebase';
 import { detectEscrowCategoryFromContent } from '../utils/autoCategory';
 import {
   approveAndReleaseEscrowDeal,
   claimSellerUidOnDeal,
+  clearDealChatForUser,
+  clearInquiryChatForUser,
   createEscrowDeal,
   createMarketplaceListing,
   createSellerEscrowRequest,
   deleteMarketplaceListing,
   getListingInquiryId,
+  getUidTimestampFromMap,
+  isInquiryParticipantForUser,
   markAllNotificationsRead,
   markDealNotificationsRead,
+  markInquiryReadInFirestore,
   markNotificationRead,
   observeAllSellerReviews,
   observeEscrowDealMessages,
@@ -111,7 +117,10 @@ export interface EscrowMarketplaceScreenProps {
   sharedInquiries?: ListingInquiry[];
   sharedNotifications?: AppNotification[];
   seenInquiryAtMap?: Record<string, number>;
+  clearedInquiryAtMap?: Record<string, number>;
   onMarkInquirySeen?: (inquiryId: string, upToMillis?: number) => void;
+  onClearInquiryChat?: (inquiryId: string, upToMillis?: number) => void;
+  onMarkDealNotificationsSeen?: (dealId: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -473,11 +482,15 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
   sharedInquiries,
   sharedNotifications,
   seenInquiryAtMap,
+  clearedInquiryAtMap,
   onMarkInquirySeen,
+  onClearInquiryChat,
+  onMarkDealNotificationsSeen,
   onNotify,
 }) => {
   const activeGateways = gateways && gateways.length > 0 ? gateways : LOCKED_OFFICIAL_GATEWAYS;
   const cleanEmail = (currentUserEmail || '').trim().toLowerCase();
+  const authUid = auth.currentUser?.uid || '';
   const initialUiState = useMemo(() => loadSessionDraft<EscrowPersistedUiState>(ESCROW_UI_STATE_KEY), []);
 
   const [subTab, setSubTab] = useState<MarketplaceSubTab>(() => initialUiState?.subTab || 'BROWSE');
@@ -493,6 +506,9 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
   const [presenceMap, setPresenceMap] = useState<Record<string, UserPresenceInfo>>({});
   const [expandedListingReviews, setExpandedListingReviews] = useState<Record<string, boolean>>({});
   const [dismissedNotifIds, setDismissedNotifIds] = useState<Record<string, boolean>>({});
+  const [localSeenInqMap, setLocalSeenInqMap] = useState<Record<string, number>>({});
+  const [localClearedInqMap, setLocalClearedInqMap] = useState<Record<string, number>>({});
+  const [confirmClearInqCardId, setConfirmClearInqCardId] = useState<string | null>(null);
 
   const [showCreateListing, setShowCreateListing] = useState<boolean>(
     () => Boolean(initialUiState?.showCreateListing)
@@ -773,38 +789,86 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
     return set;
   }, [deals]);
 
+  const handleMarkInqSeen = (inquiryId: string, upToMillis?: number) => {
+    const ts = Math.max(Date.now(), upToMillis || 0) + 1000;
+    setLocalSeenInqMap((prev) => ((prev[inquiryId] || 0) >= ts ? prev : { ...prev, [inquiryId]: ts }));
+    if (onMarkInquirySeen) {
+      onMarkInquirySeen(inquiryId, upToMillis);
+    } else {
+      void markInquiryReadInFirestore(inquiryId, ts);
+    }
+  };
+
+  const handleClearInqChat = (inquiryId: string, upToMillis?: number) => {
+    const ts = Math.max(Date.now(), upToMillis || 0) + 1;
+    setLocalClearedInqMap((prev) => ((prev[inquiryId] || 0) >= ts ? prev : { ...prev, [inquiryId]: ts }));
+    setLocalSeenInqMap((prev) => ((prev[inquiryId] || 0) >= ts ? prev : { ...prev, [inquiryId]: ts }));
+    if (onClearInquiryChat) {
+      onClearInquiryChat(inquiryId, upToMillis);
+    } else {
+      void clearInquiryChatForUser(inquiryId, ts);
+    }
+  };
+
+  const getEffectiveClearedInqMs = useCallback(
+    (inq: ListingInquiry): number =>
+      Math.max(
+        clearedInquiryAtMap?.[inq.id] || 0,
+        localClearedInqMap[inq.id] || 0,
+        getUidTimestampFromMap(inq.clearedAtByUid, currentUid, authUid)
+      ),
+    [clearedInquiryAtMap, localClearedInqMap, currentUid, authUid]
+  );
+
+  const getEffectiveSeenInqMs = useCallback(
+    (inq: ListingInquiry): number =>
+      Math.max(
+        seenInquiryAtMap?.[inq.id] || 0,
+        localSeenInqMap[inq.id] || 0,
+        getUidTimestampFromMap(inq.readAtByUid, currentUid, authUid),
+        getEffectiveClearedInqMs(inq)
+      ),
+    [seenInquiryAtMap, localSeenInqMap, currentUid, authUid, getEffectiveClearedInqMs]
+  );
+
+  // Admin always keeps full thread visibility; buyers/sellers hide threads cleared on their own side until a newer reply arrives
+  const visibleInquiries = useMemo(() => {
+    if (isOwner || isAdmin) return inquiries;
+    return inquiries.filter((inq) => inq.lastMessageAtMillis > getEffectiveClearedInqMs(inq));
+  }, [inquiries, isOwner, isAdmin, getEffectiveClearedInqMs]);
+
   const inquiriesByListingId = useMemo(() => {
     const map: Record<string, ListingInquiry[]> = {};
-    inquiries.forEach((inq) => {
+    visibleInquiries.forEach((inq) => {
       if (!map[inq.listingId]) map[inq.listingId] = [];
       map[inq.listingId].push(inq);
     });
     return map;
-  }, [inquiries]);
+  }, [visibleInquiries]);
 
   const sellerInquiriesCount = useMemo(
     () =>
-      inquiries.filter(
+      visibleInquiries.filter(
         (inq) =>
           inq.sellerUid === currentUid ||
+          (Boolean(authUid) && inq.sellerUid === authUid) ||
           (cleanEmail.length > 0 && inq.sellerEmail.toLowerCase() === cleanEmail)
       ).length,
-    [inquiries, currentUid, cleanEmail]
+    [visibleInquiries, currentUid, authUid, cleanEmail]
   );
 
   const unreadInquiryIds = useMemo(() => {
     const set = new Set<string>();
-    inquiries.forEach((inq) => {
-      if (
-        inq.lastSenderUid &&
-        inq.lastSenderUid !== currentUid &&
-        inq.lastMessageAtMillis > (seenInquiryAtMap?.[inq.id] || 0)
-      ) {
+    visibleInquiries.forEach((inq) => {
+      if (!isInquiryParticipantForUser(inq, currentUid, cleanEmail, authUid)) return;
+      if (!inq.lastSenderUid) return;
+      if (inq.lastSenderUid === currentUid || (authUid && inq.lastSenderUid === authUid)) return;
+      if (inq.lastMessageAtMillis > getEffectiveSeenInqMs(inq)) {
         set.add(inq.id);
       }
     });
     return set;
-  }, [inquiries, seenInquiryAtMap, currentUid]);
+  }, [visibleInquiries, getEffectiveSeenInqMs, currentUid, authUid, cleanEmail]);
 
   const ensureCloudReady = (): boolean => {
     if (isSuspended) {
@@ -1054,9 +1118,9 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
               <span className="px-1.5 py-0.5 rounded-md bg-red-500 text-white text-[10px] font-black animate-pulse">
                 💬 {unreadInquiryIds.size} NEW
               </span>
-            ) : (isOwner || isAdmin ? inquiries.length : sellerInquiriesCount) > 0 ? (
+            ) : (isOwner || isAdmin ? visibleInquiries.length : sellerInquiriesCount) > 0 ? (
               <span className="px-1.5 py-0.5 rounded-md bg-cyan-400 text-[#020617] text-[10px] font-black">
-                💬 {isOwner || isAdmin ? inquiries.length : sellerInquiriesCount}
+                💬 {isOwner || isAdmin ? visibleInquiries.length : sellerInquiriesCount}
               </span>
             ) : null}
           </button>
@@ -1541,7 +1605,10 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
                       )}
                       <button
                         type="button"
-                        onClick={() => setActiveDealId(deal.id)}
+                        onClick={() => {
+                          onMarkDealNotificationsSeen?.(deal.id);
+                          setActiveDealId(deal.id);
+                        }}
                         className="h-10 px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#020617] font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <MessageSquare className="w-3.5 h-3.5" />
@@ -1571,13 +1638,13 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
       {subTab === 'MY_LISTINGS' && (
         <div className="space-y-4">
           {/* Pre-Purchase Buyer-Seller Inquiries Inbox */}
-          {inquiries.length > 0 && (
+          {visibleInquiries.length > 0 && (
             <div className="rounded-2xl bg-[#0B1221] border border-cyan-400/35 p-3 sm:p-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <h3 className="text-xs sm:text-sm font-extrabold text-cyan-300 inline-flex items-center gap-1.5">
                   <MessageSquare className="w-4 h-4 text-cyan-400 shrink-0" />
                   <span>
-                    Pre-Purchase Buyer-Seller Inquiries ({inquiries.length})
+                    Pre-Purchase Buyer-Seller Inquiries ({visibleInquiries.length})
                   </span>
                 </h3>
                 <span className="text-[10px] font-semibold text-slate-400">
@@ -1587,16 +1654,20 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
                 </span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {inquiries.map((inq) => {
+                {visibleInquiries.map((inq) => {
                   const amSeller =
                     inq.sellerUid === currentUid ||
+                    (Boolean(authUid) && inq.sellerUid === authUid) ||
                     (cleanEmail.length > 0 && inq.sellerEmail.toLowerCase() === cleanEmail);
                   const amBuyer =
                     inq.buyerUid === currentUid ||
+                    (Boolean(authUid) && inq.buyerUid === authUid) ||
                     (cleanEmail.length > 0 && inq.buyerEmail.toLowerCase() === cleanEmail);
                   const isAdminMonitorCard = (isOwner || isAdmin) && !amSeller && !amBuyer;
                   const liveListing = listings.find((li) => li.id === inq.listingId);
                   const isUnreadInq = unreadInquiryIds.has(inq.id);
+                  const isConfirmingClear = confirmClearInqCardId === inq.id;
+                  const hasClearedOnMySide = inq.lastMessageAtMillis <= getEffectiveClearedInqMs(inq);
                   return (
                     <div
                       key={inq.id}
@@ -1639,25 +1710,66 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
                         </p>
                         {inq.lastMessageText && (
                           <p className={`text-[11px] truncate ${isUnreadInq ? 'text-cyan-200 font-semibold' : 'text-slate-400'}`}>
-                            {inq.lastMessageText}
+                            {hasClearedOnMySide && (isOwner || isAdmin)
+                              ? 'Cleared on your view (Admin log intact)'
+                              : inq.lastMessageText}
                           </p>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (ensureCloudReady()) {
-                            onMarkInquirySeen?.(inq.id, inq.lastMessageAtMillis || Date.now());
-                            setActiveInquiryTarget({
-                              listing: liveListing,
-                              inquiry: inq,
-                            });
-                          }
-                        }}
-                        className="h-9 px-3 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-[#020617] font-extrabold text-[11px] shrink-0 whitespace-nowrap cursor-pointer"
-                      >
-                        {isAdminMonitorCard ? '👁 Monitor' : amSeller ? '💬 Reply' : '💬 Open Chat'}
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {(amBuyer || amSeller) && !isAdminMonitorCard && (
+                          isConfirmingClear ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleClearInqChat(inq.id, inq.lastMessageAtMillis);
+                                  setConfirmClearInqCardId(null);
+                                  onNotify('Chat aapki taraf se clear ho gayi (Admin record mehfooz rahega).');
+                                }}
+                                className="h-8 px-2 rounded-lg bg-red-500 hover:bg-red-400 text-white font-extrabold text-[10px] cursor-pointer whitespace-nowrap"
+                              >
+                                Clear?
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmClearInqCardId(null)}
+                                className="h-8 px-1.5 rounded-lg bg-white/10 text-slate-300 text-[10px] font-bold cursor-pointer"
+                                aria-label="Cancel clear chat"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmClearInqCardId(inq.id)}
+                              title="Clear chat on my side only"
+                              className="h-9 w-8 rounded-lg bg-[#1E293B] hover:bg-red-500/20 border border-[#334155] hover:border-red-400/50 text-slate-300 hover:text-red-300 flex items-center justify-center cursor-pointer"
+                              aria-label="Clear inquiry chat"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (ensureCloudReady()) {
+                              if (amBuyer || amSeller) {
+                                handleMarkInqSeen(inq.id, inq.lastMessageAtMillis || Date.now());
+                              }
+                              setActiveInquiryTarget({
+                                listing: liveListing,
+                                inquiry: inq,
+                              });
+                            }
+                          }}
+                          className="h-9 px-3 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-[#020617] font-extrabold text-[11px] shrink-0 whitespace-nowrap cursor-pointer"
+                        >
+                          {isAdminMonitorCard ? '👁 Monitor' : amSeller ? '💬 Reply' : '💬 Open Chat'}
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -1925,6 +2037,7 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
           currentUserRoleBadge={currentUserRoleBadge}
           presenceMap={presenceMap}
           existingReview={reviewsByDealId[activeDeal.id]}
+          onMarkDealNotificationsSeen={onMarkDealNotificationsSeen}
           onPayAwaitingDeal={(dealToPay) => {
             setActiveDealId(null);
             if (ensureCloudReady()) setPayingAwaitingDeal(dealToPay);
@@ -1948,7 +2061,9 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
           isAdmin={isAdmin}
           ownerEmails={ownerEmails}
           presenceMap={presenceMap}
-          onMarkInquirySeen={onMarkInquirySeen}
+          clearedInquiryAtMap={clearedInquiryAtMap}
+          onMarkInquirySeen={handleMarkInqSeen}
+          onClearInquiryChat={handleClearInqChat}
           onClose={() => setActiveInquiryTarget(null)}
           onBuyNow={(targetListing) => {
             setActiveInquiryTarget(null);
@@ -3508,6 +3623,7 @@ const EscrowDealRoomModal: React.FC<{
   currentUserRoleBadge?: UserRoleBadgeInfo;
   presenceMap: Record<string, UserPresenceInfo>;
   existingReview?: SellerReview;
+  onMarkDealNotificationsSeen?: (dealId: string) => void;
   onPayAwaitingDeal: (deal: EscrowDeal) => void;
   onClose: () => void;
   onNotify: (msg: string) => void;
@@ -3522,17 +3638,23 @@ const EscrowDealRoomModal: React.FC<{
   currentUserRoleBadge,
   presenceMap,
   existingReview,
+  onMarkDealNotificationsSeen,
   onPayAwaitingDeal,
   onClose,
   onNotify,
 }) => {
+  const authUid = auth.currentUser?.uid || '';
   const isSeller =
     deal.sellerUid === currentUid ||
+    (Boolean(authUid) && deal.sellerUid === authUid) ||
     (currentUserEmail.length > 0 && deal.sellerEmail.toLowerCase() === currentUserEmail);
   const isBuyer =
     !isSeller &&
     (deal.buyerUid === currentUid ||
+      (Boolean(authUid) && deal.buyerUid === authUid) ||
       (currentUserEmail.length > 0 && deal.buyerEmail.toLowerCase() === currentUserEmail));
+  const isAdminStaff = isOwner || isAdmin;
+  const isAdminObserver = isAdminStaff && !isSeller && !isBuyer;
 
   const buyerHasPaidEscrow =
     deal.status === 'ESCROW_HELD' ||
@@ -3602,6 +3724,18 @@ const EscrowDealRoomModal: React.FC<{
   const [raisingDispute, setRaisingDispute] = useState(false);
 
   const [actionError, setActionError] = useState<string | null>(null);
+  const [localClearedDealTs, setLocalClearedDealTs] = useState<number>(() => {
+    if (typeof window === 'undefined' || !currentUid) return 0;
+    try {
+      const raw = window.localStorage.getItem(`boss_cleared_deal_chat_v1_${currentUid}_${deal.id}`);
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [confirmClearDealChat, setConfirmClearDealChat] = useState(false);
+  const [adminShowFullDealLog, setAdminShowFullDealLog] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const chatInitRef = useRef(false);
   const seenChatIdsRef = useRef<Set<string>>(new Set());
@@ -3634,8 +3768,9 @@ const EscrowDealRoomModal: React.FC<{
     if (syncedDealIdRef.current === deal.id) return;
     syncedDealIdRef.current = deal.id;
     void claimSellerUidOnDeal(latestDealRef.current);
+    onMarkDealNotificationsSeen?.(deal.id);
     void markDealNotificationsRead(deal.id);
-  }, [deal.id]);
+  }, [deal.id, onMarkDealNotificationsSeen]);
 
   useEffect(() => {
     chatInitRef.current = false;
@@ -3651,7 +3786,9 @@ const EscrowDealRoomModal: React.FC<{
       nextMsgs.forEach((m) => {
         if (!seenChatIdsRef.current.has(m.id)) {
           seenChatIdsRef.current.add(m.id);
-          if (m.senderRole !== 'system' && m.senderUid !== currentUid) {
+          const isFromMe =
+            m.senderUid === currentUid || (Boolean(authUid) && m.senderUid === authUid);
+          if (!isAdminObserver && m.senderRole !== 'system' && !isFromMe) {
             shouldAlert = true;
           }
         }
@@ -3661,11 +3798,42 @@ const EscrowDealRoomModal: React.FC<{
       }
     });
     return () => unsub();
-  }, [deal.id, currentUid]);
+  }, [deal.id, currentUid, authUid, isAdminObserver]);
+
+  const effectiveClearedDealMs = Math.max(
+    localClearedDealTs,
+    getUidTimestampFromMap(deal.clearedAtByUid, currentUid, authUid)
+  );
+  const visibleDealMessages = useMemo(() => {
+    if (isAdminObserver || (isAdminStaff && adminShowFullDealLog) || effectiveClearedDealMs <= 0) {
+      return messages;
+    }
+    return messages.filter((m) => m.createdAtMillis > effectiveClearedDealMs);
+  }, [messages, isAdminObserver, isAdminStaff, adminShowFullDealLog, effectiveClearedDealMs]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+  }, [visibleDealMessages.length]);
+
+  const handleClearDealChatSide = () => {
+    const maxMsgMs = messages.reduce((acc, m) => Math.max(acc, m.createdAtMillis || 0), 0);
+    const cutoffMs = Math.max(Date.now(), maxMsgMs) + 1;
+    setLocalClearedDealTs(cutoffMs);
+    setConfirmClearDealChat(false);
+    setAdminShowFullDealLog(false);
+    if (typeof window !== 'undefined' && currentUid) {
+      try {
+        window.localStorage.setItem(
+          `boss_cleared_deal_chat_v1_${currentUid}_${deal.id}`,
+          String(cutoffMs)
+        );
+      } catch {
+        // non-fatal
+      }
+    }
+    void clearDealChatForUser(deal.id, cutoffMs);
+    onNotify('Deal chat aapki taraf se clear ho gayi (Admin record mehfooz rahega).');
+  };
 
   const badge = getDealStatusBadge(deal.status);
   const hasDeliveredTimestamp = Boolean(deal.deliveredAtMillis || deal.status === 'DELIVERED');
@@ -4264,20 +4432,60 @@ const EscrowDealRoomModal: React.FC<{
 
           {/* Real-Time Deal Room Chat */}
           <div className="rounded-xl bg-[#020617] border border-[#334155] flex flex-col overflow-hidden">
-            <div className="px-3 py-2 border-b border-[#334155] flex items-center justify-between">
+            <div className="px-3 py-2 border-b border-[#334155] flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold text-white flex items-center gap-1.5">
                 <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
                 Live Deal Room Chat (Buyer • Seller • Admin)
               </span>
-              {canDispute && (
-                <button
-                  type="button"
-                  onClick={() => setShowDisputeBox((v) => !v)}
-                  className="text-[10px] font-extrabold text-red-300 hover:text-red-200 px-2 py-1 rounded-md bg-red-500/15 border border-red-400/40 cursor-pointer inline-flex items-center gap-1"
-                >
-                  <ShieldAlert className="w-3 h-3" /> Raise Appeal / Report
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {isAdminStaff && !isAdminObserver && effectiveClearedDealMs > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setAdminShowFullDealLog((v) => !v)}
+                    className="text-[10px] font-extrabold text-purple-200 px-2 py-1 rounded-md bg-purple-500/20 border border-purple-400/40 cursor-pointer"
+                  >
+                    {adminShowFullDealLog ? 'Hide Cleared' : 'Admin Log (Full)'}
+                  </button>
+                )}
+                {(isBuyer || isSeller) && visibleDealMessages.length > 0 && (
+                  confirmClearDealChat ? (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={handleClearDealChatSide}
+                        className="text-[10px] font-extrabold text-white px-2 py-1 rounded-md bg-red-500 hover:bg-red-400 cursor-pointer"
+                      >
+                        Confirm Clear?
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearDealChat(false)}
+                        className="text-[10px] font-bold text-slate-300 px-1.5 py-1 rounded-md bg-white/10 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearDealChat(true)}
+                      title="Apni taraf se chat clear karein (Admin record mehfooz rahega)"
+                      className="text-[10px] font-extrabold text-slate-300 hover:text-red-300 px-2 py-1 rounded-md bg-[#1E293B] border border-[#334155] hover:border-red-400/45 cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3 h-3" /> Clear Chat
+                    </button>
+                  )
+                )}
+                {canDispute && (
+                  <button
+                    type="button"
+                    onClick={() => setShowDisputeBox((v) => !v)}
+                    className="text-[10px] font-extrabold text-red-300 hover:text-red-200 px-2 py-1 rounded-md bg-red-500/15 border border-red-400/40 cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <ShieldAlert className="w-3 h-3" /> Raise Appeal / Report
+                  </button>
+                )}
+              </div>
             </div>
 
             {showDisputeBox && (
@@ -4358,62 +4566,79 @@ const EscrowDealRoomModal: React.FC<{
             )}
 
             <div className="h-52 overflow-y-auto p-3 space-y-2">
-              {messages.map((m) => {
-                const isSystem = m.senderRole === 'system';
-                const isMine = m.senderUid === currentUid && !isSystem;
-                return (
-                  <div
-                    key={m.id}
-                    className={`flex flex-col ${
-                      isSystem ? 'items-center' : isMine ? 'items-end' : 'items-start'
-                    }`}
-                  >
+              {visibleDealMessages.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 text-[11px] px-4">
+                  <p className="font-bold text-slate-300">
+                    {effectiveClearedDealMs > 0
+                      ? 'Aapki taraf se purani chat clear ho chuki hai.'
+                      : 'Abhi koi message nahi hai.'}
+                  </p>
+                  {effectiveClearedDealMs > 0 && (
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      Naye messages yahan show honge • Admin security record hamesha mehfooz rehta hai.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                visibleDealMessages.map((m) => {
+                  const isSystem = m.senderRole === 'system';
+                  const isMine =
+                    (m.senderUid === currentUid || (Boolean(authUid) && m.senderUid === authUid)) &&
+                    !isSystem;
+                  return (
                     <div
-                      className={`max-w-[85%] rounded-xl px-3 py-2 text-[11px] space-y-1 ${
-                        isSystem
-                          ? 'bg-amber-400/10 border border-amber-400/30 text-amber-100 text-center'
-                          : isMine
-                            ? 'bg-emerald-500/20 border border-emerald-400/40 text-white'
-                            : 'bg-[#1E293B] border border-[#334155] text-slate-100'
+                      key={m.id}
+                      className={`flex flex-col ${
+                        isSystem ? 'items-center' : isMine ? 'items-end' : 'items-start'
                       }`}
                     >
-                      {!isSystem && (
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[9px] font-extrabold uppercase text-emerald-300">
-                            {m.senderName} ({m.senderRole})
-                          </span>
-                          <RoleBadgePill
-                            short
-                            badge={
-                              isMine && currentUserRoleBadge
-                                ? currentUserRoleBadge
-                                : m.senderRole === 'admin'
-                                  ? computeUserRoleBadge({
-                                      role: 'admin',
-                                      email: m.senderEmail,
-                                      ownerEmails,
-                                    })
-                                  : m.senderRole === 'buyer'
-                                    ? buyerRoleBadge
-                                    : m.senderRole === 'seller'
-                                      ? sellerRoleBadge
-                                      : computeUserRoleBadge({})
-                            }
+                      <div
+                        className={`max-w-[85%] rounded-xl px-3 py-2 text-[11px] space-y-1 ${
+                          isSystem
+                            ? 'bg-amber-400/10 border border-amber-400/30 text-amber-100 text-center'
+                            : isMine
+                              ? 'bg-emerald-500/20 border border-emerald-400/40 text-white'
+                              : 'bg-[#1E293B] border border-[#334155] text-slate-100'
+                        }`}
+                      >
+                        {!isSystem && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[9px] font-extrabold uppercase text-emerald-300">
+                              {m.senderName} ({m.senderRole})
+                            </span>
+                            <RoleBadgePill
+                              short
+                              badge={
+                                isMine && currentUserRoleBadge
+                                  ? currentUserRoleBadge
+                                  : m.senderRole === 'admin'
+                                    ? computeUserRoleBadge({
+                                        role: 'admin',
+                                        email: m.senderEmail,
+                                        ownerEmails,
+                                      })
+                                    : m.senderRole === 'buyer'
+                                      ? buyerRoleBadge
+                                      : m.senderRole === 'seller'
+                                        ? sellerRoleBadge
+                                        : computeUserRoleBadge({})
+                              }
+                            />
+                          </div>
+                        )}
+                        <p className="leading-relaxed whitespace-pre-wrap break-words">{m.text}</p>
+                        {m.attachmentUrl && (
+                          <img
+                            src={m.attachmentUrl}
+                            alt="Proof attachment"
+                            className="mt-1.5 max-h-40 rounded-lg border border-white/15 object-contain bg-black"
                           />
-                        </div>
-                      )}
-                      <p className="leading-relaxed whitespace-pre-wrap break-words">{m.text}</p>
-                      {m.attachmentUrl && (
-                        <img
-                          src={m.attachmentUrl}
-                          alt="Proof attachment"
-                          className="mt-1.5 max-h-40 rounded-lg border border-white/15 object-contain bg-black"
-                        />
-                      )}
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
               <div ref={chatEndRef} />
             </div>
 
@@ -4532,7 +4757,9 @@ const PrePurchaseInquiryModal: React.FC<{
   isAdmin?: boolean;
   ownerEmails?: string[];
   presenceMap: Record<string, UserPresenceInfo>;
+  clearedInquiryAtMap?: Record<string, number>;
   onMarkInquirySeen?: (inquiryId: string, upToMillis?: number) => void;
+  onClearInquiryChat?: (inquiryId: string, upToMillis?: number) => void;
   onClose: () => void;
   onBuyNow: (listing: MarketplaceListing) => void;
   onNotify: (msg: string) => void;
@@ -4548,11 +4775,14 @@ const PrePurchaseInquiryModal: React.FC<{
   isAdmin = false,
   ownerEmails,
   presenceMap,
+  clearedInquiryAtMap,
   onMarkInquirySeen,
+  onClearInquiryChat,
   onClose,
   onBuyNow,
   onNotify,
 }) => {
+  const authUid = auth.currentUser?.uid || '';
   const listingId = initialListing?.id || initialInquiry?.listingId || '';
   const liveListing = useMemo(
     () => allListings.find((l) => l.id === listingId) || initialListing,
@@ -4564,15 +4794,18 @@ const PrePurchaseInquiryModal: React.FC<{
   const sellerEmail = liveListing?.sellerEmail || initialInquiry?.sellerEmail || '';
   const isSeller =
     sellerUid === currentUid ||
+    (Boolean(authUid) && sellerUid === authUid) ||
     (currentUserEmail.length > 0 && sellerEmail.toLowerCase() === currentUserEmail);
 
   const buyerUid = initialInquiry?.buyerUid || (isSeller ? '' : currentUid);
   const isBuyer =
-    Boolean(initialInquiry) &&
+    !isSeller &&
     (buyerUid === currentUid ||
+      (Boolean(authUid) && buyerUid === authUid) ||
       (currentUserEmail.length > 0 &&
         (initialInquiry?.buyerEmail || '').toLowerCase() === currentUserEmail));
-  const isAdminObserver = (isOwner || isAdmin) && !isSeller && Boolean(initialInquiry) && !isBuyer;
+  const isAdminStaff = isOwner || isAdmin;
+  const isAdminObserver = isAdminStaff && !isSeller && Boolean(initialInquiry) && !isBuyer;
   const inquiryId =
     initialInquiry?.id ||
     (listingId && buyerUid ? getListingInquiryId(listingId, buyerUid) : '');
@@ -4607,6 +4840,9 @@ const PrePurchaseInquiryModal: React.FC<{
   const [attachmentName, setAttachmentName] = useState(() => savedInqDraft?.attachmentName ?? '');
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [localClearedInqTs, setLocalClearedInqTs] = useState(0);
+  const [confirmClearChat, setConfirmClearChat] = useState(false);
+  const [adminShowFullLog, setAdminShowFullLog] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inqInitRef = useRef(false);
   const seenMsgIdsRef = useRef<Set<string>>(new Set());
@@ -4622,10 +4858,10 @@ const PrePurchaseInquiryModal: React.FC<{
   const threadActive = Boolean(liveInquiry || threadCreatedLocally);
 
   useEffect(() => {
-    if (inquiryId) {
+    if (inquiryId && (isBuyer || isSeller)) {
       onMarkInquirySeen?.(inquiryId, liveInquiry?.lastMessageAtMillis || Date.now());
     }
-  }, [inquiryId, liveInquiry?.lastMessageAtMillis, onMarkInquirySeen]);
+  }, [inquiryId, liveInquiry?.lastMessageAtMillis, isBuyer, isSeller, onMarkInquirySeen]);
 
   useEffect(() => {
     if (!inquiryId || !threadActive) {
@@ -4638,7 +4874,10 @@ const PrePurchaseInquiryModal: React.FC<{
     seenMsgIdsRef.current.clear();
     const unsub = observeListingInquiryMessages(inquiryId, (nextMsgs) => {
       setMessages(nextMsgs);
-      onMarkInquirySeen?.(inquiryId, Date.now());
+      const maxMsgMs = nextMsgs.reduce((acc, m) => Math.max(acc, m.createdAtMillis || 0), 0);
+      if (isBuyer || isSeller) {
+        onMarkInquirySeen?.(inquiryId, Math.max(Date.now(), maxMsgMs));
+      }
       if (!inqInitRef.current) {
         nextMsgs.forEach((m) => seenMsgIdsRef.current.add(m.id));
         inqInitRef.current = true;
@@ -4648,7 +4887,9 @@ const PrePurchaseInquiryModal: React.FC<{
       nextMsgs.forEach((m) => {
         if (!seenMsgIdsRef.current.has(m.id)) {
           seenMsgIdsRef.current.add(m.id);
-          if (m.senderUid !== currentUid) {
+          const isFromMe =
+            m.senderUid === currentUid || (Boolean(authUid) && m.senderUid === authUid);
+          if (!isAdminObserver && !isFromMe) {
             shouldAlert = true;
           }
         }
@@ -4658,11 +4899,42 @@ const PrePurchaseInquiryModal: React.FC<{
       }
     });
     return () => unsub();
-  }, [inquiryId, threadActive, currentUid, onMarkInquirySeen]);
+  }, [inquiryId, threadActive, currentUid, authUid, isBuyer, isSeller, isAdminObserver, onMarkInquirySeen]);
+
+  const myClearedAt = Math.max(
+    localClearedInqTs,
+    (inquiryId && clearedInquiryAtMap?.[inquiryId]) || 0,
+    getUidTimestampFromMap(liveInquiry?.clearedAtByUid, currentUid, authUid)
+  );
+
+  const visibleMessages = useMemo(() => {
+    if (isAdminObserver || (isAdminStaff && adminShowFullLog) || myClearedAt <= 0) {
+      return messages;
+    }
+    return messages.filter((m) => m.createdAtMillis > myClearedAt);
+  }, [messages, isAdminObserver, isAdminStaff, adminShowFullLog, myClearedAt]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+  }, [visibleMessages.length]);
+
+  const handleClearInquirySide = () => {
+    if (!inquiryId) return;
+    const maxMsgMs = messages.reduce(
+      (acc, m) => Math.max(acc, m.createdAtMillis || 0),
+      liveInquiry?.lastMessageAtMillis || 0
+    );
+    const cutoffMs = Math.max(Date.now(), maxMsgMs);
+    setLocalClearedInqTs(cutoffMs + 1);
+    setConfirmClearChat(false);
+    setAdminShowFullLog(false);
+    if (onClearInquiryChat) {
+      onClearInquiryChat(inquiryId, cutoffMs);
+    } else {
+      void clearInquiryChatForUser(inquiryId, cutoffMs + 1);
+    }
+    onNotify('Chat aapki taraf se clear ho gayi — Admin record mehfooz rahega.');
+  };
 
   const handleSend = async () => {
     if (!inquiryId || (!text.trim() && !attachment)) return;
@@ -4755,34 +5027,77 @@ const PrePurchaseInquiryModal: React.FC<{
             </span>
           </div>
 
-          {/* Row 3: Seller / Buyer Info + Role & Presence Pills */}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-300">
-            {isAdminObserver ? (
-              <>
-                <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                  Buyer: <strong className="text-cyan-200">{buyerName}</strong>
+          {/* Row 3: Seller / Buyer Info + Role & Presence Pills + Per-User Clear Chat */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+              {isAdminObserver ? (
+                <>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    Buyer: <strong className="text-cyan-200">{buyerName}</strong>
+                  </span>
+                  <span className="text-slate-600">↔</span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    Seller: <strong className="text-amber-200">{sellerName}</strong>
+                  </span>
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 flex-wrap">
+                  <span className="whitespace-nowrap">
+                    {isSeller ? 'Buyer:' : 'Seller:'}{' '}
+                    <strong className="text-white">{counterpartyName}</strong>
+                  </span>
+                  <RoleBadgePill
+                    short
+                    badge={computeUserRoleBadge({
+                      email: counterpartyEmail,
+                      ownerEmails,
+                    })}
+                  />
+                  {counterpartyUid && <PresencePill info={presenceMap[counterpartyUid]} compact />}
                 </span>
-                <span className="text-slate-600">↔</span>
-                <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                  Seller: <strong className="text-amber-200">{sellerName}</strong>
-                </span>
-              </>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 flex-wrap">
-                <span className="whitespace-nowrap">
-                  {isSeller ? 'Buyer:' : 'Seller:'}{' '}
-                  <strong className="text-white">{counterpartyName}</strong>
-                </span>
-                <RoleBadgePill
-                  short
-                  badge={computeUserRoleBadge({
-                    email: counterpartyEmail,
-                    ownerEmails,
-                  })}
-                />
-                {counterpartyUid && <PresencePill info={presenceMap[counterpartyUid]} compact />}
-              </span>
-            )}
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isAdminStaff && !isAdminObserver && myClearedAt > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setAdminShowFullLog((v) => !v)}
+                  className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-purple-500/20 border border-purple-400/45 text-purple-200 cursor-pointer whitespace-nowrap"
+                >
+                  {adminShowFullLog ? 'Hide Cleared' : 'Admin Log'}
+                </button>
+              )}
+              {(isBuyer || isSeller) && !isAdminObserver && threadActive && visibleMessages.length > 0 && (
+                confirmClearChat ? (
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleClearInquirySide}
+                      className="px-2 py-0.5 rounded bg-red-500 hover:bg-red-400 text-white text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
+                    >
+                      Confirm Clear?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearChat(false)}
+                      className="px-1.5 py-0.5 rounded bg-white/10 text-slate-300 text-[10px] font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearChat(true)}
+                    title="Apni taraf se chat clear karein (Admin record mehfooz rahega)"
+                    className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-[#1E293B] hover:bg-red-500/20 border border-[#334155] hover:border-red-400/50 text-slate-300 hover:text-red-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3 h-3" /> Clear Chat
+                  </button>
+                )
+              )}
+            </div>
           </div>
 
           {/* Row 4: Full-width Buy Now CTA on mobile */}
@@ -4810,20 +5125,24 @@ const PrePurchaseInquiryModal: React.FC<{
 
         {/* Message List */}
         <div className="p-4 flex-1 overflow-y-auto space-y-2.5 min-h-[240px] max-h-[46vh]">
-          {messages.length === 0 ? (
+          {visibleMessages.length === 0 ? (
             <div className="h-full min-h-[160px] flex flex-col items-center justify-center text-center text-slate-400 space-y-1.5 px-4">
               <MessageSquare className="w-7 h-7 text-cyan-400/70" />
               <p className="text-xs font-bold text-slate-200">
-                Seller se pehle sawal-jawab poochein
+                {myClearedAt > 0
+                  ? 'Aapki taraf se chat clear ho chuki hai'
+                  : 'Seller se pehle sawal-jawab poochein'}
               </p>
               <p className="text-[11px] text-slate-400 max-w-sm">
-                Item condition, analytics, warranty ya handover details confirm karein — phir
-                upar &ldquo;Buy Now &amp; Lock Payment&rdquo; dabakar safe escrow deal shuru karein.
+                {myClearedAt > 0
+                  ? 'Naya message aane par chat yahan dobara show hogi. Admin verification record mehfooz rehta hai.'
+                  : 'Item condition, analytics, warranty ya handover details confirm karein — phir upar "Buy Now & Lock Payment" dabakar safe escrow deal shuru karein.'}
               </p>
             </div>
           ) : (
-            messages.map((m) => {
-              const isMine = m.senderUid === currentUid;
+            visibleMessages.map((m) => {
+              const isMine =
+                m.senderUid === currentUid || (Boolean(authUid) && m.senderUid === authUid);
               return (
                 <div
                   key={m.id}

@@ -67,6 +67,57 @@ function tsToMillis(val: unknown): number {
   return Date.now();
 }
 
+function parseUidTimestampMap(rawVal: unknown): Record<string, number> | undefined {
+  if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) return undefined;
+  const out: Record<string, number> = {};
+  Object.entries(rawVal as Record<string, unknown>).forEach(([k, v]) => {
+    const cleanKey = k.trim();
+    if (cleanKey && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      out[cleanKey] = v;
+    }
+  });
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function getUidTimestampFromMap(
+  map: Record<string, number> | undefined,
+  ...uids: Array<string | null | undefined>
+): number {
+  if (!map) return 0;
+  let max = 0;
+  uids.forEach((id) => {
+    const key = (id || '').trim();
+    if (key && typeof map[key] === 'number' && Number.isFinite(map[key])) {
+      max = Math.max(max, map[key]);
+    }
+  });
+  return max;
+}
+
+export function isInquiryParticipantForUser(
+  inq: Pick<ListingInquiry, 'buyerUid' | 'buyerEmail' | 'sellerUid' | 'sellerEmail'>,
+  uid: string | null | undefined,
+  email?: string | null,
+  authUid?: string | null
+): boolean {
+  const cleanUid = (uid || '').trim();
+  const cleanAuthUid = (authUid || '').trim();
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const matchesUid = (target?: string) => {
+    const t = (target || '').trim();
+    return Boolean(t && ((cleanUid && t === cleanUid) || (cleanAuthUid && t === cleanAuthUid)));
+  };
+  if (matchesUid(inq.buyerUid) || matchesUid(inq.sellerUid)) return true;
+  if (
+    cleanEmail &&
+    ((inq.buyerEmail && inq.buyerEmail.toLowerCase() === cleanEmail) ||
+      (inq.sellerEmail && inq.sellerEmail.toLowerCase() === cleanEmail))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function normalizeEscrowCategory(raw: unknown): Exclude<EscrowCategory, EscrowCategory.ALL> {
   const s = safeStr(raw).toUpperCase();
   const allowed: Array<Exclude<EscrowCategory, EscrowCategory.ALL>> = [
@@ -277,6 +328,7 @@ function mapDocToDeal(id: string, raw: Record<string, unknown>): EscrowDeal {
     createdAtMillis: tsToMillis(raw.createdAt),
     updatedAtMillis: tsToMillis(raw.updatedAt ?? raw.createdAt),
     completedAtMillis: raw.completedAt ? tsToMillis(raw.completedAt) : undefined,
+    clearedAtByUid: parseUidTimestampMap(raw.clearedAtByUid),
   };
 }
 
@@ -663,24 +715,32 @@ export async function deleteMarketplaceListing(
 export function observeUserEscrowDeals(
   currentUid: string | null | undefined,
   currentEmail: string | null | undefined,
-  onDeals: (deals: EscrowDeal[]) => void
+  onDeals: (deals: EscrowDeal[], meta?: { hydrated: boolean }) => void
 ): Unsubscribe {
   if (
     !currentUid ||
     !isCloudUserVerified(currentUid) ||
     isCurrentAccountBlocked(currentUid, currentEmail || auth.currentUser?.email)
   ) {
-    onDeals([]);
+    onDeals([], { hydrated: true });
     return () => {};
   }
 
   const cleanEmail = (currentEmail || auth.currentUser?.email || '').trim().toLowerCase();
   const buckets = new Map<string, Map<string, EscrowDeal>>();
+  const settledKeys = new Set<string>();
+  const queryUids = Array.from(
+    new Set([currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
+  );
+  const expectedKeysCount = queryUids.length * 2 + (cleanEmail ? 2 : 0);
 
   const emit = () => {
     const merged = new Map<string, EscrowDeal>();
     buckets.forEach((b) => b.forEach((v, k) => merged.set(k, v)));
-    onDeals(Array.from(merged.values()).sort((a, b) => b.updatedAtMillis - a.updatedAtMillis));
+    onDeals(
+      Array.from(merged.values()).sort((a, b) => b.updatedAtMillis - a.updatedAtMillis),
+      { hydrated: settledKeys.size >= expectedKeysCount }
+    );
   };
 
   const attach = (key: string, qRef: ReturnType<typeof query>) => {
@@ -693,17 +753,17 @@ export function observeUserEscrowDeals(
         snap.docs.forEach((d) =>
           bucket.set(d.id, mapDocToDeal(d.id, d.data() as Record<string, unknown>))
         );
+        settledKeys.add(key);
         emit();
       },
       (err) => {
         console.warn(`escrowDeals observer (${key}) error:`, err);
+        settledKeys.add(key);
+        emit();
       }
     );
   };
 
-  const queryUids = Array.from(
-    new Set([currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
-  );
   const unsubs: Unsubscribe[] = queryUids.flatMap((qUid) => [
     attach(`buyerUid_${qUid}`, query(collection(db, 'escrowDeals'), where('buyerUid', '==', qUid), limit(25))),
     attach(`sellerUid_${qUid}`, query(collection(db, 'escrowDeals'), where('sellerUid', '==', qUid), limit(25))),
@@ -2090,20 +2150,25 @@ export function observeAllSellerReviews(
 export function observeUserNotifications(
   userUid: string | null | undefined,
   userEmail: string | null | undefined,
-  onNotifications: (notifications: AppNotification[]) => void
+  onNotifications: (notifications: AppNotification[], meta?: { hydrated: boolean }) => void
 ): Unsubscribe {
   if (
     !userUid ||
     !isCloudUserVerified(userUid) ||
     isCurrentAccountBlocked(userUid, userEmail || auth.currentUser?.email)
   ) {
-    onNotifications([]);
+    onNotifications([], { hydrated: true });
     return () => {};
   }
 
   const cleanEmail = (userEmail || auth.currentUser?.email || '').trim().toLowerCase();
   const byUid = new Map<string, AppNotification>();
   const byEmail = new Map<string, AppNotification>();
+  const queryUids = Array.from(
+    new Set([userUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
+  );
+  const expectedKeysCount = queryUids.length + (cleanEmail ? 1 : 0);
+  const settledKeys = new Set<string>();
 
   const mapNotif = (id: string, raw: Record<string, unknown>): AppNotification => {
     const tRaw = safeStr(raw.type, 'GENERAL').toUpperCase();
@@ -2129,21 +2194,23 @@ export function observeUserNotifications(
     byUid.forEach((v, k) => merged.set(k, v));
     byEmail.forEach((v, k) => merged.set(k, v));
     onNotifications(
-      Array.from(merged.values()).sort((a, b) => b.createdAtMillis - a.createdAtMillis).slice(0, 30)
+      Array.from(merged.values()).sort((a, b) => b.createdAtMillis - a.createdAtMillis).slice(0, 30),
+      { hydrated: settledKeys.size >= expectedKeysCount }
     );
   };
 
-  const queryUids = Array.from(
-    new Set([userUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
-  );
   const unsubs: Unsubscribe[] = queryUids.map((qUid) =>
     onSnapshot(
       query(collection(db, 'notifications'), where('userId', '==', qUid), limit(25)),
       (snap) => {
         snap.docs.forEach((d) => byUid.set(d.id, mapNotif(d.id, d.data() as Record<string, unknown>)));
+        settledKeys.add(`uid_${qUid}`);
         emit();
       },
-      () => {}
+      () => {
+        settledKeys.add(`uid_${qUid}`);
+        emit();
+      }
     )
   );
 
@@ -2156,9 +2223,13 @@ export function observeUserNotifications(
           snap.docs.forEach((d) =>
             byEmail.set(d.id, mapNotif(d.id, d.data() as Record<string, unknown>))
           );
+          settledKeys.add('email');
           emit();
         },
-        () => {}
+        () => {
+          settledKeys.add('email');
+          emit();
+        }
       )
     );
   }
@@ -2229,12 +2300,13 @@ export async function markAllNotificationsRead(userUid: string, userEmail?: stri
 
 export async function markDealNotificationsRead(dealId: string): Promise<void> {
   const uid = auth.currentUser?.uid;
-  if (!uid || !dealId || isCurrentAccountBlocked(uid, auth.currentUser?.email)) return;
+  const cleanEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+  if (!uid || !dealId || isCurrentAccountBlocked(uid, cleanEmail)) return;
   const canonUid = resolveActiveCanonicalUid(uid) || uid;
   const queryUids = Array.from(new Set([canonUid, uid]));
   try {
     const batch = writeBatch(db);
-    let any = false;
+    const queuedIds = new Set<string>();
     for (const qUid of queryUids) {
       const q = query(
         collection(db, 'notifications'),
@@ -2245,11 +2317,27 @@ export async function markDealNotificationsRead(dealId: string): Promise<void> {
       );
       const snap = await getDocs(q);
       snap.docs.forEach((d) => {
-        any = true;
+        if (queuedIds.has(d.id)) return;
+        queuedIds.add(d.id);
         batch.update(d.ref, { read: true });
       });
     }
-    if (!any) return;
+    if (cleanEmail) {
+      const qEmail = query(
+        collection(db, 'notifications'),
+        where('dealId', '==', dealId),
+        where('recipientEmail', '==', cleanEmail),
+        where('read', '==', false),
+        limit(25)
+      );
+      const snapEmail = await getDocs(qEmail);
+      snapEmail.docs.forEach((d) => {
+        if (queuedIds.has(d.id)) return;
+        queuedIds.add(d.id);
+        batch.update(d.ref, { read: true });
+      });
+    }
+    if (queuedIds.size === 0) return;
     await batch.commit();
   } catch {
     // non-fatal
@@ -2355,6 +2443,8 @@ function mapDocToInquiry(id: string, raw: Record<string, unknown>): ListingInqui
     lastMessageAtMillis: tsToMillis(raw.lastMessageAt ?? raw.updatedAt ?? raw.createdAt),
     createdAtMillis: tsToMillis(raw.createdAt),
     updatedAtMillis: tsToMillis(raw.updatedAt ?? raw.createdAt),
+    readAtByUid: parseUidTimestampMap(raw.readAtByUid),
+    clearedAtByUid: parseUidTimestampMap(raw.clearedAtByUid),
   };
 }
 
@@ -2364,7 +2454,7 @@ function mapDocToInquiry(id: string, raw: Record<string, unknown>): ListingInqui
 export function observeUserListingInquiries(
   currentUid: string | null | undefined,
   currentEmail: string | null | undefined,
-  onInquiries: (inquiries: ListingInquiry[]) => void,
+  onInquiries: (inquiries: ListingInquiry[], meta?: { hydrated: boolean }) => void,
   options?: { includeAllForAdmin?: boolean }
 ): Unsubscribe {
   if (
@@ -2372,18 +2462,25 @@ export function observeUserListingInquiries(
     !isCloudUserVerified(currentUid) ||
     isCurrentAccountBlocked(currentUid, currentEmail || auth.currentUser?.email)
   ) {
-    onInquiries([]);
+    onInquiries([], { hydrated: true });
     return () => {};
   }
 
   const cleanEmail = (currentEmail || auth.currentUser?.email || '').trim().toLowerCase();
   const buckets = new Map<string, Map<string, ListingInquiry>>();
+  const settledKeys = new Set<string>();
+  const queryUids = Array.from(
+    new Set([currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
+  );
+  const expectedKeysCount =
+    queryUids.length * 2 + (cleanEmail ? 1 : 0) + (options?.includeAllForAdmin ? 1 : 0);
 
   const emit = () => {
     const merged = new Map<string, ListingInquiry>();
     buckets.forEach((b) => b.forEach((v, k) => merged.set(k, v)));
     onInquiries(
-      Array.from(merged.values()).sort((a, b) => b.lastMessageAtMillis - a.lastMessageAtMillis)
+      Array.from(merged.values()).sort((a, b) => b.lastMessageAtMillis - a.lastMessageAtMillis),
+      { hydrated: settledKeys.size >= expectedKeysCount }
     );
   };
 
@@ -2397,17 +2494,17 @@ export function observeUserListingInquiries(
         snap.docs.forEach((d) =>
           bucket.set(d.id, mapDocToInquiry(d.id, d.data() as Record<string, unknown>))
         );
+        settledKeys.add(key);
         emit();
       },
       (err) => {
         console.warn(`listingInquiries observer (${key}) notice:`, err);
+        settledKeys.add(key);
+        emit();
       }
     );
   };
 
-  const queryUids = Array.from(
-    new Set([currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
-  );
   const unsubs: Unsubscribe[] = queryUids.flatMap((qUid) => [
     attach(
       `buyerUid_${qUid}`,
@@ -2446,6 +2543,56 @@ export function observeUserListingInquiries(
       }
     });
   };
+}
+
+export async function markInquiryReadInFirestore(
+  inquiryId: string,
+  upToMillis: number
+): Promise<void> {
+  const authUid = auth.currentUser?.uid;
+  if (!authUid || !inquiryId || isCurrentAccountBlocked(authUid, auth.currentUser?.email)) return;
+  if (!Number.isFinite(upToMillis) || upToMillis < 0) return;
+  try {
+    await updateDoc(doc(db, 'listingInquiries', inquiryId), {
+      [`readAtByUid.${authUid}`]: Math.floor(upToMillis),
+    });
+  } catch {
+    // Non-fatal (e.g., if user is Admin observer only or offline; local state still persists)
+  }
+}
+
+export async function clearInquiryChatForUser(
+  inquiryId: string,
+  clearCutoffMillis: number
+): Promise<void> {
+  const authUid = auth.currentUser?.uid;
+  if (!authUid || !inquiryId || isCurrentAccountBlocked(authUid, auth.currentUser?.email)) return;
+  if (!Number.isFinite(clearCutoffMillis) || clearCutoffMillis < 0) return;
+  const safeTs = Math.floor(clearCutoffMillis);
+  try {
+    await updateDoc(doc(db, 'listingInquiries', inquiryId), {
+      [`clearedAtByUid.${authUid}`]: safeTs,
+      [`readAtByUid.${authUid}`]: safeTs,
+    });
+  } catch {
+    // Non-fatal (e.g., offline or Admin observer; local clear map still applies)
+  }
+}
+
+export async function clearDealChatForUser(
+  dealId: string,
+  clearCutoffMillis: number
+): Promise<void> {
+  const authUid = auth.currentUser?.uid;
+  if (!authUid || !dealId || isCurrentAccountBlocked(authUid, auth.currentUser?.email)) return;
+  if (!Number.isFinite(clearCutoffMillis) || clearCutoffMillis < 0) return;
+  try {
+    await updateDoc(doc(db, 'escrowDeals', dealId), {
+      [`clearedAtByUid.${authUid}`]: Math.floor(clearCutoffMillis),
+    });
+  } catch {
+    // Non-fatal
+  }
 }
 
 export function observeListingInquiryMessages(

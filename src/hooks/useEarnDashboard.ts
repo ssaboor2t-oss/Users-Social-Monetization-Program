@@ -523,6 +523,11 @@ export function useEarnDashboard(params: {
   const organicMin200CampaignRef = useRef<boolean>(false);
   const organicMin200DepositRef = useRef<boolean>(false);
   const organicReferralUnlockRef = useRef<boolean>(false);
+  const liveTaskPendingRef = useRef<{ known: boolean; count: number; sumPKR: number }>({
+    known: false,
+    count: 0,
+    sumPKR: 0,
+  });
 
   const computeLiveBalancePkr = useCallback((): number => {
     const hasAcc = hasAccountSnapRef.current && accountHasBalFieldRef.current;
@@ -1429,7 +1434,10 @@ export function useEarnDashboard(params: {
           st === 'PENDING_VERIFICATION';
         if (isPending) {
           hasPendingSubmissions = true;
-          pendingSum += safeNum(raw.rewardPKR, 0.30);
+          pendingSum += safeNum(
+            raw.rewardPKR ?? raw.rewardAmountPKR ?? raw.rewardAmount ?? raw.liveEarnerRatePKR,
+            0.30
+          );
         }
         // Permanently lock all non-rejected submissions (pending, pending_verification, approved, under_review, completed, in_review, etc.)
         if ((tId || cId) && st !== 'REJECTED') {
@@ -1452,12 +1460,16 @@ export function useEarnDashboard(params: {
       if (lockedIds.length > 0) {
         mergeCompletedIds(lockedIds);
       }
-      if (subs.length > 0) {
-        setWalletState((current) => ({
-          ...current,
-          pendingEarningsPkr: hasPendingSubmissions ? roundPkr(pendingSum) : 0,
-        }));
-      }
+      const nextPendingSum = hasPendingSubmissions ? roundPkr(pendingSum) : 0;
+      liveTaskPendingRef.current = {
+        known: true,
+        count: hasPendingSubmissions ? 1 : 0,
+        sumPKR: nextPendingSum,
+      };
+      setWalletState((current) => ({
+        ...current,
+        pendingEarningsPkr: nextPendingSum,
+      }));
       if (statusByTaskId.size > 0) {
         setTasks((prev) =>
           prev.map((t) => {
@@ -1575,6 +1587,7 @@ export function useEarnDashboard(params: {
   // Smart Firebase Sync:
   // - Single stable onSnapshot lifecycle keyed only on userId + auth readiness (0 visibility/focus restarts)
   useEffect(() => {
+    liveTaskPendingRef.current = { known: false, count: 0, sumPKR: 0 };
     if (!userId || !fsService.isCloudUserVerified(userId)) {
       return;
     }
@@ -1699,7 +1712,11 @@ export function useEarnDashboard(params: {
             return {
               ...current,
               balancePkr: computeLiveBalancePkrRef.current(),
-              pendingEarningsPkr: fsWallet.pendingTasksCount === 0 ? 0 : fsWallet.pendingEarningsPKR,
+              pendingEarningsPkr: liveTaskPendingRef.current.known
+                ? liveTaskPendingRef.current.sumPKR
+                : fsWallet.pendingTasksCount === 0
+                  ? 0
+                  : fsWallet.pendingEarningsPKR,
               totalLifetimeEarnedPkr: fsWallet.totalEarnedPKR,
               completedTasksCount: fsWallet.approvedTasksCount,
               hasPurchasedMin200Package: unlocked,
@@ -1751,10 +1768,27 @@ export function useEarnDashboard(params: {
       );
 
       unsubs.push(
-        fsService.observeUserCompletedTaskIds(userId, currentEmail, (ids) => {
-          fetchedSubmissionsUidRef.current = userId;
-          mergeCompletedIdsRef.current(ids);
-        })
+        fsService.observeUserCompletedTaskIds(
+          userId,
+          currentEmail,
+          (ids) => {
+            fetchedSubmissionsUidRef.current = userId;
+            mergeCompletedIdsRef.current(ids);
+          },
+          (pendingSummary) => {
+            const safePendingSum = roundPkr(Math.max(0, pendingSummary.pendingSumPKR));
+            liveTaskPendingRef.current = {
+              known: true,
+              count: pendingSummary.pendingCount,
+              sumPKR: safePendingSum,
+            };
+            setWalletState((current) =>
+              current.pendingEarningsPkr === safePendingSum
+                ? current
+                : { ...current, pendingEarningsPkr: safePendingSum }
+            );
+          }
+        )
       );
     }
 
@@ -2069,8 +2103,9 @@ export function useEarnDashboard(params: {
             return {
               ...current,
               balancePkr: nextBal,
-              pendingEarningsPkr:
-                wDto?.pendingTasksCount === 0
+              pendingEarningsPkr: liveTaskPendingRef.current.known
+                ? liveTaskPendingRef.current.sumPKR
+                : wDto?.pendingTasksCount === 0
                   ? 0
                   : wDto?.pendingEarningsPKR !== undefined
                     ? safeNum(wDto.pendingEarningsPKR, current.pendingEarningsPkr)
@@ -2715,6 +2750,13 @@ export function useEarnDashboard(params: {
               : { pendingEarningsDeltaPKR: creditedReward, pendingTasksDelta: 1 }),
             deviceId,
           });
+        }
+        if (!isAutoApprovedNow) {
+          liveTaskPendingRef.current = {
+            known: true,
+            count: liveTaskPendingRef.current.count + 1,
+            sumPKR: roundPkr((liveTaskPendingRef.current.known ? liveTaskPendingRef.current.sumPKR : current.pendingEarningsPkr) + creditedReward),
+          };
         }
         return {
           ...current,
