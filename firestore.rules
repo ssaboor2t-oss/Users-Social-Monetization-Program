@@ -339,6 +339,15 @@ service cloud.firestore {
             || get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.status == 'DELIVERED')
         && getAfter(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.status == 'COMPLETED'
         && getAfter(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.settled == true
+        && (
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('referrerUid', '') == targetDocId
+                || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('referredByUid', '') == targetDocId))
+          || (exists(/databases/$(database)/documents/userWallets/$(request.auth.uid))
+            && (get(/databases/$(database)/documents/userWallets/$(request.auth.uid)).data.get('referrerUid', '') == targetDocId
+                || get(/databases/$(database)/documents/userWallets/$(request.auth.uid)).data.get('referredByUid', '') == targetDocId))
+          || get(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.get('buyerReferrerUid', '') == targetDocId
+        )
         && getAfter(/databases/$(database)/documents/escrowDeals/$(request.resource.data.lastEscrowDealId)).data.buyerReferrerUid == targetDocId
         && nonNegNum(request.resource.data.balancePKR)
         && request.resource.data.balancePKR <= (resource.data.get('balancePKR', 0)
@@ -361,6 +370,32 @@ service cloud.firestore {
                     + 0.01)));
     }
 
+    function isWithinPlusOneCount(fieldName) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([fieldName])
+        || (nonNegNum(request.resource.data[fieldName])
+            && request.resource.data[fieldName] >= resource.data.get(fieldName, 0)
+            && request.resource.data[fieldName] <= resource.data.get(fieldName, 0) + 1);
+    }
+
+    function isVerifiedReferralCountOnlyIncrement(targetDocId) {
+      return isSignedIn()
+        && targetDocId != request.auth.uid
+        && !exists(/databases/$(database)/documents/referrals/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == targetDocId
+        && getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referredUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'referralCount',
+          'referredUsersCount',
+          'totalReferralsCount',
+          'updatedAt'
+        ])
+        && isWithinPlusOneCount('referralCount')
+        && isWithinPlusOneCount('referredUsersCount')
+        && isWithinPlusOneCount('totalReferralsCount')
+        && noSelfBalanceInflation();
+    }
+
     // Strict check: allow referee to credit referrer with signup bonus (Rs. 10, max 25 PKR) atomically once on creating referrals/{auth.uid}
     function isVerifiedReferralSignupBonusCredit(targetDocId) {
       return isSignedIn()
@@ -378,6 +413,9 @@ service cloud.firestore {
           'totalEarnedPKR',
           'updatedAt'
         ])
+        && isWithinPlusOneCount('referralCount')
+        && isWithinPlusOneCount('referredUsersCount')
+        && isWithinPlusOneCount('totalReferralsCount')
         && nonNegNum(request.resource.data.balancePKR)
         && request.resource.data.balancePKR <= resource.data.get('balancePKR', 0) + 25.01
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['referralBonusEarnedPKR'])
@@ -407,22 +445,33 @@ service cloud.firestore {
         && request.resource.data.returnVoucherBalancePKR <= resource.data.get('returnVoucherBalancePKR', 0) + 50000;
     }
 
-    // Self balance update: users may NEVER increase their own balancePKR, walletBalance, or returnVoucherBalancePKR
+    function noSelfFieldIncrease(fieldName) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([fieldName])
+        || (nonNegNum(request.resource.data[fieldName])
+            && request.resource.data[fieldName] <= resource.data.get(fieldName, 0));
+    }
+
+    function noSelfFieldChange(fieldName) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([fieldName])
+        || request.resource.data[fieldName] == resource.data.get(fieldName, 0);
+    }
+
+    // Self balance update: users may NEVER increase any primary or mirror balance/referral fields
     function noSelfBalanceInflation() {
-      return (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['balancePKR'])
-              || (nonNegNum(request.resource.data.balancePKR)
-                  && request.resource.data.balancePKR <= resource.data.get('balancePKR', 0)))
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['walletBalance'])
-              || (nonNegNum(request.resource.data.walletBalance)
-                  && request.resource.data.walletBalance <= resource.data.get('walletBalance', 0)))
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['returnVoucherBalancePKR'])
-              || (nonNegNum(request.resource.data.returnVoucherBalancePKR)
-                  && request.resource.data.returnVoucherBalancePKR <= resource.data.get('returnVoucherBalancePKR', 0)))
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['pendingBalancePKR'])
-              || (nonNegNum(request.resource.data.pendingBalancePKR)
-                  && request.resource.data.pendingBalancePKR <= resource.data.get('pendingBalancePKR', 0)))
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['totalEarnedPKR'])
-              || request.resource.data.totalEarnedPKR == resource.data.get('totalEarnedPKR', 0));
+      return noSelfFieldIncrease('balancePKR')
+        && noSelfFieldIncrease('walletBalance')
+        && noSelfFieldIncrease('walletBalancePKR')
+        && noSelfFieldIncrease('availableBalancePKR')
+        && noSelfFieldIncrease('balance')
+        && noSelfFieldIncrease('balancePkr')
+        && noSelfFieldIncrease('availableBalance')
+        && noSelfFieldIncrease('currentBalance')
+        && noSelfFieldIncrease('returnVoucherBalancePKR')
+        && noSelfFieldIncrease('pendingBalancePKR')
+        && noSelfFieldChange('totalEarnedPKR')
+        && noSelfFieldChange('referralBonusEarnedPKR')
+        && noSelfFieldChange('referralCommissionPKR')
+        && noSelfFieldChange('referralCommissionEarnedPKR');
     }
 
     function emailFieldUnchangedOrInitial(fieldName) {
@@ -438,6 +487,11 @@ service cloud.firestore {
         'role',
         'isAdmin',
         'isOwner',
+        'isPartner',
+        'isStaff',
+        'isSuperAdmin',
+        'superAdmin',
+        'isVerifiedAdmin',
         'isSuspended',
         'isBanned',
         'isBlocked',
@@ -457,6 +511,8 @@ service cloud.firestore {
         'goldenCardTier',
         'goldenCardDiscountPct',
         'goldenCardShoppingLimitPKR',
+        'goldenCardUsedShoppingPKR',
+        'hasPurchasedMin200Package',
         'referredUsersCount',
         'referredBuyersCount',
         'referralEarningsPKR',
@@ -466,6 +522,34 @@ service cloud.firestore {
       && emailFieldUnchangedOrInitial('email')
       && emailFieldUnchangedOrInitial('userEmail')
       && emailFieldUnchangedOrInitial('emailLower');
+    }
+
+    function initialMirrorZeroFieldsOk() {
+      return request.resource.data.get('walletBalancePKR', 0) == 0
+        && request.resource.data.get('availableBalancePKR', 0) == 0
+        && request.resource.data.get('balance', 0) == 0
+        && request.resource.data.get('balancePkr', 0) == 0
+        && request.resource.data.get('availableBalance', 0) == 0
+        && request.resource.data.get('currentBalance', 0) == 0
+        && request.resource.data.get('referralBonusEarnedPKR', 0) == 0
+        && request.resource.data.get('referralCommissionPKR', 0) == 0
+        && request.resource.data.get('referralCommissionEarnedPKR', 0) == 0;
+    }
+
+    function initialPrivilegedFieldsZeroOk() {
+      return request.resource.data.get('role', 'user') == 'user'
+        && request.resource.data.get('isAdmin', false) == false
+        && request.resource.data.get('isOwner', false) == false
+        && request.resource.data.get('isPartner', false) == false
+        && request.resource.data.get('isStaff', false) == false
+        && request.resource.data.get('isSuperAdmin', false) == false
+        && request.resource.data.get('superAdmin', false) == false
+        && request.resource.data.get('isVerifiedAdmin', false) == false
+        && request.resource.data.get('goldenCardTier', 'NONE') in ['NONE', '']
+        && request.resource.data.get('goldenCardDiscountPct', 0) == 0
+        && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0
+        && request.resource.data.get('goldenCardUsedShoppingPKR', 0) == 0
+        && request.resource.data.get('hasPurchasedMin200Package', false) == false;
     }
 
     function withinAutoDelta(newVal, oldVal, maxDelta) {
@@ -628,7 +712,8 @@ service cloud.firestore {
       return nonNegNum(request.resource.data.get('balancePKR', -1))
         && nonNegNum(request.resource.data.get('walletBalance', -1))
         && request.resource.data.balancePKR <= maxPreBal - w.amountPKR + 0.02
-        && request.resource.data.walletBalance <= maxPreBal - w.amountPKR + 0.02;
+        && request.resource.data.walletBalance <= maxPreBal - w.amountPKR + 0.02
+        && initialMirrorZeroFieldsOk();
     }
 
     function checkWithdrawalDeductionCreatePayload(targetDocId, w) {
@@ -677,12 +762,8 @@ service cloud.firestore {
 
     function isVerifiedWithdrawalDeductionCreate(targetDocId) {
       return isSignedIn()
-        && request.resource.data.get('role', 'user') == 'user'
-        && request.resource.data.get('isAdmin', false) == false
-        && request.resource.data.get('isOwner', false) == false
+        && initialPrivilegedFieldsZeroOk()
         && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
-        && request.resource.data.get('goldenCardDiscountPct', 0) == 0
-        && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0
         && request.resource.data.get('pendingBalancePKR', 0) == 0
         && request.resource.data.get('totalEarnedPKR', 0) == 0
         && 'lastWithdrawalId' in request.resource.data
@@ -795,11 +876,9 @@ service cloud.firestore {
         || (isSignedIn() && (resource.data.get('referrerUid', '') == request.auth.uid || resource.data.get('referredByUid', '') == request.auth.uid));
       allow list: if isAdmin() || isOwnOrReferredForList(userId, resource.data);
       allow create: if (isSelfDocId(userId)
-        && request.resource.data.get('role', 'user') == 'user'
-        && request.resource.data.get('isAdmin', false) == false
+        && initialPrivilegedFieldsZeroOk()
+        && initialMirrorZeroFieldsOk()
         && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
-        && request.resource.data.get('goldenCardDiscountPct', 0) == 0
-        && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0
         && (
           (request.resource.data.get('balancePKR', 0) == 0
             && request.resource.data.get('walletBalance', 0) == 0)
@@ -824,9 +903,7 @@ service cloud.firestore {
           && isShadowUnblockedForMerge(resource.data)
           && noPrivilegeEscalation()
           && noSelfBalanceInflation())
-        || (isSignedIn()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
-          && noSelfBalanceInflation())
+        || isVerifiedReferralCountOnlyIncrement(userId)
         || isBuyerSettlingEscrowCredit(userId)
         || isVerifiedReferralSignupBonusCredit(userId)
         || isVerifiedAutoTaskRewardCredit(userId)
@@ -841,11 +918,9 @@ service cloud.firestore {
         || (isSignedIn() && (resource.data.get('referrerUid', '') == request.auth.uid || resource.data.get('referredByUid', '') == request.auth.uid));
       allow list: if isAdmin() || isOwnOrReferredForList(accountId, resource.data);
       allow create: if (isSelfDocId(accountId)
-        && request.resource.data.get('role', 'user') == 'user'
-        && request.resource.data.get('isAdmin', false) == false
+        && initialPrivilegedFieldsZeroOk()
+        && initialMirrorZeroFieldsOk()
         && request.resource.data.get('returnVoucherBalancePKR', 0) == 0
-        && request.resource.data.get('goldenCardDiscountPct', 0) == 0
-        && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0
         && (
           (request.resource.data.get('balancePKR', 0) == 0
             && request.resource.data.get('walletBalance', 0) == 0)
@@ -870,9 +945,7 @@ service cloud.firestore {
           && isShadowUnblockedForMerge(resource.data)
           && noPrivilegeEscalation()
           && noSelfBalanceInflation())
-        || (isSignedIn()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
-          && noSelfBalanceInflation())
+        || isVerifiedReferralCountOnlyIncrement(accountId)
         || isBuyerSettlingEscrowCredit(accountId)
         || isVerifiedReferralSignupBonusCredit(accountId)
         || isVerifiedAutoTaskRewardCredit(accountId)
@@ -888,6 +961,8 @@ service cloud.firestore {
       allow get: if isAdmin() || isOwnLinkedWalletDoc(uid, resource.data);
       allow list: if isAdmin() || isOwnWalletForList(uid, resource.data);
       allow create: if (isSelfDocId(uid)
+        && initialPrivilegedFieldsZeroOk()
+        && initialMirrorZeroFieldsOk()
         && request.resource.data.get('pendingBalancePKR', 0) == 0
         && request.resource.data.get('totalEarnedPKR', 0) == 0
         && (
@@ -913,9 +988,7 @@ service cloud.firestore {
         || (isOwnLinkedWalletDoc(uid, resource.data)
           && noPrivilegeEscalation()
           && noSelfBalanceInflation())
-        || (isSignedIn()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralCount', 'referredUsersCount', 'totalReferralsCount', 'updatedAt'])
-          && noSelfBalanceInflation())
+        || isVerifiedReferralCountOnlyIncrement(uid)
         || isBuyerSettlingEscrowCredit(uid)
         || isBuyerSettlingEscrowReferralCredit(uid)
         || isVerifiedReferralSignupBonusCredit(uid)
@@ -931,6 +1004,8 @@ service cloud.firestore {
       allow get: if isAdmin() || isOwnLinkedWalletDoc(uid, resource.data);
       allow list: if isAdmin() || isOwnWalletForList(uid, resource.data);
       allow create: if isSelfDocId(uid)
+        && initialPrivilegedFieldsZeroOk()
+        && initialMirrorZeroFieldsOk()
         && request.resource.data.get('pendingBalancePKR', 0) == 0
         && request.resource.data.get('totalEarnedPKR', 0) == 0
         && (
@@ -1180,41 +1255,15 @@ service cloud.firestore {
         && (request.resource.data.referredUid == request.auth.uid
             || request.resource.data.refereeUid == request.auth.uid)
         && request.resource.data.referrerUid != request.auth.uid;
-      allow update: if isSignedIn()
-        && (resource.data.referredUid == request.auth.uid
-            || resource.data.refereeUid == request.auth.uid
-            || resource.data.referrerUid == request.auth.uid)
-        && request.resource.data.get('referrerUid', '') == resource.data.get('referrerUid', '')
-        && request.resource.data.get('referredUid', '') == resource.data.get('referredUid', '')
-        && request.resource.data.get('refereeUid', '') == resource.data.get('refereeUid', '')
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status',
-          'isActive',
-          'qualified',
-          'qualifiedAt',
-          'approvedTasksCount',
-          'completedTasksCount',
-          'firstPurchaseCompleted',
-          'firstPurchaseAmountPKR',
-          'signupBonusPKR',
-          'commissionEarned',
-          'referralBonusEarnedPKR',
-          'lastEscrowDealId',
-          'updatedAt'
-        ]);
+      allow update: if false;
       allow delete: if isAdmin();
     }
 
     // =========================================================================
-    // OTP VERIFICATION CODES
+    // OTP VERIFICATION CODES (Legacy OTP disabled — Admin-only access)
     // =========================================================================
     match /otp_codes/{otpId} {
       allow read, write: if isAdmin();
-      allow get: if isSignedIn() && (resource.data.uid == request.auth.uid || resource.data.email == authEmail());
-      allow list: if false;
-      allow create, update: if isSignedIn()
-        && (request.resource.data.uid == request.auth.uid || request.resource.data.email == authEmail());
-      allow delete: if isSignedIn() && (resource.data.uid == request.auth.uid || resource.data.email == authEmail());
     }
 
     // =========================================================================
@@ -1318,6 +1367,13 @@ service cloud.firestore {
         allow read, write: if isAdmin();
         allow get, list: if isSignedIn();
         allow create: if isSignedIn()
+          && exists(/databases/$(database)/documents/auctions/$(auctionId))
+          && (
+            !(get(/databases/$(database)/documents/auctions/$(auctionId)).data.get('status', '') is string)
+            || !(get(/databases/$(database)/documents/auctions/$(auctionId)).data.get('status', '').upper() in [
+              'ENDED', 'CLOSED', 'COMPLETED', 'SETTLED', 'CANCELLED', 'CANCELED', 'UPCOMING', 'SCHEDULED'
+            ])
+          )
           && (request.resource.data.userId == request.auth.uid
               || request.resource.data.uid == request.auth.uid)
           && (!('bidderUid' in request.resource.data) || request.resource.data.bidderUid == request.auth.uid)
@@ -1329,7 +1385,9 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
           && request.resource.data.status in ['WON', 'LOST_REFUNDED_VOUCHER', 'CANCELLED', 'ACTIVE']
           && (
-            request.resource.data.status == 'ACTIVE'
+            (request.resource.data.status == 'ACTIVE'
+              && resource.data.get('status', 'ACTIVE') == 'ACTIVE'
+              && (resource.data.get('userId', '') == request.auth.uid || resource.data.get('uid', '') == request.auth.uid))
             || (request.resource.data.status == 'CANCELLED' && (resource.data.get('userId', '') == request.auth.uid || resource.data.get('uid', '') == request.auth.uid))
             || (exists(/databases/$(database)/documents/auctions/$(auctionId))
                 && (get(/databases/$(database)/documents/auctions/$(auctionId)).data.get('status', '') in ['ENDED', 'ended', 'CLOSED', 'closed', 'COMPLETED', 'completed', 'SETTLED', 'settled']
@@ -1448,6 +1506,12 @@ service cloud.firestore {
         && nonEmptyStr(request.resource.data.auctionId, 1, 128)
         && exists(/databases/$(database)/documents/auctions/$(request.resource.data.auctionId))
         && (
+          !(get(/databases/$(database)/documents/auctions/$(request.resource.data.auctionId)).data.get('status', '') is string)
+          || !(get(/databases/$(database)/documents/auctions/$(request.resource.data.auctionId)).data.get('status', '').upper() in [
+            'ENDED', 'CLOSED', 'COMPLETED', 'SETTLED', 'CANCELLED', 'CANCELED', 'UPCOMING', 'SCHEDULED'
+          ])
+        )
+        && (
           ('bidAmount' in request.resource.data
             && request.resource.data.bidAmount is int
             && request.resource.data.bidAmount >= 1
@@ -1461,7 +1525,9 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
         && request.resource.data.status in ['WON', 'LOST_REFUNDED_VOUCHER', 'CANCELLED', 'ACTIVE']
         && (
-          request.resource.data.status == 'ACTIVE'
+          (request.resource.data.status == 'ACTIVE'
+            && resource.data.get('status', 'ACTIVE') == 'ACTIVE'
+            && resource.data.get('userId', '') == request.auth.uid)
           || (request.resource.data.status == 'CANCELLED' && resource.data.get('userId', '') == request.auth.uid)
           || (resource.data.get('auctionId', '') is string
               && exists(/databases/$(database)/documents/auctions/$(resource.data.auctionId))
@@ -1724,6 +1790,11 @@ service cloud.firestore {
         && (!('paymentProofUrl' in request.resource.data) || safeStr(request.resource.data.paymentProofUrl, 750000))
         && (!('buyerId' in request.resource.data) || request.resource.data.buyerId == '' || request.resource.data.buyerId == request.resource.data.get('buyerUid', ''))
         && (!('sellerId' in request.resource.data) || request.resource.data.sellerId == '' || request.resource.data.sellerId == request.resource.data.get('sellerUid', ''))
+        && (!('goldenCardDiscountAppliedPKR' in request.resource.data)
+            || (nonNegNum(request.resource.data.goldenCardDiscountAppliedPKR)
+                && (!('buyerFeePKR' in request.resource.data) || request.resource.data.goldenCardDiscountAppliedPKR <= request.resource.data.buyerFeePKR + 0.01)))
+        && (!('goldenCardTierUsed' in request.resource.data)
+            || request.resource.data.goldenCardTierUsed in ['tier_5', 'tier_8'])
         && (
           // Path A: Buyer creates and pays into Escrow
           (request.resource.data.buyerUid == request.auth.uid
@@ -1951,6 +2022,8 @@ service cloud.firestore {
         && safeStr(request.resource.data.comment, 500)
         && safeStr(request.resource.data.buyerName, 120)
         && safeStr(request.resource.data.sellerUid, 128)
+        && (get(/databases/$(database)/documents/escrowDeals/$(dealId)).data.get('sellerUid', '') == ''
+            || request.resource.data.get('sellerUid', '') == get(/databases/$(database)/documents/escrowDeals/$(dealId)).data.get('sellerUid', ''))
         && (isValidEmailStr(request.resource.data.sellerEmail) || nonEmptyStr(request.resource.data.sellerUid, 6, 128));
       allow update, delete: if false;
     }

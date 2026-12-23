@@ -39,8 +39,10 @@ import {
   computeGoldenCardStatus,
   DAILY_LIMIT_GROUP_META,
   DailyLimitGroup,
+  DEFAULT_GOLDEN_CARD_CONFIG,
   EarningTask,
   getQualifiedBuyersCount,
+  GoldenCardConfig,
   isWalletWithdrawUnlocked,
   MASTER_MIN_WITHDRAWAL_PKR,
   PAYMENT_METHOD_META,
@@ -140,6 +142,7 @@ interface EarnDashboardProps {
   adminAuctionRefPercent?: number;
   normalEscrowRefPercent?: number;
   adminEscrowRefPercent?: number;
+  goldenCardConfig?: GoldenCardConfig;
   onInitiateWithdrawal: (
     amount: number,
     method: PaymentMethod,
@@ -300,6 +303,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
   adminAuctionRefPercent = 15,
   normalEscrowRefPercent = 0,
   adminEscrowRefPercent = 5,
+  goldenCardConfig = DEFAULT_GOLDEN_CARD_CONFIG,
   onInitiateWithdrawal,
   onNavigateToPromote,
   onNotify,
@@ -320,17 +324,20 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
 
   const goldenCardStatus = useMemo(
     () =>
-      computeGoldenCardStatus({
-        referredUsersCount:
-          walletState.referralStatus.referredUsersCount ??
-          walletState.referralStatus.totalInvited,
-        referredBuyersCount: walletState.referralStatus.referredBuyersCount ?? 0,
-        goldenCardTier: walletState.referralStatus.goldenCardTier,
-        goldenCardDiscountPct: walletState.referralStatus.goldenCardDiscountPct,
-        goldenCardShoppingLimitPKR: walletState.referralStatus.goldenCardShoppingLimitPKR,
-        goldenCardUsedShoppingPKR: walletState.referralStatus.goldenCardUsedShoppingPKR,
-      }),
-    [walletState.referralStatus]
+      computeGoldenCardStatus(
+        {
+          referredUsersCount:
+            walletState.referralStatus.referredUsersCount ??
+            walletState.referralStatus.totalInvited,
+          referredBuyersCount: walletState.referralStatus.referredBuyersCount ?? 0,
+          goldenCardTier: walletState.referralStatus.goldenCardTier,
+          goldenCardDiscountPct: walletState.referralStatus.goldenCardDiscountPct,
+          goldenCardShoppingLimitPKR: walletState.referralStatus.goldenCardShoppingLimitPKR,
+          goldenCardUsedShoppingPKR: walletState.referralStatus.goldenCardUsedShoppingPKR,
+        },
+        goldenCardConfig
+      ),
+    [walletState.referralStatus, goldenCardConfig]
   );
 
   const filteredTasks = useMemo(() => {
@@ -813,7 +820,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
               },
               {
                 title: 'VIP Golden Card Unlock',
-                detail: '50 Users + 10 Buyers par 5% OFF (Rs. 50,000 tak) aur 100 Users + 30 Buyers par 8% OFF (Rs. 100,000 tak).',
+                detail: `${goldenCardConfig.tier5MinReferredUsers} Users + ${goldenCardConfig.tier5MinReferredBuyers} Buyers par ${goldenCardConfig.tier5DiscountPercent}% OFF (Rs. ${Math.round(goldenCardConfig.tier5ShoppingLimitPKR).toLocaleString()} tak) aur ${goldenCardConfig.tier8MinReferredUsers} Users + ${goldenCardConfig.tier8MinReferredBuyers} Buyers par ${goldenCardConfig.tier8DiscountPercent}% OFF (Rs. ${Math.round(goldenCardConfig.tier8ShoppingLimitPKR).toLocaleString()} tak)${goldenCardConfig.enabled ? '.' : ' — filhal Admin settings se paused hai.'}`,
               },
             ]}
             tip="Sirf wohi buyers count hote hain jinka kam az kam 1 paid order Admin approve kar chuka ho."
@@ -821,6 +828,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
 
           <VipGoldenCard
             status={goldenCardStatus}
+            config={goldenCardConfig}
             referralCode={referralCode}
             onUseDiscount={onNavigateToPromote}
           />

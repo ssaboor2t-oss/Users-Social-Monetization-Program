@@ -45,6 +45,7 @@ import {
   EscrowDealStatus,
   EscrowPaymentSource,
   formatEscrowDeliveryTimeLabel,
+  GoldenCardTierKey,
   ListingInquiry,
   ListingInquiryMessage,
   MarketplaceListing,
@@ -764,6 +765,8 @@ export async function createEscrowDeal(params: {
   senderAccountTitle: string;
   senderAccountNumber: string;
   paymentProofImage?: string;
+  goldenCardDiscountAppliedPKR?: number;
+  goldenCardTierUsed?: GoldenCardTierKey;
 }): Promise<string> {
   const buyerUid = requireAuthUid();
   const buyerCanonicalUid = requireSignedInUid();
@@ -841,6 +844,19 @@ export async function createEscrowDeal(params: {
   if (breakdown.askingPricePKR < 100) {
     throw new Error('Minimum escrow deal amount is Rs. 100 PKR.');
   }
+  const requestedGoldenDiscount = Math.max(
+    0,
+    Math.round((Number(params.goldenCardDiscountAppliedPKR) || 0) * 100) / 100
+  );
+  // Clamp to buyerFeePKR so totalBuyerPaidPKR always remains >= askingPricePKR (seller payout protected & firestore.rules compliant)
+  const appliedGoldenDiscount =
+    params.goldenCardTierUsed && requestedGoldenDiscount > 0
+      ? Math.min(breakdown.buyerFeePKR, requestedGoldenDiscount)
+      : 0;
+  const effectiveTotalBuyerPaidPKR = Math.max(
+    breakdown.askingPricePKR,
+    Math.round((breakdown.totalBuyerPaidPKR - appliedGoldenDiscount) * 100) / 100
+  );
 
   const isPhysicalItem = Boolean(params.isPhysical);
   const cleanCity = (params.buyerCity || '').trim().slice(0, 80);
@@ -886,7 +902,7 @@ export async function createEscrowDeal(params: {
       refId: dealId,
       userId: buyerUid,
       userEmail: cleanBuyerEmail,
-      amountPKR: breakdown.totalBuyerPaidPKR,
+      amountPKR: effectiveTotalBuyerPaidPKR,
       paymentMethod: params.paymentMethod.trim().slice(0, 80),
       createdAt: serverTimestamp(),
     });
@@ -928,13 +944,13 @@ export async function createEscrowDeal(params: {
 
     const maxBal = resolveAuthoritativeBalanceFromDocs(existingDocsData).balancePKR;
 
-    if (existingDocsData.length === 0 || maxBal + 0.01 < breakdown.totalBuyerPaidPKR) {
+    if (existingDocsData.length === 0 || maxBal + 0.01 < effectiveTotalBuyerPaidPKR) {
       throw new Error(
-        `Insufficient wallet balance. Need Rs. ${breakdown.totalBuyerPaidPKR.toFixed(2)} (includes 5% buyer escrow fee).`
+        `Insufficient wallet balance. Need Rs. ${effectiveTotalBuyerPaidPKR.toFixed(2)}.`
       );
     }
 
-    const nextBal = Math.max(0, Math.round((maxBal - breakdown.totalBuyerPaidPKR) * 100) / 100);
+    const nextBal = Math.max(0, Math.round((maxBal - effectiveTotalBuyerPaidPKR) * 100) / 100);
 
     snaps.forEach((s, idx) => {
       if (s.status === 'fulfilled' && s.value.exists()) {
@@ -974,10 +990,19 @@ export async function createEscrowDeal(params: {
     sellerFeePercent: breakdown.sellerFeePct,
     buyerFeePKR: breakdown.buyerFeePKR,
     sellerFeePKR: breakdown.sellerFeePKR,
-    totalBuyerPaidPKR: breakdown.totalBuyerPaidPKR,
-    totalBuyerPayablePKR: breakdown.totalBuyerPaidPKR,
+    totalBuyerPaidPKR: effectiveTotalBuyerPaidPKR,
+    totalBuyerPayablePKR: effectiveTotalBuyerPaidPKR,
     sellerNetPayoutPKR: breakdown.sellerNetPayoutPKR,
-    adminCommissionPKR: breakdown.adminCommissionPKR,
+    adminCommissionPKR: Math.max(
+      0,
+      Math.round((breakdown.adminCommissionPKR - appliedGoldenDiscount) * 100) / 100
+    ),
+    ...(appliedGoldenDiscount > 0 && params.goldenCardTierUsed
+      ? {
+          goldenCardDiscountAppliedPKR: appliedGoldenDiscount,
+          goldenCardTierUsed: params.goldenCardTierUsed,
+        }
+      : {}),
     initiatedBy: 'buyer',
     paymentSource: params.paymentSource,
     paymentMethod: isWalletPay

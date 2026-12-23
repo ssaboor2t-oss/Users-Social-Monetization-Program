@@ -122,10 +122,12 @@ export const NativeAppDownloads: React.FC<NativeAppDownloadsProps> = ({
       type === 'android'
         ? releaseLinks.latestApkVersion || releaseLinks.version || APP_VERSION
         : releaseLinks.latestExeVersion || releaseLinks.version || APP_VERSION;
-    const url =
+    const rawUrl =
       type === 'android'
         ? resolveDownloadUrl(releaseLinks.androidApkUrl, FALLBACK_ANDROID_APK_URL, ver)
         : resolveDownloadUrl(releaseLinks.windowsExeUrl, FALLBACK_WINDOWS_EXE_URL, ver);
+    const fallbackUrl = type === 'android' ? FALLBACK_ANDROID_APK_URL : FALLBACK_WINDOWS_EXE_URL;
+    const url = normalizeExternalUrl(rawUrl) || fallbackUrl;
 
     if (type === 'android' && isAndroidNativeOrWebView()) {
       setApkDownloadUrl(url);

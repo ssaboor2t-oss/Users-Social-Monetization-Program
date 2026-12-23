@@ -34,6 +34,8 @@ import {
 import {
   AppNotification,
   calculateEscrowBreakdown,
+  calculateGoldenCardDiscount,
+  DEFAULT_GOLDEN_CARD_CONFIG,
   ESCROW_CATEGORY_META,
   ESCROW_DELIVERY_TIME_OPTIONS,
   EscrowCategory,
@@ -42,6 +44,8 @@ import {
   EscrowDealStatus,
   EscrowPaymentSource,
   formatEscrowDeliveryTimeLabel,
+  GoldenCardConfig,
+  GoldenCardStatus,
   ListingInquiry,
   ListingInquiryMessage,
   LOCKED_OFFICIAL_GATEWAYS,
@@ -99,6 +103,8 @@ export interface EscrowMarketplaceScreenProps {
   gateways?: OfficialGateway[];
   buyerFeePct?: number;
   sellerFeePct?: number;
+  goldenCardStatus?: GoldenCardStatus | null;
+  goldenCardConfig?: GoldenCardConfig;
   currentUserRoleBadge?: UserRoleBadgeInfo;
   sharedListings?: MarketplaceListing[];
   sharedDeals?: EscrowDeal[];
@@ -459,6 +465,8 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
   gateways,
   buyerFeePct = 5,
   sellerFeePct = 5,
+  goldenCardStatus = null,
+  goldenCardConfig = DEFAULT_GOLDEN_CARD_CONFIG,
   currentUserRoleBadge,
   sharedListings,
   sharedDeals,
@@ -1879,6 +1887,8 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
           gateways={activeGateways}
           buyerFeePct={buyerFeePct}
           sellerFeePct={sellerFeePct}
+          goldenCardStatus={goldenCardStatus}
+          goldenCardConfig={goldenCardConfig}
           presenceMap={presenceMap}
           onClose={() => {
             setShowDirectDeal(false);
@@ -2498,6 +2508,8 @@ const EscrowDealPaymentModal: React.FC<{
   gateways: OfficialGateway[];
   buyerFeePct: number;
   sellerFeePct: number;
+  goldenCardStatus?: GoldenCardStatus | null;
+  goldenCardConfig?: GoldenCardConfig;
   presenceMap: Record<string, UserPresenceInfo>;
   onClose: () => void;
   onCreated: (dealId: string, outcome: 'BANK_VERIFYING' | 'WALLET_HELD' | 'SELLER_REQUEST') => void;
@@ -2512,6 +2524,8 @@ const EscrowDealPaymentModal: React.FC<{
   gateways,
   buyerFeePct,
   sellerFeePct,
+  goldenCardStatus = null,
+  goldenCardConfig = DEFAULT_GOLDEN_CARD_CONFIG,
   presenceMap,
   onClose,
   onCreated,
@@ -2626,10 +2640,28 @@ const EscrowDealPaymentModal: React.FC<{
     awaitingDeal?.buyerFeePct ?? buyerFeePct,
     awaitingDeal?.sellerFeePct ?? sellerFeePct
   );
+  const rawGoldenEscrowDiscount =
+    isBuyerPayingNow && mode !== 'COMPLETE_REQUEST'
+      ? calculateGoldenCardDiscount(
+          breakdown.totalBuyerPaidPKR,
+          goldenCardStatus,
+          goldenCardConfig,
+          'escrow'
+        )
+      : null;
+  // Clamp escrow Golden Card discount to buyerFeePKR so seller net payout & totalBuyerPaidPKR >= askingPricePKR remain guaranteed
+  const appliedGoldenEscrowDiscountPKR =
+    rawGoldenEscrowDiscount && rawGoldenEscrowDiscount.discountPKR > 0 && rawGoldenEscrowDiscount.tierUsed
+      ? Math.min(breakdown.buyerFeePKR, rawGoldenEscrowDiscount.discountPKR)
+      : 0;
+  const effectiveBuyerPayablePKR = Math.max(
+    breakdown.askingPricePKR,
+    Math.round((breakdown.totalBuyerPaidPKR - appliedGoldenEscrowDiscountPKR) * 100) / 100
+  );
   const effectiveBuyerFeePct = awaitingDeal?.buyerFeePct ?? buyerFeePct;
   const activeGateway = gateways[selectedGatewayIdx] || gateways[0];
   const canUseWallet =
-    availableBalancePkr >= breakdown.totalBuyerPaidPKR && breakdown.totalBuyerPaidPKR > 0;
+    availableBalancePkr >= effectiveBuyerPayablePKR && effectiveBuyerPayablePKR > 0;
   const parsedIdentifier = parseCounterpartyIdentifier(counterpartyIdentifier);
   const uidPresenceHint =
     parsedIdentifier?.kind === 'uid' ? presenceMap[parsedIdentifier.uid] : undefined;
@@ -2692,7 +2724,7 @@ const EscrowDealPaymentModal: React.FC<{
       if (paymentSource === 'WALLET_BALANCE') {
         if (!canUseWallet) {
           setError(
-            `Insufficient wallet balance. Required: ${formatPkr(breakdown.totalBuyerPaidPKR)} (Available: ${formatPkr(availableBalancePkr)}).`
+            `Insufficient wallet balance. Required: ${formatPkr(effectiveBuyerPayablePKR)} (Available: ${formatPkr(availableBalancePkr)}).`
           );
           return;
         }
@@ -2831,7 +2863,7 @@ const EscrowDealPaymentModal: React.FC<{
     if (paymentSource === 'WALLET_BALANCE') {
       if (!canUseWallet) {
         setError(
-          `Insufficient wallet balance. Required: ${formatPkr(breakdown.totalBuyerPaidPKR)} (Available: ${formatPkr(availableBalancePkr)}).`
+          `Insufficient wallet balance. Required: ${formatPkr(effectiveBuyerPayablePKR)} (Available: ${formatPkr(availableBalancePkr)}).`
         );
         return;
       }
@@ -2890,6 +2922,12 @@ const EscrowDealPaymentModal: React.FC<{
         senderAccountTitle: senderTitle.trim(),
         senderAccountNumber: senderNumber.trim(),
         paymentProofImage: proofImage || undefined,
+        ...(appliedGoldenEscrowDiscountPKR > 0 && rawGoldenEscrowDiscount?.tierUsed
+          ? {
+              goldenCardDiscountAppliedPKR: appliedGoldenEscrowDiscountPKR,
+              goldenCardTierUsed: rawGoldenEscrowDiscount.tierUsed,
+            }
+          : {}),
       });
       clearSessionDraft(draftKey);
       onCreated(dealId, paymentSource === 'WALLET_BALANCE' ? 'WALLET_HELD' : 'BANK_VERIFYING');
@@ -3223,10 +3261,20 @@ const EscrowDealPaymentModal: React.FC<{
                     +{formatPkr(breakdown.buyerFeePKR)}
                   </span>
                 </div>
+                {appliedGoldenEscrowDiscountPKR > 0 && rawGoldenEscrowDiscount && (
+                  <div className="flex justify-between text-amber-200 font-semibold">
+                    <span>
+                      Golden Card Discount ({rawGoldenEscrowDiscount.discountPct}% OFF · capped at fee)
+                    </span>
+                    <span className="font-mono font-bold text-emerald-300">
+                      -{formatPkr(appliedGoldenEscrowDiscountPKR)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between pt-1.5 border-t border-white/10 text-xs font-extrabold">
                   <span className="text-white">Total You Pay to Escrow</span>
                   <span className="font-mono text-emerald-400">
-                    {formatPkr(breakdown.totalBuyerPaidPKR)}
+                    {formatPkr(effectiveBuyerPayablePKR)}
                   </span>
                 </div>
               </>
@@ -3438,8 +3486,8 @@ const EscrowDealPaymentModal: React.FC<{
               : isSellerRequestMode
                 ? '📩 Send Safe Deal Request to Buyer'
                 : paymentSource === 'WALLET_BALANCE'
-                  ? `Pay ${formatPkr(breakdown.totalBuyerPaidPKR)} from Wallet`
-                  : `Submit Escrow Payment (${formatPkr(breakdown.totalBuyerPaidPKR)})`}
+                  ? `Pay ${formatPkr(effectiveBuyerPayablePKR)} from Wallet`
+                  : `Submit Escrow Payment (${formatPkr(effectiveBuyerPayablePKR)})`}
           </button>
         </div>
       </div>

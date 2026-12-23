@@ -6,12 +6,14 @@ import {
   CampaignStatus,
   CampaignTypeConfig,
   ClientCampaign,
+  DEFAULT_GOLDEN_CARD_CONFIG,
   DEFAULT_TAX_PERCENT,
   detectPlatformFromUrl,
   findCampaignTypeByServiceId,
   FREE_MONETIZATION_TID,
   getCampaignDisplayTitle,
   getDefaultWatchDurationSeconds,
+  GoldenCardConfig,
   GoldenCardStatus,
   isValidTrustpilotReviewUrl,
   mapPlatformGroupToApiString,
@@ -160,6 +162,7 @@ export function useClientCampaigns(params: {
   walletBalancePkr?: number;
   allowEarningsPromotion?: boolean;
   goldenCardStatus?: GoldenCardStatus | null;
+  goldenCardConfig?: GoldenCardConfig;
   returnVoucherBalancePkr?: number;
   voucherMaxDiscountPct?: number;
 }) {
@@ -175,6 +178,7 @@ export function useClientCampaigns(params: {
     walletBalancePkr = 0,
     allowEarningsPromotion = false,
     goldenCardStatus = null,
+    goldenCardConfig = DEFAULT_GOLDEN_CARD_CONFIG,
     returnVoucherBalancePkr = 0,
     voucherMaxDiscountPct = 30,
   } = params;
@@ -320,8 +324,8 @@ export function useClientCampaigns(params: {
     [subtotalPrice, taxPrice, boostFee]
   );
   const goldenCardDiscount = useMemo(
-    () => calculateGoldenCardDiscount(totalPrice, goldenCardStatus),
-    [totalPrice, goldenCardStatus]
+    () => calculateGoldenCardDiscount(totalPrice, goldenCardStatus, goldenCardConfig, 'packages'),
+    [totalPrice, goldenCardStatus, goldenCardConfig]
   );
   const voucherDiscount = useMemo(
     () =>
@@ -811,8 +815,8 @@ export function useClientCampaigns(params: {
       const boost = isFreeLaunch ? 0 : isBoosted ? MASTER_BOOST_FEE_PKR : 0;
       const originalTotal = isFreeLaunch ? 0 : roundPkr(subtotal + tax + boost);
       const discountCalc = isFreeLaunch
-        ? calculateGoldenCardDiscount(0, null)
-        : calculateGoldenCardDiscount(originalTotal, goldenCardStatus);
+        ? calculateGoldenCardDiscount(0, null, goldenCardConfig, 'packages')
+        : calculateGoldenCardDiscount(originalTotal, goldenCardStatus, goldenCardConfig, 'packages');
       const voucherCalc = isFreeLaunch
         ? calculateReturnVoucherDiscount(0, 0, voucherMaxDiscountPct, false)
         : calculateReturnVoucherDiscount(
@@ -1027,6 +1031,12 @@ export function useClientCampaigns(params: {
             originalTotalPKR: originalTotal,
             goldenCardDiscountPct: discountCalc.discountPct > 0 ? discountCalc.discountPct : undefined,
             goldenCardDiscountPKR: discountCalc.discountPKR > 0 ? discountCalc.discountPKR : undefined,
+            goldenCardDiscountAppliedPKR:
+              discountCalc.discountPKR > 0 ? discountCalc.discountPKR : undefined,
+            goldenCardTierUsed:
+              discountCalc.discountPKR > 0 && discountCalc.tierUsed
+                ? discountCalc.tierUsed
+                : undefined,
             goldenCardQuotaUsedPKR:
               discountCalc.quotaConsumedPKR > 0 ? discountCalc.quotaConsumedPKR : undefined,
             voucherDiscountPKR:
@@ -1121,6 +1131,7 @@ export function useClientCampaigns(params: {
       allowEarningsPromotion,
       walletBalancePkr,
       goldenCardStatus,
+      goldenCardConfig,
       returnVoucherBalancePkr,
       voucherMaxDiscountPct,
       applyReturnVoucher,

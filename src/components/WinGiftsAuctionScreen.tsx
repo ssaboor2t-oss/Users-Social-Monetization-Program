@@ -25,6 +25,10 @@ import {
   AuctionPrizeTier,
   AuctionWinnerClaimDetails,
   AuctionWinnerVideo,
+  calculateGoldenCardDiscount,
+  DEFAULT_GOLDEN_CARD_CONFIG,
+  GoldenCardConfig,
+  GoldenCardStatus,
 } from '../types/models';
 import {
   autoSettleAuction,
@@ -400,6 +404,8 @@ export interface WinGiftsAuctionScreenProps {
   walletBalancePkr: number;
   returnVoucherBalancePkr: number;
   voucherMaxDiscountPct: number;
+  goldenCardStatus?: GoldenCardStatus | null;
+  goldenCardConfig?: GoldenCardConfig;
   onOpenAddFunds: () => void;
   onNavigateToPromote: () => void;
   onNotify: (msg: string) => void;
@@ -473,6 +479,8 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
   walletBalancePkr,
   returnVoucherBalancePkr,
   voucherMaxDiscountPct,
+  goldenCardStatus = null,
+  goldenCardConfig = DEFAULT_GOLDEN_CARD_CONFIG,
   onOpenAddFunds,
   onNavigateToPromote,
   onNotify,
@@ -897,7 +905,14 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
       }
 
       const comboBidFee = Math.round(baseBidFee * 3 * (1 - comboDiscountPct / 100));
-      const totalComboFee = Math.round((comboBidFee + entryFeeNow) * 100) / 100;
+      const rawComboFee = Math.round((comboBidFee + entryFeeNow) * 100) / 100;
+      const comboGolden = calculateGoldenCardDiscount(
+        rawComboFee,
+        goldenCardStatus,
+        goldenCardConfig,
+        'auctions'
+      );
+      const totalComboFee = comboGolden.finalPayablePKR;
 
       if (walletBalancePkr + 0.001 < totalComboFee) {
         setLowBalanceAuctionId(auction.id);
@@ -912,6 +927,12 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
           hasAlreadyEntered,
           userName: currentUserName,
           userEmail: currentUserEmail,
+          ...(comboGolden.discountPKR > 0 && comboGolden.tierUsed
+            ? {
+                goldenCardDiscountAppliedPKR: comboGolden.discountPKR,
+                goldenCardTierUsed: comboGolden.tierUsed,
+              }
+            : {}),
         });
         setComboInputs((prev) => ({ ...prev, [auction.id]: ['', '', ''] }));
         onNotify(
@@ -950,7 +971,14 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
       return;
     }
 
-    const totalFee = baseBidFee + entryFeeNow;
+    const rawSingleFee = Math.round((baseBidFee + entryFeeNow) * 100) / 100;
+    const singleGolden = calculateGoldenCardDiscount(
+      rawSingleFee,
+      goldenCardStatus,
+      goldenCardConfig,
+      'auctions'
+    );
+    const totalFee = singleGolden.finalPayablePKR;
 
     if (walletBalancePkr + 0.001 < totalFee) {
       setLowBalanceAuctionId(auction.id);
@@ -965,6 +993,12 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
         hasAlreadyEntered,
         userName: currentUserName,
         userEmail: currentUserEmail,
+        ...(singleGolden.discountPKR > 0 && singleGolden.tierUsed
+          ? {
+              goldenCardDiscountAppliedPKR: singleGolden.discountPKR,
+              goldenCardTierUsed: singleGolden.tierUsed,
+            }
+          : {}),
       });
       setBidInputs((prev) => ({ ...prev, [auction.id]: '' }));
       onNotify(
@@ -1495,8 +1529,22 @@ export const WinGiftsAuctionScreen: React.FC<WinGiftsAuctionScreenProps> = React
             const discountPct = auction.comboPackDiscountPercent ?? 15;
             const entryFeeNow = !hasEntered && auction.entryFeePKR > 0 ? auction.entryFeePKR : 0;
             const comboBidsFee = Math.round(baseBidFee * 3 * (1 - discountPct / 100));
-            const comboTotalFee = Math.round((comboBidsFee + entryFeeNow) * 100) / 100;
-            const singleTotalFee = Math.round((baseBidFee + entryFeeNow) * 100) / 100;
+            const rawComboTotalFee = Math.round((comboBidsFee + entryFeeNow) * 100) / 100;
+            const rawSingleTotalFee = Math.round((baseBidFee + entryFeeNow) * 100) / 100;
+            const comboGolden = calculateGoldenCardDiscount(
+              rawComboTotalFee,
+              goldenCardStatus,
+              goldenCardConfig,
+              'auctions'
+            );
+            const singleGolden = calculateGoldenCardDiscount(
+              rawSingleTotalFee,
+              goldenCardStatus,
+              goldenCardConfig,
+              'auctions'
+            );
+            const comboTotalFee = comboGolden.finalPayablePKR;
+            const singleTotalFee = singleGolden.finalPayablePKR;
             const totalFeeNow = isComboActive ? comboTotalFee : singleTotalFee;
 
             const modeDisplayLabel =

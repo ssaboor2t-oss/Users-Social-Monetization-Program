@@ -31,6 +31,7 @@ import {
   AuctionWinnerClaimDetails,
   AuctionWinnerVideo,
   DEFAULT_AUCTION_BID_FEE_PKR,
+  GoldenCardTierKey,
   WalletDeposit,
   WalletDepositStatus,
 } from '../types/models';
@@ -840,6 +841,8 @@ export async function placeAuctionBid(params: {
   hasAlreadyEntered?: boolean;
   userName?: string;
   userEmail?: string;
+  goldenCardDiscountAppliedPKR?: number;
+  goldenCardTierUsed?: GoldenCardTierKey;
 }): Promise<{ bidId: string; extendedBy60s: boolean; deductedPKR: number }> {
   const currentUser = auth.currentUser;
   if (!currentUser?.uid) {
@@ -874,7 +877,12 @@ export async function placeAuctionBid(params: {
     !params.hasAlreadyEntered && (auction.entryFeePKR ?? 0) > 0
       ? Math.round(auction.entryFeePKR * 100) / 100
       : 0;
-  const totalDeductPKR = Math.round((bidFeePKR + entryFeePKR) * 100) / 100;
+  const rawTotalDeductPKR = Math.round((bidFeePKR + entryFeePKR) * 100) / 100;
+  const appliedGoldenDiscount =
+    params.goldenCardTierUsed && Number(params.goldenCardDiscountAppliedPKR) > 0
+      ? Math.min(rawTotalDeductPKR, Math.round(Number(params.goldenCardDiscountAppliedPKR) * 100) / 100)
+      : 0;
+  const totalDeductPKR = Math.max(0, Math.round((rawTotalDeductPKR - appliedGoldenDiscount) * 100) / 100);
 
   const cleanEmailLower = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
   const rawCandidateRefs = [
@@ -990,13 +998,19 @@ export async function placeAuctionBid(params: {
     bidAmount,
     bidFeePKR,
     originalBidFeePKR: bidFeePKR,
-    actualPaidFeePKR: bidFeePKR,
+    actualPaidFeePKR: Math.max(0, Math.round((bidFeePKR - appliedGoldenDiscount) * 100) / 100),
     entryFeePKR,
     totalChargedPKR: totalDeductPKR,
     totalPaidPKR: totalDeductPKR,
     isComboBid: false,
     roundNumber: Math.max(1, Math.floor(auction.roundNumber ?? 1)),
     status: 'ACTIVE',
+    ...(appliedGoldenDiscount > 0 && params.goldenCardTierUsed
+      ? {
+          goldenCardDiscountAppliedPKR: appliedGoldenDiscount,
+          goldenCardTierUsed: params.goldenCardTierUsed,
+        }
+      : {}),
     ...(bidderReferrerUid ? {
       referredByUid: bidderReferrerUid,
       referrerUid: bidderReferrerUid,
@@ -1109,6 +1123,8 @@ export async function placeAuctionComboBids(params: {
   hasAlreadyEntered?: boolean;
   userName?: string;
   userEmail?: string;
+  goldenCardDiscountAppliedPKR?: number;
+  goldenCardTierUsed?: GoldenCardTierKey;
 }): Promise<{ bidIds: string[]; extendedBy60s: boolean; deductedPKR: number; discountPercent: number }> {
   const currentUser = auth.currentUser;
   if (!currentUser?.uid) {
@@ -1150,7 +1166,12 @@ export async function placeAuctionComboBids(params: {
     !params.hasAlreadyEntered && (auction.entryFeePKR ?? 0) > 0
       ? Math.round(auction.entryFeePKR * 100) / 100
       : 0;
-  const totalDeductPKR = Math.round((comboBidsFeePKR + entryFeePKR) * 100) / 100;
+  const rawComboTotalDeductPKR = Math.round((comboBidsFeePKR + entryFeePKR) * 100) / 100;
+  const appliedComboGoldenDiscount =
+    params.goldenCardTierUsed && Number(params.goldenCardDiscountAppliedPKR) > 0
+      ? Math.min(rawComboTotalDeductPKR, Math.round(Number(params.goldenCardDiscountAppliedPKR) * 100) / 100)
+      : 0;
+  const totalDeductPKR = Math.max(0, Math.round((rawComboTotalDeductPKR - appliedComboGoldenDiscount) * 100) / 100);
 
   const cleanEmailLower = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
   const rawCandidateRefs = [
@@ -1277,6 +1298,12 @@ export async function placeAuctionComboBids(params: {
       comboDiscountPercent: discountPercent,
       roundNumber: Math.max(1, Math.floor(auction.roundNumber ?? 1)),
       status: 'ACTIVE',
+      ...(idx === 0 && appliedComboGoldenDiscount > 0 && params.goldenCardTierUsed
+        ? {
+            goldenCardDiscountAppliedPKR: appliedComboGoldenDiscount,
+            goldenCardTierUsed: params.goldenCardTierUsed,
+          }
+        : {}),
       ...(bidderReferrerUid ? {
         referredByUid: bidderReferrerUid,
         referrerUid: bidderReferrerUid,
@@ -1688,6 +1715,7 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
       bidAmount: number;
       bidFeePKR: number;
       entryFeePKR: number;
+      goldenCardDiscountAppliedPKR: number;
       createdAtMillis: number;
       inSubcollection: boolean;
       status: string;
@@ -1710,6 +1738,7 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
             bidAmount: amt,
             bidFeePKR: safeNum(raw.bidFeePKR, 0),
             entryFeePKR: safeNum(raw.entryFeePKR, 0),
+            goldenCardDiscountAppliedPKR: Math.max(0, safeNum(raw.goldenCardDiscountAppliedPKR, 0)),
             createdAtMillis: createdAtMs,
             inSubcollection: true,
             status: safeStr(raw.status, 'ACTIVE'),
@@ -1726,9 +1755,13 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
         const amt = Math.floor(safeNum(raw.bidAmount, 0));
         if (amt >= 1) {
           const existing = bidsMap.get(d.id);
+          const docGoldenDisc = Math.max(0, safeNum(raw.goldenCardDiscountAppliedPKR, 0));
           if (existing) {
             if (!existing.userId && (raw.userId || raw.ownerUid)) {
               existing.userId = safeStr(raw.userId || raw.ownerUid);
+            }
+            if (existing.goldenCardDiscountAppliedPKR === 0 && docGoldenDisc > 0) {
+              existing.goldenCardDiscountAppliedPKR = docGoldenDisc;
             }
           } else {
             bidsMap.set(d.id, {
@@ -1739,6 +1772,7 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
               bidAmount: amt,
               bidFeePKR: safeNum(raw.bidFeePKR, 0),
               entryFeePKR: safeNum(raw.entryFeePKR, 0),
+              goldenCardDiscountAppliedPKR: docGoldenDisc,
               createdAtMillis: createdAtMs,
               inSubcollection: false,
               status: safeStr(raw.status, 'ACTIVE'),
@@ -1906,12 +1940,14 @@ export async function autoSettleAuction(auctionId: string): Promise<AutoSettleRe
       })
     );
 
-    // 6. Credit 100% Return Vouchers to losing bidders' wallets
+    // 6. Credit net cash Return Vouchers (after any Golden Card discount) to losing bidders' wallets
     const loserRefundMap = new Map<string, number>();
     for (const lb of losingBids) {
       if (lb.userId) {
-        const fee = Math.max(0, lb.bidFeePKR + (lb.entryFeePKR || 0));
-        loserRefundMap.set(lb.userId, (loserRefundMap.get(lb.userId) || 0) + fee);
+        const grossFee = Math.max(0, lb.bidFeePKR + (lb.entryFeePKR || 0));
+        const goldenDiscount = Math.max(0, lb.goldenCardDiscountAppliedPKR || 0);
+        const netRefund = Math.max(0, Math.round((grossFee - goldenDiscount) * 100) / 100);
+        loserRefundMap.set(lb.userId, (loserRefundMap.get(lb.userId) || 0) + netRefund);
       }
     }
 

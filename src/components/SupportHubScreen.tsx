@@ -13,6 +13,8 @@ import {
   UserCheck,
 } from 'lucide-react';
 import {
+  DEFAULT_GOLDEN_CARD_CONFIG,
+  GoldenCardConfig,
   KycProfile,
   LOCKED_OFFICIAL_GATEWAYS,
   OfficialGateway,
@@ -42,6 +44,7 @@ interface SupportHubScreenProps {
   kycProfile: KycProfile | null;
   isGoogleCloudVerified: boolean;
   releaseLinks?: ReleaseLinksConfig;
+  goldenCardConfig?: GoldenCardConfig;
   onCheckUpdates?: () => void;
   isCheckingUpdates?: boolean;
   onSignOut: () => void;
@@ -62,6 +65,7 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
   kycProfile,
   isGoogleCloudVerified,
   releaseLinks,
+  goldenCardConfig = DEFAULT_GOLDEN_CARD_CONFIG,
   onCheckUpdates,
   isCheckingUpdates,
   onSignOut,
@@ -430,10 +434,21 @@ export const SupportHubScreen: React.FC<SupportHubScreenProps> = ({
             <li className="flex items-start gap-2">
               <span className="text-emerald-400 font-bold">•</span>
               <span>
-                <strong className="text-white">Referrals &amp; VIP Golden Card:</strong> 10% lifetime
-                commission on approved tasks &amp; purchases. 50 Users + 10 Buyers ={' '}
-                <strong className="text-amber-300">5% OFF (Rs. 50,000 limit)</strong>; 100 Users + 30
-                Buyers = <strong className="text-amber-300">8% OFF (Rs. 100,000 limit)</strong>.
+                <strong className="text-white">Referrals &amp; VIP Golden Card:</strong> Live
+                commission rates apply on approved tasks &amp; purchases.{' '}
+                {goldenCardConfig.tier5MinReferredUsers} Users +{' '}
+                {goldenCardConfig.tier5MinReferredBuyers} Buyers ={' '}
+                <strong className="text-amber-300">
+                  {goldenCardConfig.tier5DiscountPercent}% OFF (Rs.{' '}
+                  {Math.round(goldenCardConfig.tier5ShoppingLimitPKR).toLocaleString()} limit)
+                </strong>
+                ; {goldenCardConfig.tier8MinReferredUsers} Users +{' '}
+                {goldenCardConfig.tier8MinReferredBuyers} Buyers ={' '}
+                <strong className="text-amber-300">
+                  {goldenCardConfig.tier8DiscountPercent}% OFF (Rs.{' '}
+                  {Math.round(goldenCardConfig.tier8ShoppingLimitPKR).toLocaleString()} limit)
+                </strong>
+                {goldenCardConfig.enabled ? '.' : ' (filhal paused).'}
               </span>
             </li>
           </ul>

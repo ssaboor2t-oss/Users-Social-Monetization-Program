@@ -26,10 +26,12 @@ import {
   CAMPAIGN_TYPES,
   CampaignTypeConfig,
   ClientCampaign,
+  DEFAULT_GOLDEN_CARD_CONFIG,
   getDefaultWatchDurationSeconds,
   getCampaignDisplayTitle,
   getCampaignDisplaySubtitle,
   isYoutubeVideoWatchTypeId,
+  GoldenCardConfig,
   GoldenCardDiscountBreakdown,
   GoldenCardStatus,
   isAdminGiftCampaignDisplay,
@@ -93,6 +95,7 @@ interface CreateCampaignScreenProps {
   boostFee: number;
   totalPrice: number;
   goldenCardStatus?: GoldenCardStatus | null;
+  goldenCardConfig?: GoldenCardConfig;
   goldenCardDiscount?: GoldenCardDiscountBreakdown;
   returnVoucherBalancePkr?: number;
   voucherMaxDiscountPct?: number;
@@ -153,6 +156,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
   boostFee,
   totalPrice,
   goldenCardStatus = null,
+  goldenCardConfig = DEFAULT_GOLDEN_CARD_CONFIG,
   goldenCardDiscount,
   returnVoucherBalancePkr = 0,
   voucherMaxDiscountPct = 30,
@@ -187,8 +191,10 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
   }, [wizardStep]);
 
   const discount = useMemo(
-    () => goldenCardDiscount ?? calculateGoldenCardDiscount(totalPrice, goldenCardStatus),
-    [goldenCardDiscount, totalPrice, goldenCardStatus]
+    () =>
+      goldenCardDiscount ??
+      calculateGoldenCardDiscount(totalPrice, goldenCardStatus, goldenCardConfig, 'packages'),
+    [goldenCardDiscount, totalPrice, goldenCardStatus, goldenCardConfig]
   );
   const voucher = useMemo(
     () =>
@@ -371,7 +377,12 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
                 <Rocket className="w-2.5 h-2.5" />
                 {consolidatedCatalog.length} ORGANIC SERVICES
               </span>
-              {goldenCardStatus && goldenCardStatus.tier !== 'NONE' && (
+              {goldenCardStatus &&
+                goldenCardStatus.tier !== 'NONE' &&
+                goldenCardStatus.enabled !== false &&
+                goldenCardConfig.enabled &&
+                goldenCardConfig.applyToPackages &&
+                goldenCardStatus.discountPct > 0 && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-400/15 border border-amber-300/50 text-amber-200 text-[9px] font-black">
                   {goldenCardStatus.tier === 'VIP_GOLD_8' ? '👑 VIP' : '🏅 Gold'} {goldenCardStatus.discountPct}% OFF
                 </span>

@@ -674,17 +674,20 @@ export const App: React.FC = () => {
 
   const goldenCardStatus = useMemo(
     () =>
-      computeGoldenCardStatus({
-        referredUsersCount:
-          earn.walletState.referralStatus.referredUsersCount ??
-          earn.walletState.referralStatus.totalInvited,
-        referredBuyersCount: earn.walletState.referralStatus.referredBuyersCount ?? 0,
-        goldenCardTier: earn.walletState.referralStatus.goldenCardTier,
-        goldenCardDiscountPct: earn.walletState.referralStatus.goldenCardDiscountPct,
-        goldenCardShoppingLimitPKR: earn.walletState.referralStatus.goldenCardShoppingLimitPKR,
-        goldenCardUsedShoppingPKR: earn.walletState.referralStatus.goldenCardUsedShoppingPKR,
-      }),
-    [earn.walletState.referralStatus]
+      computeGoldenCardStatus(
+        {
+          referredUsersCount:
+            earn.walletState.referralStatus.referredUsersCount ??
+            earn.walletState.referralStatus.totalInvited,
+          referredBuyersCount: earn.walletState.referralStatus.referredBuyersCount ?? 0,
+          goldenCardTier: earn.walletState.referralStatus.goldenCardTier,
+          goldenCardDiscountPct: earn.walletState.referralStatus.goldenCardDiscountPct,
+          goldenCardShoppingLimitPKR: earn.walletState.referralStatus.goldenCardShoppingLimitPKR,
+          goldenCardUsedShoppingPKR: earn.walletState.referralStatus.goldenCardUsedShoppingPKR,
+        },
+        earn.platformSettings.goldenCardConfig
+      ),
+    [earn.walletState.referralStatus, earn.platformSettings.goldenCardConfig]
   );
 
   const promote = useClientCampaigns({
@@ -700,6 +703,7 @@ export const App: React.FC = () => {
     walletBalancePkr: earn.walletState.balancePkr,
     allowEarningsPromotion: earn.platformSettings.allowEarningsPromotion,
     goldenCardStatus,
+    goldenCardConfig: earn.platformSettings.goldenCardConfig,
     returnVoucherBalancePkr: earn.walletState.returnVoucherBalancePKR,
     voucherMaxDiscountPct: earn.platformSettings.voucherMaxDiscountPct,
   });
@@ -1494,6 +1498,7 @@ export const App: React.FC = () => {
             adminAuctionRefPercent={earn.platformSettings.adminAuctionRefPercent}
             normalEscrowRefPercent={earn.platformSettings.normalEscrowRefPercent}
             adminEscrowRefPercent={earn.platformSettings.adminEscrowRefPercent}
+            goldenCardConfig={earn.platformSettings.goldenCardConfig}
             onInitiateWithdrawal={earn.initiateWithdrawal}
             onNavigateToPromote={() => setCurrentTab('PROMOTE')}
             onNotify={showToast}
@@ -1534,6 +1539,7 @@ export const App: React.FC = () => {
               boostFee={promote.boostFee}
               totalPrice={promote.totalPrice}
               goldenCardStatus={goldenCardStatus}
+              goldenCardConfig={earn.platformSettings.goldenCardConfig}
               goldenCardDiscount={promote.goldenCardDiscount}
               returnVoucherBalancePkr={earn.walletState.returnVoucherBalancePKR}
               voucherMaxDiscountPct={earn.platformSettings.voucherMaxDiscountPct}
@@ -1575,6 +1581,8 @@ export const App: React.FC = () => {
               walletBalancePkr={earn.walletState.balancePkr}
               returnVoucherBalancePkr={earn.walletState.returnVoucherBalancePKR}
               voucherMaxDiscountPct={earn.platformSettings.voucherMaxDiscountPct}
+              goldenCardStatus={goldenCardStatus}
+              goldenCardConfig={earn.platformSettings.goldenCardConfig}
               onOpenAddFunds={() => setShowDepositModal(true)}
               onNavigateToPromote={() => setCurrentTab('PROMOTE')}
               onNotify={showToast}
@@ -1602,6 +1610,8 @@ export const App: React.FC = () => {
               gateways={earn.platformSettings.gateways}
               buyerFeePct={earn.platformSettings.escrowBuyerFeePct}
               sellerFeePct={earn.platformSettings.escrowSellerFeePct}
+              goldenCardStatus={goldenCardStatus}
+              goldenCardConfig={earn.platformSettings.goldenCardConfig}
               sharedListings={
                 activeSession.isFirebaseUser && isSessionUnlocked && hasVisitedEscrow
                   ? escrowLive.listings
@@ -1647,6 +1657,7 @@ export const App: React.FC = () => {
               kycProfile={savedKyc}
               isGoogleCloudVerified={activeSession.isFirebaseUser}
               releaseLinks={releaseLinks}
+              goldenCardConfig={earn.platformSettings.goldenCardConfig}
               onCheckUpdates={handleCheckUpdatesManual}
               isCheckingUpdates={isCheckingUpdates}
               onSignOut={() => void handleSignOut({ hardDisconnect: false })}

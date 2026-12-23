@@ -31,7 +31,7 @@ export interface UserRoleBadgeInput {
 }
 
 const OWNER_EMAIL_CANONICAL = 'ssaboor2t@gmail.com';
-const GOLDEN_TIERS = new Set(['GOLD_5', 'VIP_GOLD_8']);
+const GOLDEN_TIERS = new Set(['GOLD_5', 'VIP_GOLD_8', 'TIER_5', 'TIER_8', 'tier_5', 'tier_8']);
 
 export function normalizeStaffRole(rawRole?: string | null): string {
   const clean = (rawRole || '').trim().toLowerCase().replace(/[\s-]+/g, '_');

@@ -838,10 +838,67 @@ export interface ReferralMember {
 }
 
 export type GoldenCardTier = 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
+export type GoldenCardTierKey = 'tier_5' | 'tier_8';
+export type GoldenCardCategory = 'packages' | 'shop' | 'escrow' | 'auctions';
+
+export interface GoldenCardConfig {
+  enabled: boolean;
+  tier5DiscountPercent: number;
+  tier5ShoppingLimitPKR: number;
+  tier5MinReferredUsers: number;
+  tier5MinReferredBuyers: number;
+  tier8DiscountPercent: number;
+  tier8ShoppingLimitPKR: number;
+  tier8MinReferredUsers: number;
+  tier8MinReferredBuyers: number;
+  applyToPackages: boolean;
+  applyToShop: boolean;
+  applyToEscrow: boolean;
+  applyToAuctions: boolean;
+}
+
+export const DEFAULT_GOLDEN_CARD_CONFIG: GoldenCardConfig = {
+  enabled: true,
+  tier5DiscountPercent: 5,
+  tier5ShoppingLimitPKR: 50000,
+  tier5MinReferredUsers: 50,
+  tier5MinReferredBuyers: 10,
+  tier8DiscountPercent: 8,
+  tier8ShoppingLimitPKR: 100000,
+  tier8MinReferredUsers: 100,
+  tier8MinReferredBuyers: 30,
+  applyToPackages: true,
+  applyToShop: true,
+  applyToEscrow: false,
+  applyToAuctions: false,
+};
+
+export function toGoldenCardTierKey(tier?: GoldenCardTier | string | null): GoldenCardTierKey | undefined {
+  const clean = String(tier ?? '').trim().toUpperCase();
+  if (clean === 'VIP_GOLD_8' || clean === 'TIER_8') return 'tier_8';
+  if (clean === 'GOLD_5' || clean === 'TIER_5') return 'tier_5';
+  return undefined;
+}
+
+export function isGoldenCardCategoryEnabled(
+  config: GoldenCardConfig | null | undefined,
+  category?: GoldenCardCategory
+): boolean {
+  const cfg = config ?? DEFAULT_GOLDEN_CARD_CONFIG;
+  if (!cfg.enabled) return false;
+  if (!category) return true;
+  if (category === 'packages') return cfg.applyToPackages !== false;
+  if (category === 'shop') return cfg.applyToShop !== false;
+  if (category === 'escrow') return cfg.applyToEscrow === true;
+  if (category === 'auctions') return cfg.applyToAuctions === true;
+  return true;
+}
 
 export interface GoldenCardStatus {
   tier: GoldenCardTier;
-  discountPct: 0 | 5 | 8;
+  tierKey?: GoldenCardTierKey;
+  enabled: boolean;
+  discountPct: number;
   shoppingLimitPKR: number;
   usedShoppingPKR: number;
   remainingQuotaPKR: number;
@@ -852,11 +909,12 @@ export interface GoldenCardStatus {
 export interface GoldenCardDiscountBreakdown {
   originalTotalPKR: number;
   eligibleAmountPKR: number;
-  discountPct: 0 | 5 | 8;
+  discountPct: number;
   discountPKR: number;
   finalPayablePKR: number;
   quotaConsumedPKR: number;
   tier: GoldenCardTier;
+  tierUsed?: GoldenCardTierKey;
   remainingQuotaAfterPKR: number;
 }
 
@@ -867,48 +925,63 @@ export function computeGoldenCardStatus(input?: {
   goldenCardDiscountPct?: number;
   goldenCardShoppingLimitPKR?: number;
   goldenCardUsedShoppingPKR?: number;
-} | null): GoldenCardStatus {
+  config?: GoldenCardConfig | null;
+} | null, configOverride?: GoldenCardConfig | null): GoldenCardStatus {
+  const cfg = configOverride ?? input?.config ?? DEFAULT_GOLDEN_CARD_CONFIG;
+  const isEnabled = cfg.enabled !== false;
   const users = Math.max(0, Math.floor(Number(input?.referredUsersCount ?? 0) || 0));
   const buyers = Math.max(0, Math.floor(Number(input?.referredBuyersCount ?? 0) || 0));
   const used = Math.max(0, Number(input?.goldenCardUsedShoppingPKR ?? 0) || 0);
 
   let autoTier: GoldenCardTier = 'NONE';
-  if (users >= 100 && buyers >= 30) {
+  if (users >= cfg.tier8MinReferredUsers && buyers >= cfg.tier8MinReferredBuyers) {
     autoTier = 'VIP_GOLD_8';
-  } else if (users >= 50 && buyers >= 10) {
+  } else if (users >= cfg.tier5MinReferredUsers && buyers >= cfg.tier5MinReferredBuyers) {
     autoTier = 'GOLD_5';
   }
 
   const rawTier = String(input?.goldenCardTier ?? '').trim().toUpperCase();
   const serverTier: GoldenCardTier =
-    rawTier === 'VIP_GOLD_8' ? 'VIP_GOLD_8' : rawTier === 'GOLD_5' ? 'GOLD_5' : 'NONE';
+    rawTier === 'VIP_GOLD_8' || rawTier === 'TIER_8'
+      ? 'VIP_GOLD_8'
+      : rawTier === 'GOLD_5' || rawTier === 'TIER_5'
+        ? 'GOLD_5'
+        : 'NONE';
 
   const rank = (t: GoldenCardTier) => (t === 'VIP_GOLD_8' ? 2 : t === 'GOLD_5' ? 1 : 0);
   const tier: GoldenCardTier = rank(serverTier) >= rank(autoTier) ? serverTier : autoTier;
 
-  const defaultPct: 0 | 5 | 8 = tier === 'VIP_GOLD_8' ? 8 : tier === 'GOLD_5' ? 5 : 0;
-  const rawServerPct = Number(input?.goldenCardDiscountPct ?? 0);
-  const discountPct: 0 | 5 | 8 =
-    rawServerPct === 8 && tier === 'VIP_GOLD_8'
-      ? 8
-      : rawServerPct === 5 && tier !== 'NONE'
-        ? Math.max(defaultPct, 5) as 0 | 5 | 8
-        : defaultPct;
+  const configPct =
+    tier === 'VIP_GOLD_8'
+      ? Math.max(0, cfg.tier8DiscountPercent)
+      : tier === 'GOLD_5'
+        ? Math.max(0, cfg.tier5DiscountPercent)
+        : 0;
+  const discountPct = tier === 'NONE' || !isEnabled ? 0 : Math.round(configPct * 100) / 100;
 
-  const defaultLimit = tier === 'VIP_GOLD_8' ? 100000 : tier === 'GOLD_5' ? 50000 : 0;
+  const configLimit =
+    tier === 'VIP_GOLD_8'
+      ? Math.max(0, cfg.tier8ShoppingLimitPKR)
+      : tier === 'GOLD_5'
+        ? Math.max(0, cfg.tier5ShoppingLimitPKR)
+        : 0;
   const serverLimit = Number(input?.goldenCardShoppingLimitPKR ?? 0);
   const shoppingLimitPKR =
     tier === 'NONE'
       ? 0
-      : Number.isFinite(serverLimit) && serverLimit >= defaultLimit
-        ? Math.round(serverLimit)
-        : defaultLimit;
+      : configLimit > 0
+        ? Math.round(configLimit)
+        : Number.isFinite(serverLimit) && serverLimit > 0
+          ? Math.round(serverLimit)
+          : 0;
 
   const clampedUsed = Math.min(shoppingLimitPKR, Math.round(used * 100) / 100);
   const remainingQuotaPKR = Math.max(0, Math.round((shoppingLimitPKR - clampedUsed) * 100) / 100);
 
   return {
     tier,
+    tierKey: toGoldenCardTierKey(tier),
+    enabled: isEnabled,
     discountPct,
     shoppingLimitPKR,
     usedShoppingPKR: clampedUsed,
@@ -920,10 +993,21 @@ export function computeGoldenCardStatus(input?: {
 
 export function calculateGoldenCardDiscount(
   orderTotalPKR: number,
-  card?: GoldenCardStatus | null
+  card?: GoldenCardStatus | null,
+  config?: GoldenCardConfig | null,
+  category?: GoldenCardCategory
 ): GoldenCardDiscountBreakdown {
   const safeTotal = Math.max(0, Math.round((Number(orderTotalPKR) || 0) * 100) / 100);
-  if (!card || card.tier === 'NONE' || card.discountPct <= 0 || card.remainingQuotaPKR <= 0 || safeTotal <= 0) {
+  const categoryAllowed = isGoldenCardCategoryEnabled(config, category);
+  if (
+    !card ||
+    !card.enabled ||
+    !categoryAllowed ||
+    card.tier === 'NONE' ||
+    card.discountPct <= 0 ||
+    card.remainingQuotaPKR <= 0 ||
+    safeTotal <= 0
+  ) {
     return {
       originalTotalPKR: safeTotal,
       eligibleAmountPKR: 0,
@@ -932,12 +1016,14 @@ export function calculateGoldenCardDiscount(
       finalPayablePKR: safeTotal,
       quotaConsumedPKR: 0,
       tier: card?.tier ?? 'NONE',
+      tierUsed: undefined,
       remainingQuotaAfterPKR: card?.remainingQuotaPKR ?? 0,
     };
   }
 
   const eligibleAmountPKR = Math.min(safeTotal, card.remainingQuotaPKR);
-  const discountPKR = Math.round(eligibleAmountPKR * (card.discountPct / 100) * 100) / 100;
+  const rawDiscountPKR = Math.round(eligibleAmountPKR * (card.discountPct / 100) * 100) / 100;
+  const discountPKR = Math.min(safeTotal, card.remainingQuotaPKR, rawDiscountPKR);
   const finalPayablePKR = Math.max(0, Math.round((safeTotal - discountPKR) * 100) / 100);
   const quotaConsumedPKR = Math.round(eligibleAmountPKR * 100) / 100;
   const remainingQuotaAfterPKR = Math.max(
@@ -953,6 +1039,7 @@ export function calculateGoldenCardDiscount(
     finalPayablePKR,
     quotaConsumedPKR,
     tier: card.tier,
+    tierUsed: toGoldenCardTierKey(card.tier),
     remainingQuotaAfterPKR,
   };
 }
@@ -969,7 +1056,7 @@ export interface ReferralStatus {
   referredUsersCount?: number;
   referredBuyersCount?: number;
   goldenCardTier?: GoldenCardTier;
-  goldenCardDiscountPct?: 0 | 5 | 8;
+  goldenCardDiscountPct?: number;
   goldenCardShoppingLimitPKR?: number;
   goldenCardUsedShoppingPKR?: number;
 }
@@ -1943,6 +2030,7 @@ export interface PlatformMainSettings {
   adminAuctionRefPercent: number;
   normalEscrowRefPercent: number;
   adminEscrowRefPercent: number;
+  goldenCardConfig: GoldenCardConfig;
 }
 
 export const DEFAULT_FEATURE_FLAGS: PlatformFeatureFlags = {
@@ -1987,6 +2075,7 @@ export const DEFAULT_PLATFORM_MAIN_SETTINGS: PlatformMainSettings = {
   adminAuctionRefPercent: 15,
   normalEscrowRefPercent: 0,
   adminEscrowRefPercent: 5,
+  goldenCardConfig: DEFAULT_GOLDEN_CARD_CONFIG,
 };
 
 // --- UNIVERSAL P2P ESCROW MARKETPLACE ("Buy & Sell Anything Safely") ---
@@ -2255,6 +2344,8 @@ export interface EscrowDeal {
   buyerReferrerUid?: string;
   buyerReferralCommissionPercent?: number;
   buyerReferralCommissionPKR?: number;
+  goldenCardDiscountAppliedPKR?: number;
+  goldenCardTierUsed?: GoldenCardTierKey;
   creditedToOwnerAccount: string;
   orderCreatedAtMillis?: number;
   deliveryDeadlineAtMillis?: number;

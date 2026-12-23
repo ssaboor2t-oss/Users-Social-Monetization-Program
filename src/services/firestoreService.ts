@@ -487,6 +487,8 @@ export interface FsCampaign {
   originalTotalPKR?: number;
   goldenCardDiscountPct?: number;
   goldenCardDiscountPKR?: number;
+  goldenCardDiscountAppliedPKR?: number;
+  goldenCardTierUsed?: string;
   goldenCardQuotaUsedPKR?: number;
   voucherDiscountPKR?: number;
   paidViaWallet?: boolean;
@@ -558,7 +560,7 @@ export interface FsUserWallet {
   referredUsersCount: number;
   referredBuyersCount: number;
   goldenCardTier: 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
-  goldenCardDiscountPct: 0 | 5 | 8;
+  goldenCardDiscountPct: number;
   goldenCardShoppingLimitPKR: number;
   goldenCardUsedShoppingPKR: number;
   returnVoucherBalancePKR: number;
@@ -1779,6 +1781,19 @@ export async function createCampaignInFirestore(
   if (typeof campaign.goldenCardDiscountPKR === 'number' && campaign.goldenCardDiscountPKR > 0) {
     payload.goldenCardDiscountPKR = campaign.goldenCardDiscountPKR;
   }
+  const appliedDiscountPKR =
+    typeof campaign.goldenCardDiscountAppliedPKR === 'number' &&
+    campaign.goldenCardDiscountAppliedPKR > 0
+      ? Math.round(campaign.goldenCardDiscountAppliedPKR * 100) / 100
+      : typeof campaign.goldenCardDiscountPKR === 'number' && campaign.goldenCardDiscountPKR > 0
+        ? Math.round(campaign.goldenCardDiscountPKR * 100) / 100
+        : 0;
+  if (appliedDiscountPKR > 0) {
+    payload.goldenCardDiscountAppliedPKR = appliedDiscountPKR;
+  }
+  if (campaign.goldenCardTierUsed === 'tier_5' || campaign.goldenCardTierUsed === 'tier_8') {
+    payload.goldenCardTierUsed = campaign.goldenCardTierUsed;
+  }
   const quotaUsedPKR =
     typeof campaign.goldenCardQuotaUsedPKR === 'number' && campaign.goldenCardQuotaUsedPKR > 0
       ? Math.round(campaign.goldenCardQuotaUsedPKR * 100) / 100
@@ -1977,10 +1992,6 @@ export async function createCampaignInFirestore(
           });
         }
 
-        if (quotaUsedPKR > 0) {
-          walletUpdate.goldenCardUsedShoppingPKR = increment(quotaUsedPKR);
-        }
-
         if (voucherUsedPKR > 0) {
           const currentVoucher = safeNum(walletData?.returnVoucherBalancePKR, 0);
           if (currentVoucher + 0.001 < voucherUsedPKR) {
@@ -1994,7 +2005,7 @@ export async function createCampaignInFirestore(
           );
         }
 
-        if (walletSnap.exists()) {
+        if (walletSnap.exists() && Object.keys(walletUpdate).length > 0) {
           batch.update(walletRef, walletUpdate);
         }
       }
@@ -3000,10 +3011,10 @@ export function observeUserWallet(
               ? 'GOLD_5'
               : 'NONE';
         })(),
-        goldenCardDiscountPct: (() => {
-          const p = safeNum(raw.goldenCardDiscountPct ?? raw.goldenCardDiscountPercent, 0);
-          return p === 8 ? 8 : p === 5 ? 5 : 0;
-        })(),
+        goldenCardDiscountPct: Math.max(
+          0,
+          Math.min(100, safeNum(raw.goldenCardDiscountPct ?? raw.goldenCardDiscountPercent, 0))
+        ),
         goldenCardShoppingLimitPKR: Math.max(0, safeNum(raw.goldenCardShoppingLimitPKR, 0)),
         goldenCardUsedShoppingPKR: Math.max(0, safeNum(raw.goldenCardUsedShoppingPKR, 0)),
         returnVoucherBalancePKR: Math.max(
@@ -7530,6 +7541,136 @@ export function observePlatformMainSettings(
       5
     );
 
+    const rawGcMain =
+      mainData.goldenCardConfig && typeof mainData.goldenCardConfig === 'object'
+        ? (mainData.goldenCardConfig as Record<string, unknown>)
+        : {};
+    const rawGcLive =
+      liveRatesData.goldenCardConfig && typeof liveRatesData.goldenCardConfig === 'object'
+        ? (liveRatesData.goldenCardConfig as Record<string, unknown>)
+        : {};
+    const parseBool = (val: unknown, fallback: boolean): boolean => {
+      if (typeof val === 'boolean') return val;
+      if (typeof val === 'string') {
+        const s = val.trim().toLowerCase();
+        if (s === 'true' || s === '1' || s === 'on' || s === 'enabled') return true;
+        if (s === 'false' || s === '0' || s === 'off' || s === 'disabled') return false;
+      }
+      return fallback;
+    };
+    const parsePositiveInt = (val: unknown, fallback: number): number => {
+      const n = typeof val === 'number' ? val : Number(val);
+      if (!Number.isFinite(n) || n < 0) return fallback;
+      return Math.floor(n);
+    };
+    const parseLimitPkr = (val: unknown, fallback: number): number => {
+      const n = typeof val === 'number' ? val : Number(val);
+      if (!Number.isFinite(n) || n < 0 || n > 100000000) return fallback;
+      return Math.round(n);
+    };
+
+    const goldenCardConfig = {
+      enabled: parseBool(
+        rawGcMain.enabled ??
+          rawGcLive.enabled ??
+          mainData.goldenCardEnabled ??
+          liveRatesData.goldenCardEnabled,
+        true
+      ),
+      tier5DiscountPercent: parseRatePct(
+        rawGcMain.tier5DiscountPercent ??
+          rawGcLive.tier5DiscountPercent ??
+          mainData.goldenCardTier5Percent ??
+          liveRatesData.goldenCardTier5Percent,
+        5
+      ),
+      tier5ShoppingLimitPKR: parseLimitPkr(
+        rawGcMain.tier5ShoppingLimitPKR ??
+          rawGcLive.tier5ShoppingLimitPKR ??
+          mainData.goldenCardTier5LimitPKR ??
+          liveRatesData.goldenCardTier5LimitPKR,
+        50000
+      ),
+      tier5MinReferredUsers: parsePositiveInt(
+        rawGcMain.tier5MinReferredUsers ??
+          rawGcLive.tier5MinReferredUsers ??
+          mainData.goldenCardTier5MinReferredUsers ??
+          liveRatesData.goldenCardTier5MinReferredUsers ??
+          mainData.goldenCardTier5MinUsers ??
+          liveRatesData.goldenCardTier5MinUsers,
+        50
+      ),
+      tier5MinReferredBuyers: parsePositiveInt(
+        rawGcMain.tier5MinReferredBuyers ??
+          rawGcLive.tier5MinReferredBuyers ??
+          mainData.goldenCardTier5MinReferredBuyers ??
+          liveRatesData.goldenCardTier5MinReferredBuyers ??
+          mainData.goldenCardTier5MinBuyers ??
+          liveRatesData.goldenCardTier5MinBuyers,
+        10
+      ),
+      tier8DiscountPercent: parseRatePct(
+        rawGcMain.tier8DiscountPercent ??
+          rawGcLive.tier8DiscountPercent ??
+          mainData.goldenCardTier8Percent ??
+          liveRatesData.goldenCardTier8Percent,
+        8
+      ),
+      tier8ShoppingLimitPKR: parseLimitPkr(
+        rawGcMain.tier8ShoppingLimitPKR ??
+          rawGcLive.tier8ShoppingLimitPKR ??
+          mainData.goldenCardTier8LimitPKR ??
+          liveRatesData.goldenCardTier8LimitPKR,
+        100000
+      ),
+      tier8MinReferredUsers: parsePositiveInt(
+        rawGcMain.tier8MinReferredUsers ??
+          rawGcLive.tier8MinReferredUsers ??
+          mainData.goldenCardTier8MinReferredUsers ??
+          liveRatesData.goldenCardTier8MinReferredUsers ??
+          mainData.goldenCardTier8MinUsers ??
+          liveRatesData.goldenCardTier8MinUsers,
+        100
+      ),
+      tier8MinReferredBuyers: parsePositiveInt(
+        rawGcMain.tier8MinReferredBuyers ??
+          rawGcLive.tier8MinReferredBuyers ??
+          mainData.goldenCardTier8MinReferredBuyers ??
+          liveRatesData.goldenCardTier8MinReferredBuyers ??
+          mainData.goldenCardTier8MinBuyers ??
+          liveRatesData.goldenCardTier8MinBuyers,
+        30
+      ),
+      applyToPackages: parseBool(
+        rawGcMain.applyToPackages ??
+          rawGcLive.applyToPackages ??
+          mainData.goldenCardApplyToPackages ??
+          liveRatesData.goldenCardApplyToPackages,
+        true
+      ),
+      applyToShop: parseBool(
+        rawGcMain.applyToShop ??
+          rawGcLive.applyToShop ??
+          mainData.goldenCardApplyToShop ??
+          liveRatesData.goldenCardApplyToShop,
+        true
+      ),
+      applyToEscrow: parseBool(
+        rawGcMain.applyToEscrow ??
+          rawGcLive.applyToEscrow ??
+          mainData.goldenCardApplyToEscrow ??
+          liveRatesData.goldenCardApplyToEscrow,
+        false
+      ),
+      applyToAuctions: parseBool(
+        rawGcMain.applyToAuctions ??
+          rawGcLive.applyToAuctions ??
+          mainData.goldenCardApplyToAuctions ??
+          liveRatesData.goldenCardApplyToAuctions,
+        false
+      ),
+    };
+
     const mergedSettings: PlatformMainSettings = {
       supportInfo,
       supportLink,
@@ -7560,6 +7701,7 @@ export function observePlatformMainSettings(
       adminAuctionRefPercent,
       normalEscrowRefPercent,
       adminEscrowRefPercent,
+      goldenCardConfig,
     };
 
     cachedPlatformMainSettings = mergedSettings;
