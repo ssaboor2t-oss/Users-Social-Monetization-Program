@@ -171,6 +171,7 @@ export function clearAllClientSessionCaches(options?: { preserveBlockedLock?: bo
           k.startsWith(PREFIX + 'email_uid_map_') ||
           k.startsWith(PREFIX + 'backend_token_uid_') ||
           k === 'boss_social_canonical_session_v1' ||
+          k === 'boss_social_canonical_session_map_v1' ||
           k === 'boss_social_synced_canon_v1'
         ) {
           lsToDelete.push(k);

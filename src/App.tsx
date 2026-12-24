@@ -115,6 +115,8 @@ export const App: React.FC = () => {
     resolvedCanonicalUid,
     canonicalUser,
     setCanonicalUser,
+    authBlockedNotice,
+    clearAuthBlockedNotice,
     ensureAnonymousAuth,
     signOutFirebase,
     syncUserSessionPresence,
@@ -599,23 +601,22 @@ export const App: React.FC = () => {
       ? activeSession.userId
       : null;
 
+  const matchedCanonicalUser = useMemo(() => {
+    if (!canonicalUser || !activeSession) return null;
+    const cEmail = (canonicalUser.email || '').trim().toLowerCase();
+    const aEmail = (activeSession.email || '').trim().toLowerCase();
+    if (cEmail && aEmail) return cEmail === aEmail ? canonicalUser : null;
+    return canonicalUser.uid === activeSession.uid ? canonicalUser : null;
+  }, [canonicalUser, activeSession]);
+
   const earn = useEarnDashboard({
     userId: effectiveUserId,
     userName: activeSession?.displayName ?? null,
     userEmail: activeSession?.email ?? null,
     deviceId,
     isFirebaseUser: Boolean(activeSession?.isFirebaseUser),
-    canonicalBalancePkr:
-      canonicalUser &&
-      activeSession &&
-      (() => {
-        const cEmail = (canonicalUser.email || '').trim().toLowerCase();
-        const aEmail = (activeSession.email || '').trim().toLowerCase();
-        if (cEmail && aEmail) return cEmail === aEmail;
-        return canonicalUser.uid === activeSession.uid;
-      })()
-        ? canonicalUser.balancePKR
-        : undefined,
+    canonicalBalancePkr: matchedCanonicalUser?.balancePKR,
+    canonicalAccount: matchedCanonicalUser,
     activeSection:
       currentTab === 'EARN' ||
       currentTab === 'PROMOTE' ||
@@ -928,7 +929,7 @@ export const App: React.FC = () => {
         preferServer: true,
       });
       if (serverBlockCheck.isBlocked) {
-        const msg = `Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`;
+        const msg = `Account Blocked by Admin — Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`;
         fsService.setClientBlockedState({
           uid: targetResumeUid,
           email: fbEmail || savedEmail,
@@ -947,7 +948,9 @@ export const App: React.FC = () => {
     }
 
     setAdminBlockedNotice(null);
+    clearAuthBlockedNotice();
     storage.setSessionLocked(false);
+    storage.setLastSessionLoginMs(Date.now());
     const savedBackend = storage.getBackendAuthSession();
     if (
       savedBackend &&
@@ -974,45 +977,75 @@ export const App: React.FC = () => {
     setGuestProfile(null);
     setIsSessionUnlocked(true);
     return true;
-  }, [firebaseUser, syncUserSessionPresence, earn.supportInfo.whatsapp, earn.supportInfo.email, handleSignOut]);
+  }, [firebaseUser, syncUserSessionPresence, clearAuthBlockedNotice, earn.supportInfo.whatsapp, earn.supportInfo.email, handleSignOut]);
 
-  const serverSessionBlockVerifiedUidRef = useRef<string | null>(null);
+  const lastServerVerifyRef = useRef<{ uid: string; ts: number }>({ uid: '', ts: 0 });
 
-  // Cold-resume / APK session server block check (catches newly blocked accounts even before stale cache expires)
+  // Server-first verification on App Boot & Page Focus / Visibility / Online (bypasses offline cache via getDocFromServer)
   useEffect(() => {
     if (!isSessionUnlocked || !activeSession || activeSession.isDemoGuest || !activeSession.isFirebaseUser) {
       return;
     }
-    if (serverSessionBlockVerifiedUidRef.current === activeSession.uid) {
-      return;
-    }
-    serverSessionBlockVerifiedUidRef.current = activeSession.uid;
     let cancelled = false;
-    void fsService
-      .checkAccountBlockStatusForAuth({
-        uid: activeSession.uid,
-        email: activeSession.email,
-        preferServer: true,
-      })
-      .then((res) => {
-        if (cancelled || !res.isBlocked) return;
-        const msg = `Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`;
-        fsService.setClientBlockedState({
+    const runServerVerify = (force = false) => {
+      if (cancelled || !fsService.isNetworkOnline()) return;
+      const now = Date.now();
+      if (
+        !force &&
+        lastServerVerifyRef.current.uid === activeSession.uid &&
+        now - lastServerVerifyRef.current.ts < 4000
+      ) {
+        return;
+      }
+      lastServerVerifyRef.current = { uid: activeSession.uid, ts: now };
+      void fsService
+        .checkAccountBlockStatusForAuth({
           uid: activeSession.uid,
           email: activeSession.email,
-          blocked: true,
-          persist: true,
-          reason: msg,
+          preferServer: true,
+        })
+        .then((res) => {
+          if (cancelled) return;
+          if (res.isBlocked) {
+            const msg = `Account Blocked by Admin — Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`;
+            fsService.setClientBlockedState({
+              uid: activeSession.uid,
+              email: activeSession.email,
+              blocked: true,
+              persist: true,
+              reason: msg,
+            });
+            setAdminBlockedNotice(msg);
+            setUiToast('Account Blocked by Admin — Logging out immediately.');
+            void handleSignOut({ hardDisconnect: true, blockedLock: true });
+          } else if (res.forceLogoutTriggered) {
+            setUiToast('Session reset by Admin — Dobara login karein.');
+            void handleSignOut({ hardDisconnect: true, blockedLock: false });
+          }
+        })
+        .catch(() => {
+          // Non-fatal offline check; live observer handles updates once online
         });
-        setAdminBlockedNotice(msg);
-        setUiToast('Account blocked by Admin — Logging out immediately.');
-        void handleSignOut({ hardDisconnect: true, blockedLock: true });
-      })
-      .catch(() => {
-        // Non-fatal offline check; live observer handles updates once online
-      });
+    };
+
+    const isFreshUid = lastServerVerifyRef.current.uid !== activeSession.uid;
+    runServerVerify(isFreshUid);
+
+    const handleFocusOrOnline = () => runServerVerify(false);
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        runServerVerify(false);
+      }
+    };
+
+    window.addEventListener('focus', handleFocusOrOnline);
+    window.addEventListener('online', handleFocusOrOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       cancelled = true;
+      window.removeEventListener('focus', handleFocusOrOnline);
+      window.removeEventListener('online', handleFocusOrOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [
     isSessionUnlocked,
@@ -1037,8 +1070,18 @@ export const App: React.FC = () => {
       canonicalUser?.forceLogoutTriggered === true
   );
   useEffect(() => {
+    if (authBlockedNotice) {
+      setAdminBlockedNotice(authBlockedNotice);
+      setBackendSession(null);
+      setCachedGoogleUser(null);
+      setGuestProfile(null);
+      setIsSessionUnlocked(false);
+    }
+  }, [authBlockedNotice]);
+
+  useEffect(() => {
     if (isAccountBlocked && activeSession) {
-      const msg = `Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`;
+      const msg = `Account Blocked by Admin — Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: ${earn.supportInfo.whatsapp} (${earn.supportInfo.email})`;
       fsService.setClientBlockedState({
         uid: activeSession.uid,
         email: activeSession.email,
@@ -1056,13 +1099,14 @@ export const App: React.FC = () => {
       isSessionUnlocked &&
       activeSession &&
       !activeSession.isDemoGuest &&
-      adminBlockedNotice &&
+      (adminBlockedNotice || authBlockedNotice) &&
       canonicalUser &&
       !canonicalUser.isBlocked &&
       !canonicalUser.isSuspended &&
       !fsService.isCurrentAccountBlocked(activeSession.uid, activeSession.email)
     ) {
       setAdminBlockedNotice(null);
+      clearAuthBlockedNotice();
     }
   }, [
     isAccountBlocked,
@@ -1071,6 +1115,8 @@ export const App: React.FC = () => {
     activeSession,
     canonicalUser,
     adminBlockedNotice,
+    authBlockedNotice,
+    clearAuthBlockedNotice,
     earn.supportInfo.whatsapp,
     earn.supportInfo.email,
     handleSignOut,
@@ -1083,7 +1129,7 @@ export const App: React.FC = () => {
           lockedName={activeSession?.displayName ?? null}
           lockedEmail={activeSession?.email ?? null}
           deviceId={deviceId}
-          blockedNotice={adminBlockedNotice}
+          blockedNotice={adminBlockedNotice || authBlockedNotice}
           releaseLinks={releaseLinks}
           onQuickResumeSavedAccount={handleQuickResumeSavedAccount}
           onGoogleFirebaseSuccess={({ uid, name, email, photoUrl, kycData, balancePKR, role }) => {
@@ -1097,6 +1143,7 @@ export const App: React.FC = () => {
               persist: true,
             });
             setAdminBlockedNotice(null);
+            clearAuthBlockedNotice();
             storage.setSessionLocked(false);
             storage.setLastSessionLoginMs(Date.now());
             if (email) storage.mapEmailToUid(email, uid);

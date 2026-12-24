@@ -132,37 +132,28 @@ function parseBalanceValue(val: unknown): number {
   return 0;
 }
 
-export function parseDocUpdatedMs(raw?: Record<string, unknown> | null): number {
-  if (!raw) return 0;
-  const updatedRaw = raw.updatedAt as
-    | { toMillis?: () => number; seconds?: number }
-    | string
-    | number
-    | undefined;
-  if (updatedRaw && typeof updatedRaw === 'object') {
-    if (typeof updatedRaw.toMillis === 'function') return updatedRaw.toMillis();
-    if (typeof updatedRaw.seconds === 'number') return updatedRaw.seconds * 1000;
-  } else if (typeof updatedRaw === 'string') {
-    const parsed = Date.parse(updatedRaw);
+export function parseAnyTimestampMs(val: unknown): number {
+  if (val && typeof val === 'object') {
+    const obj = val as { toMillis?: () => number; seconds?: number; _seconds?: number };
+    if (typeof obj.toMillis === 'function') return obj.toMillis();
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) return obj.seconds * 1000;
+    if (typeof obj._seconds === 'number' && Number.isFinite(obj._seconds)) return obj._seconds * 1000;
+  } else if (typeof val === 'string') {
+    const num = Number(val.trim());
+    if (Number.isFinite(num) && num > 0) {
+      return num > 1e9 && num < 1e11 ? num * 1000 : num;
+    }
+    const parsed = Date.parse(val);
     if (Number.isFinite(parsed)) return parsed;
-  } else if (typeof updatedRaw === 'number' && Number.isFinite(updatedRaw)) {
-    return updatedRaw;
+  } else if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+    return val > 1e9 && val < 1e11 ? val * 1000 : val;
   }
   return 0;
 }
 
-export function parseAnyTimestampMs(val: unknown): number {
-  if (val && typeof val === 'object') {
-    const obj = val as { toMillis?: () => number; seconds?: number };
-    if (typeof obj.toMillis === 'function') return obj.toMillis();
-    if (typeof obj.seconds === 'number') return obj.seconds * 1000;
-  } else if (typeof val === 'string') {
-    const parsed = Date.parse(val);
-    if (Number.isFinite(parsed)) return parsed;
-  } else if (typeof val === 'number' && Number.isFinite(val)) {
-    return val;
-  }
-  return 0;
+export function parseDocUpdatedMs(raw?: Record<string, unknown> | null): number {
+  if (!raw) return 0;
+  return parseAnyTimestampMs(raw.updatedAt);
 }
 
 export function readDocBalancePKR(docData?: Record<string, unknown> | null): number {
@@ -232,7 +223,7 @@ export function hasExplicitBalanceTimestampOrTx(raw?: Record<string, unknown> | 
 
 /**
  * Returns the timestamp of the latest explicit withdraw lock/unlock write on a doc.
- * Checks explicit unlock/lock timestamp fields even when a doc has no balance field.
+ * Never lets routine task-earning balance updates overwrite an explicit Admin lock.
  */
 export function getWithdrawUnlockUpdateMs(raw?: Record<string, unknown> | null): number {
   if (!raw) return 0;
@@ -242,12 +233,13 @@ export function getWithdrawUnlockUpdateMs(raw?: Record<string, unknown> | null):
       raw.withdrawLockedAt ??
       raw.withdrawUnlockedAt ??
       raw.manualWithdrawOverrideAt ??
+      raw.min200PurchasedAt ??
       raw.adminUpdatedAtMs ??
       raw.adminUpdatedAt ??
       raw.lastAdminActionAt
   );
   if (explicitUnlockMs > 0) return explicitUnlockMs;
-  return getTrustedBalanceUpdateMs(raw) || parseDocUpdatedMs(raw);
+  return parseDocUpdatedMs(raw);
 }
 
 function getExplicitSyncTs(
@@ -308,6 +300,170 @@ function pickNewestDocWithField(
     }
   }
   return bestDoc;
+}
+
+export const FREE_MON_TS_KEYS = [
+  'freeMonetizationUpdatedMs',
+  'freeMonetizationUpdatedAt',
+  'adminUpdatedAtMs',
+  'adminUpdatedAt',
+  'lastAdminActionAt',
+] as const;
+
+export function readFreeMonetizationBooleanFromDoc(
+  raw?: Record<string, unknown> | null
+): boolean | undefined {
+  if (!raw) return undefined;
+  const boolValues = [
+    raw.freeMonetizationEnabled,
+    raw.freeMonetization,
+    raw.allowFreeMonetization,
+  ].filter((v): v is boolean => typeof v === 'boolean');
+  if (boolValues.length === 0) return undefined;
+  return boolValues.includes(false) ? false : boolValues.includes(true);
+}
+
+export function evaluateFreeMonetizationDocsList(
+  docs: Array<Record<string, unknown> | null | undefined>
+): { enabled?: boolean; limit?: number; updatedMs: number } {
+  const candidates = docs
+    .filter((d): d is Record<string, unknown> => Boolean(d))
+    .map((d) => {
+      const flag = readFreeMonetizationBooleanFromDoc(d);
+      if (flag === undefined) return null;
+      const explicitTs = getExplicitSyncTs(d, FREE_MON_TS_KEYS);
+      return {
+        val: flag,
+        hasExplicit: explicitTs > 0 ? 1 : 0,
+        ts: explicitTs > 0 ? explicitTs : parseDocUpdatedMs(d),
+      };
+    })
+    .filter((x): x is { val: boolean; hasExplicit: number; ts: number } => Boolean(x));
+
+  let enabled: boolean | undefined = undefined;
+  let updatedMs = 0;
+  if (candidates.length > 0) {
+    const hasAnyExplicit = candidates.some((c) => c.hasExplicit === 1);
+    const scoped = hasAnyExplicit ? candidates.filter((c) => c.hasExplicit === 1) : candidates;
+    const maxTs = Math.max(...scoped.map((c) => c.ts));
+    updatedMs = maxTs;
+    const newestCohort = maxTs > 0 ? scoped.filter((c) => c.ts >= maxTs - 800) : scoped;
+    enabled = newestCohort.some((c) => c.val === false)
+      ? false
+      : newestCohort.some((c) => c.val === true);
+  }
+
+  const freeLimitDoc = pickNewestDocWithField(docs, ['freePackageLimit'], FREE_MON_TS_KEYS);
+  const limit =
+    freeLimitDoc && typeof freeLimitDoc.freePackageLimit === 'number'
+      ? freeLimitDoc.freePackageLimit
+      : undefined;
+  const limitMs = freeLimitDoc ? getAdminSyncDocMs(freeLimitDoc, FREE_MON_TS_KEYS) : 0;
+
+  return {
+    enabled,
+    limit,
+    updatedMs: Math.max(updatedMs, limitMs),
+  };
+}
+
+export const GOLDEN_TS_KEYS = [
+  'goldenCardUpdatedMs',
+  'goldenCardUpdatedAt',
+  'adminUpdatedAtMs',
+  'adminUpdatedAt',
+  'lastAdminActionAt',
+] as const;
+
+const GOLDEN_DOC_FIELDS = [
+  'goldenCardTier',
+  'goldenCardDiscountPct',
+  'goldenCardDiscountPercent',
+  'goldenCardShoppingLimitPKR',
+  'goldenCardUsedShoppingPKR',
+  'goldenCardActive',
+];
+
+export function normalizeGoldenCardTierFromDoc(
+  docData?: Record<string, unknown> | null
+): 'NONE' | 'GOLD_5' | 'VIP_GOLD_8' | undefined {
+  if (!docData) return undefined;
+  const rawTier = safeStr(docData.goldenCardTier).trim().toUpperCase();
+  if (docData.goldenCardActive === false || rawTier === 'NONE') return 'NONE';
+  if (rawTier === 'VIP_GOLD_8' || rawTier === 'TIER_8') return 'VIP_GOLD_8';
+  if (rawTier === 'GOLD_5' || rawTier === 'TIER_5') return 'GOLD_5';
+  const rawPct = docData.goldenCardDiscountPercent ?? docData.goldenCardDiscountPct;
+  if (typeof rawPct === 'number' && Number.isFinite(rawPct)) {
+    if (rawPct >= 8) return 'VIP_GOLD_8';
+    if (rawPct >= 5) return 'GOLD_5';
+    if (rawPct <= 0 && docData.goldenCardActive === undefined) return 'NONE';
+  }
+  return undefined;
+}
+
+export function evaluateGoldenCardDocsList(
+  docs: Array<Record<string, unknown> | null | undefined>
+): {
+  goldenCardTier?: 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
+  goldenCardDiscountPct?: number;
+  goldenCardShoppingLimitPKR?: number;
+  goldenCardUsedShoppingPKR?: number;
+  goldenCardActive?: boolean;
+  goldenCardUpdatedMs: number;
+} {
+  const candidates = docs
+    .filter((d): d is Record<string, unknown> => Boolean(d))
+    .filter((d) => GOLDEN_DOC_FIELDS.some((k) => d[k] !== undefined && d[k] !== null))
+    .map((d) => {
+      const explicitTs = getExplicitSyncTs(d, GOLDEN_TS_KEYS);
+      return {
+        doc: d,
+        hasExplicit: explicitTs > 0 ? 1 : 0,
+        ts: explicitTs > 0 ? explicitTs : parseDocUpdatedMs(d),
+        tier: normalizeGoldenCardTierFromDoc(d),
+      };
+    });
+
+  if (candidates.length === 0) {
+    return { goldenCardUpdatedMs: 0 };
+  }
+
+  const hasAnyExplicit = candidates.some((c) => c.hasExplicit === 1);
+  const scoped = hasAnyExplicit ? candidates.filter((c) => c.hasExplicit === 1) : candidates;
+  const maxTs = Math.max(...scoped.map((c) => c.ts));
+  const cohort = maxTs > 0 ? scoped.filter((c) => c.ts >= maxTs - 800) : scoped;
+  const deactivatedInCohort = cohort.find(
+    (c) => c.doc.goldenCardActive === false || c.tier === 'NONE'
+  );
+  const goldenSource = (deactivatedInCohort ?? cohort[0]).doc;
+
+  const normalizedTier = normalizeGoldenCardTierFromDoc(goldenSource);
+  const rawPct = safeNum(
+    goldenSource.goldenCardDiscountPercent ?? goldenSource.goldenCardDiscountPct,
+    normalizedTier === 'VIP_GOLD_8' ? 8 : normalizedTier === 'GOLD_5' ? 5 : 0
+  );
+  const usedMax = Math.max(
+    0,
+    ...candidates.map((c) => safeNum(c.doc.goldenCardUsedShoppingPKR, 0))
+  );
+
+  return {
+    goldenCardTier: normalizedTier,
+    goldenCardDiscountPct:
+      normalizedTier === 'NONE' ? 0 : Math.max(0, Math.min(100, rawPct)),
+    goldenCardShoppingLimitPKR: Math.max(
+      0,
+      safeNum(goldenSource.goldenCardShoppingLimitPKR, 0)
+    ),
+    goldenCardUsedShoppingPKR: usedMax,
+    goldenCardActive:
+      typeof goldenSource.goldenCardActive === 'boolean'
+        ? goldenSource.goldenCardActive
+        : normalizedTier === 'NONE'
+          ? false
+          : undefined,
+    goldenCardUpdatedMs: getAdminSyncDocMs(goldenSource, GOLDEN_TS_KEYS),
+  };
 }
 
 export function resolveDocsForceLogoutMs(
@@ -793,7 +949,7 @@ export interface FsUserWallet {
   depositedBalancePKR?: number;
   referredUsersCount: number;
   referredBuyersCount: number;
-  goldenCardTier: 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
+  goldenCardTier?: 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
   goldenCardDiscountPct: number;
   goldenCardShoppingLimitPKR: number;
   goldenCardUsedShoppingPKR: number;
@@ -3511,34 +3667,8 @@ export function observeUserWallet(
       const { unlocked: resolvedUnlock, updatedMs: unlockUpdatedMs } =
         evaluateWithdrawUnlockDocsList(walletDocsList);
 
-      const GOLDEN_TS_KEYS = ['goldenCardUpdatedMs', 'goldenCardUpdatedAt', 'adminUpdatedAtMs', 'adminUpdatedAt', 'lastAdminActionAt'] as const;
-      const goldenSource =
-        pickNewestDocWithField(
-          walletDocsList,
-          [
-            'goldenCardTier',
-            'goldenCardDiscountPct',
-            'goldenCardDiscountPercent',
-            'goldenCardShoppingLimitPKR',
-            'goldenCardUsedShoppingPKR',
-            'goldenCardActive',
-          ],
-          GOLDEN_TS_KEYS
-        ) || raw;
-      const goldenCardUpdatedMs = getAdminSyncDocMs(goldenSource, GOLDEN_TS_KEYS);
-
-      const FREE_TS_KEYS = ['freeMonetizationUpdatedMs', 'freeMonetizationUpdatedAt', 'adminUpdatedAtMs', 'adminUpdatedAt', 'lastAdminActionAt'] as const;
-      const freeMonDoc = pickNewestDocWithField(
-        walletDocsList,
-        ['freeMonetizationEnabled'],
-        FREE_TS_KEYS
-      );
-      const freeLimitDoc = pickNewestDocWithField(
-        walletDocsList,
-        ['freePackageLimit'],
-        FREE_TS_KEYS
-      );
-      const freeMonetizationUpdatedMs = getAdminSyncDocMs(freeMonDoc || freeLimitDoc, FREE_TS_KEYS);
+      const goldenFields = evaluateGoldenCardDocsList(walletDocsList);
+      const freeFields = evaluateFreeMonetizationDocsList(walletDocsList);
 
       const refSource =
         pickNewestDocWithField(walletDocsList, [
@@ -3642,42 +3772,15 @@ export function observeUserWallet(
           0,
           Math.floor(safeNum(refSource.referredBuyersCount, safeNum(refSource.qualifiedReferralsCount, 0)))
         ),
-        goldenCardTier: (() => {
-          const t = safeStr(goldenSource.goldenCardTier).toUpperCase();
-          if (goldenSource.goldenCardActive === false || t === 'NONE') return 'NONE';
-          if (t === 'VIP_GOLD_8' || t === 'TIER_8') return 'VIP_GOLD_8';
-          if (t === 'GOLD_5' || t === 'TIER_5') return 'GOLD_5';
-          const pct = safeNum(
-            goldenSource.goldenCardDiscountPct ?? goldenSource.goldenCardDiscountPercent,
-            0
-          );
-          if (pct >= 8) return 'VIP_GOLD_8';
-          if (pct >= 5) return 'GOLD_5';
-          return 'NONE';
-        })(),
-        goldenCardDiscountPct: Math.max(
-          0,
-          Math.min(
-            100,
-            safeNum(goldenSource.goldenCardDiscountPct ?? goldenSource.goldenCardDiscountPercent, 0)
-          )
-        ),
-        goldenCardShoppingLimitPKR: Math.max(0, safeNum(goldenSource.goldenCardShoppingLimitPKR, 0)),
-        goldenCardUsedShoppingPKR: Math.max(0, safeNum(goldenSource.goldenCardUsedShoppingPKR, 0)),
-        goldenCardActive:
-          typeof goldenSource.goldenCardActive === 'boolean'
-            ? goldenSource.goldenCardActive
-            : undefined,
-        goldenCardUpdatedMs,
-        freeMonetizationEnabled:
-          typeof freeMonDoc?.freeMonetizationEnabled === 'boolean'
-            ? freeMonDoc.freeMonetizationEnabled
-            : undefined,
-        freePackageLimit:
-          freeLimitDoc && typeof freeLimitDoc.freePackageLimit === 'number'
-            ? freeLimitDoc.freePackageLimit
-            : undefined,
-        freeMonetizationUpdatedMs,
+        goldenCardTier: goldenFields.goldenCardTier,
+        goldenCardDiscountPct: goldenFields.goldenCardDiscountPct ?? 0,
+        goldenCardShoppingLimitPKR: goldenFields.goldenCardShoppingLimitPKR ?? 0,
+        goldenCardUsedShoppingPKR: goldenFields.goldenCardUsedShoppingPKR ?? 0,
+        goldenCardActive: goldenFields.goldenCardActive,
+        goldenCardUpdatedMs: goldenFields.goldenCardUpdatedMs,
+        freeMonetizationEnabled: freeFields.enabled,
+        freePackageLimit: freeFields.limit,
+        freeMonetizationUpdatedMs: freeFields.updatedMs,
         returnVoucherBalancePKR: Math.max(0, safeNum(voucherSource.returnVoucherBalancePKR, 0)),
         promo10kBonusClaimed: Boolean(statsSource.promo10kBonusClaimed),
       });
@@ -3954,14 +4057,14 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
     !clearedByNewerAdminWrite &&
     !(isActiveStatus && isBlockedFalse && !anyActiveBlockFlag);
 
-  // Genuine Admin unblock: unblockedAt >= blockedAt/suspendedAt while doc is set to active & not isBlocked: true
+  // Genuine Admin unblock: unblockedAt >= blockedAt/suspendedAt while no active block flag remains
   const explicitTimestampUnblock =
     unblockedMoreRecently &&
-    isActiveStatus &&
+    !anyActiveBlockFlag &&
+    (isActiveStatus || isBlockedFalse || !isBlockedStatus) &&
     raw.isBlocked !== true &&
     raw.blocked !== true &&
     raw.isBlockedByAdmin !== true &&
-    !isBlockedStatus &&
     !isSuspendedTrue &&
     raw.isDisabled !== true &&
     raw.accountDisabled !== true &&
@@ -4013,11 +4116,13 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
 
 export function evaluateWithdrawUnlockFromDoc(raw?: Record<string, unknown> | null): boolean | undefined {
   if (!raw) return undefined;
-  // Explicit Admin uncheck (`false`) takes highest precedence even if a legacy boolean still reads true
+  // Explicit Admin lock (`false`) takes highest precedence even if a legacy boolean still reads true
   if (
     raw.withdrawUnlocked === false ||
     raw.isWithdrawUnlocked === false ||
     raw.withdrawalUnlocked === false ||
+    raw.isWithdrawalUnlocked === false ||
+    raw.canWithdraw === false ||
     raw.trackAUnlocked === false ||
     raw.manualWithdrawOverride === false
   ) {
@@ -4027,6 +4132,8 @@ export function evaluateWithdrawUnlockFromDoc(raw?: Record<string, unknown> | nu
     raw.withdrawUnlocked === true ||
     raw.isWithdrawUnlocked === true ||
     raw.withdrawalUnlocked === true ||
+    raw.isWithdrawalUnlocked === true ||
+    raw.canWithdraw === true ||
     raw.trackAUnlocked === true ||
     raw.manualWithdrawOverride === true ||
     raw.hasPurchasedMin200Package === true ||
@@ -4043,11 +4150,24 @@ export function evaluateWithdrawUnlockDocsList(
   docs: Array<Record<string, unknown> | null | undefined>
 ): { unlocked: boolean | undefined; updatedMs: number } {
   const candidates = docs
-    .map((d) => ({
-      flag: evaluateWithdrawUnlockFromDoc(d),
-      ts: getWithdrawUnlockUpdateMs(d),
-    }))
-    .filter((x): x is { flag: boolean; ts: number } => x.flag !== undefined);
+    .map((d) => {
+      const flag = evaluateWithdrawUnlockFromDoc(d);
+      if (flag === undefined || !d) return null;
+      const hasExplicitAdminFlag =
+        d.withdrawUnlocked !== undefined ||
+        d.isWithdrawUnlocked !== undefined ||
+        d.withdrawalUnlocked !== undefined ||
+        d.isWithdrawalUnlocked !== undefined ||
+        d.canWithdraw !== undefined ||
+        d.trackAUnlocked !== undefined ||
+        d.manualWithdrawOverride !== undefined;
+      return {
+        flag,
+        hasExplicitAdminFlag,
+        ts: getWithdrawUnlockUpdateMs(d),
+      };
+    })
+    .filter((x): x is { flag: boolean; hasExplicitAdminFlag: boolean; ts: number } => Boolean(x));
 
   if (candidates.length === 0) {
     return { unlocked: undefined, updatedMs: 0 };
@@ -4173,11 +4293,19 @@ export async function checkAccountBlockStatusForAuth(params: {
   uid?: string | null;
   email?: string | null;
   preferServer?: boolean;
-}): Promise<{ isBlocked: boolean; primaryExplicitlyUnblocked: boolean }> {
+}): Promise<{
+  isBlocked: boolean;
+  primaryExplicitlyUnblocked: boolean;
+  forceLogoutTriggered: boolean;
+}> {
   const cleanEmail = (params.email || auth.currentUser?.email || '').trim().toLowerCase();
   const cleanUid = (params.uid || auth.currentUser?.uid || '').trim();
   if (!cleanUid && !cleanEmail) {
-    return { isBlocked: false, primaryExplicitlyUnblocked: false };
+    return {
+      isBlocked: false,
+      primaryExplicitlyUnblocked: false,
+      forceLogoutTriggered: false,
+    };
   }
 
   const preferServer = params.preferServer !== false;
@@ -4192,19 +4320,23 @@ export async function checkAccountBlockStatusForAuth(params: {
     new Set([emailShadowUid, legacyShadowUid].filter((id) => Boolean(id) && !primaryCandidateUids.includes(id)))
   );
 
-  const readOne = (collName: 'users' | 'userAccounts', id: string) =>
+  const readOne = (collName: 'users' | 'userAccounts' | 'userWallets' | 'wallets', id: string) =>
     getDocServerFirst(doc(db, collName, id), preferServer);
 
   const primaryReads = primaryCandidateUids.flatMap((id) => [
     readOne('users', id),
     !userAccountsPermissionDenied ? readOne('userAccounts', id) : Promise.resolve(null),
+    readOne('userWallets', id),
+    readOne('wallets', id),
   ]);
   const shadowReads = shadowIds.flatMap((sId) => [
     readOne('users', sId),
     !userAccountsPermissionDenied ? readOne('userAccounts', sId) : Promise.resolve(null),
+    readOne('userWallets', sId),
+    readOne('wallets', sId),
   ]);
 
-  // Also check any other users/userAccounts doc matching this verified Gmail (in case Admin blocked a secondary UID doc)
+  // Also check any other users/userAccounts/userWallets/wallets doc matching this verified Gmail
   const canQueryByEmail = Boolean(cleanEmail && auth.currentUser && !auth.currentUser.isAnonymous);
   const emailQueries = canQueryByEmail
     ? [
@@ -4218,6 +4350,8 @@ export async function checkAccountBlockStatusForAuth(params: {
               preferServer
             )
           : Promise.resolve(null),
+        readOne('userWallets', cleanEmail),
+        readOne('wallets', cleanEmail),
       ]
     : [];
 
@@ -4229,33 +4363,45 @@ export async function checkAccountBlockStatusForAuth(params: {
 
   const primaryUserDocs: Array<Record<string, unknown>> = [];
   const primaryAccDocs: Array<Record<string, unknown>> = [];
+  const primaryWalletDocs: Array<Record<string, unknown>> = [];
   const seenPrimaryPaths = new Set<string>();
-  const recordPrimarySnap = (snap: DocumentSnapshot<DocumentData> | null, isUserColl: boolean) => {
+  const recordPrimarySnap = (
+    snap: DocumentSnapshot<DocumentData> | null,
+    kind: 'user' | 'acc' | 'wallet'
+  ) => {
     if (!snap || !snap.exists()) return;
     if (!docMatchesExpectedEmail(snap.data() as Record<string, unknown>, cleanEmail)) return;
     if (seenPrimaryPaths.has(snap.ref.path)) return;
     seenPrimaryPaths.add(snap.ref.path);
     const data = snap.data() as Record<string, unknown>;
-    if (isUserColl) primaryUserDocs.push(data);
-    else primaryAccDocs.push(data);
+    if (kind === 'user') primaryUserDocs.push(data);
+    else if (kind === 'acc') primaryAccDocs.push(data);
+    else primaryWalletDocs.push(data);
   };
 
   for (let i = 0; i < primaryCandidateUids.length; i += 1) {
-    const uRes = primaryResults[i * 2];
-    const aRes = primaryResults[i * 2 + 1];
-    recordPrimarySnap(uRes?.status === 'fulfilled' ? uRes.value : null, true);
-    recordPrimarySnap(aRes?.status === 'fulfilled' ? aRes.value : null, false);
+    const base = i * 4;
+    const uRes = primaryResults[base];
+    const aRes = primaryResults[base + 1];
+    const wRes = primaryResults[base + 2];
+    const lwRes = primaryResults[base + 3];
+    recordPrimarySnap(uRes?.status === 'fulfilled' ? uRes.value : null, 'user');
+    recordPrimarySnap(aRes?.status === 'fulfilled' ? aRes.value : null, 'acc');
+    recordPrimarySnap(wRes?.status === 'fulfilled' ? wRes.value : null, 'wallet');
+    recordPrimarySnap(lwRes?.status === 'fulfilled' ? lwRes.value : null, 'wallet');
   }
 
   for (let i = 0; i < emailQueryResults.length; i += 1) {
     const r = emailQueryResults[i];
-    if (r?.status === 'fulfilled' && r.value) {
-      r.value.docs.forEach((d) => {
-        const isShadowId = d.id.startsWith('usr_');
-        if (!isShadowId) {
-          recordPrimarySnap(d, i === 0);
+    if (r?.status !== 'fulfilled' || !r.value) continue;
+    if (i < 2 && 'docs' in r.value) {
+      (r.value as QuerySnapshot<DocumentData>).docs.forEach((d) => {
+        if (!d.id.startsWith('usr_')) {
+          recordPrimarySnap(d, i === 0 ? 'user' : 'acc');
         }
       });
+    } else if (i >= 2 && 'exists' in r.value) {
+      recordPrimarySnap(r.value as DocumentSnapshot<DocumentData>, 'wallet');
     }
   }
 
@@ -4272,9 +4418,24 @@ export async function checkAccountBlockStatusForAuth(params: {
   const res = resolveAccountSuspensionState({
     userDoc: primaryUserDocs[0] ?? null,
     accountDoc: primaryAccDocs[0] ?? null,
-    extraPrimaryDocs: [...primaryUserDocs.slice(1), ...primaryAccDocs.slice(1)],
+    extraPrimaryDocs: [
+      ...primaryUserDocs.slice(1),
+      ...primaryAccDocs.slice(1),
+      ...primaryWalletDocs,
+    ],
     shadowDocs,
   });
+
+  const allCheckedDocs = [
+    ...primaryUserDocs,
+    ...primaryAccDocs,
+    ...primaryWalletDocs,
+    ...shadowDocs,
+  ];
+  const forceLogoutAtMs = resolveDocsForceLogoutMs(allCheckedDocs);
+  const sessionLoginMs = storage.getLastSessionLoginMs();
+  const forceLogoutTriggered =
+    forceLogoutAtMs > 0 && sessionLoginMs > 0 && forceLogoutAtMs > sessionLoginMs;
 
   setClientBlockedState({
     uid: cleanUid || authUid,
@@ -4284,7 +4445,10 @@ export async function checkAccountBlockStatusForAuth(params: {
     persist: true,
   });
 
-  return res;
+  return {
+    ...res,
+    forceLogoutTriggered,
+  };
 }
 
 export function normalizePhoneVariants(rawPhone?: string | null): string[] {
@@ -6163,53 +6327,11 @@ export function observeUserAccount(
         resolvedEmail
       );
 
-      const FREE_TS_KEYS = ['freeMonetizationUpdatedMs', 'freeMonetizationUpdatedAt', 'adminUpdatedAtMs', 'adminUpdatedAt', 'lastAdminActionAt'] as const;
-      const freeCandidates = accDocsList
-        .filter((d) => typeof d.freeMonetizationEnabled === 'boolean')
-        .map((d) => {
-          const explicitTs = getExplicitSyncTs(d, FREE_TS_KEYS);
-          return {
-            val: Boolean(d.freeMonetizationEnabled),
-            hasExplicit: explicitTs > 0 ? 1 : 0,
-            ts: explicitTs > 0 ? explicitTs : parseDocUpdatedMs(d),
-          };
-        });
-      let freeEnabled = false;
-      let freeMonetizationUpdatedMs = 0;
-      if (freeCandidates.length > 0) {
-        const hasAnyExplicit = freeCandidates.some((c) => c.hasExplicit === 1);
-        const scopedCandidates = hasAnyExplicit
-          ? freeCandidates.filter((c) => c.hasExplicit === 1)
-          : freeCandidates;
-        const maxFreeTs = Math.max(...scopedCandidates.map((c) => c.ts));
-        freeMonetizationUpdatedMs = maxFreeTs;
-        const newestFreeCohort =
-          maxFreeTs > 0 ? scopedCandidates.filter((c) => c.ts >= maxFreeTs - 800) : scopedCandidates;
-        // On tie, honor explicit Admin disable (`false`) so unchecking always takes effect
-        freeEnabled = newestFreeCohort.some((c) => c.val === false)
-          ? false
-          : newestFreeCohort.some((c) => c.val === true);
-      }
-      const freeLimitDoc = pickNewestDocWithField(accDocsList, ['freePackageLimit'], FREE_TS_KEYS);
-      const rawLimit =
-        freeLimitDoc && typeof freeLimitDoc.freePackageLimit === 'number'
-          ? freeLimitDoc.freePackageLimit
-          : undefined;
+      const freeFields = evaluateFreeMonetizationDocsList(accDocsList);
+      const rawLimit = freeFields.limit;
+      const freeMonetizationUpdatedMs = freeFields.updatedMs;
 
-      const GOLDEN_TS_KEYS = ['goldenCardUpdatedMs', 'goldenCardUpdatedAt', 'adminUpdatedAtMs', 'adminUpdatedAt', 'lastAdminActionAt'] as const;
-      const goldenSource = pickNewestDocWithField(
-        accDocsList,
-        [
-          'goldenCardTier',
-          'goldenCardDiscountPct',
-          'goldenCardDiscountPercent',
-          'goldenCardShoppingLimitPKR',
-          'goldenCardUsedShoppingPKR',
-          'goldenCardActive',
-        ],
-        GOLDEN_TS_KEYS
-      );
-      const goldenCardUpdatedMs = goldenSource ? getAdminSyncDocMs(goldenSource, GOLDEN_TS_KEYS) : 0;
+      const goldenFields = evaluateGoldenCardDocsList(accDocsList);
 
       const resolvedRole = resolveAuthoritativeUserRole({
         accDocs: accDocsList,
@@ -6247,44 +6369,15 @@ export function observeUserAccount(
         balanceUpdatedMs,
         hasBalanceField,
         hasExplicitBalanceWrite,
-        freeMonetizationEnabled: freeEnabled,
+        freeMonetizationEnabled: freeFields.enabled,
         freePackageLimit: rawLimit,
         freeMonetizationUpdatedMs,
-        goldenCardTier: goldenSource
-          ? (() => {
-              const t = safeStr(goldenSource.goldenCardTier).toUpperCase();
-              if (goldenSource.goldenCardActive === false || t === 'NONE') return 'NONE';
-              if (t === 'VIP_GOLD_8' || t === 'TIER_8') return 'VIP_GOLD_8';
-              if (t === 'GOLD_5' || t === 'TIER_5') return 'GOLD_5';
-              const pct = safeNum(
-                goldenSource.goldenCardDiscountPct ?? goldenSource.goldenCardDiscountPercent,
-                0
-              );
-              if (pct >= 8) return 'VIP_GOLD_8';
-              if (pct >= 5) return 'GOLD_5';
-              return 'NONE';
-            })()
-          : undefined,
-        goldenCardDiscountPct: goldenSource
-          ? Math.max(
-              0,
-              Math.min(
-                100,
-                safeNum(goldenSource.goldenCardDiscountPct ?? goldenSource.goldenCardDiscountPercent, 0)
-              )
-            )
-          : undefined,
-        goldenCardShoppingLimitPKR: goldenSource
-          ? Math.max(0, safeNum(goldenSource.goldenCardShoppingLimitPKR, 0))
-          : undefined,
-        goldenCardUsedShoppingPKR: goldenSource
-          ? Math.max(0, safeNum(goldenSource.goldenCardUsedShoppingPKR, 0))
-          : undefined,
-        goldenCardActive:
-          goldenSource && typeof goldenSource.goldenCardActive === 'boolean'
-            ? goldenSource.goldenCardActive
-            : undefined,
-        goldenCardUpdatedMs,
+        goldenCardTier: goldenFields.goldenCardTier,
+        goldenCardDiscountPct: goldenFields.goldenCardDiscountPct,
+        goldenCardShoppingLimitPKR: goldenFields.goldenCardShoppingLimitPKR,
+        goldenCardUsedShoppingPKR: goldenFields.goldenCardUsedShoppingPKR,
+        goldenCardActive: goldenFields.goldenCardActive,
+        goldenCardUpdatedMs: goldenFields.goldenCardUpdatedMs,
         qualifiedReferralsCount: maxQualifiedReferrals,
         totalSpentPKR: Math.max(0, ...accDocsList.map((d) => safeNum(d.totalSpentPKR, 0))),
         isBuyer: accDocsList.some((d) => d.isBuyer === true),

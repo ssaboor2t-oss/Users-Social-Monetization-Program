@@ -4,8 +4,11 @@ import {
   DocumentData,
   DocumentSnapshot,
   FirestoreError,
+  getDocFromServer,
+  getDocsFromServer,
   limit,
   onSnapshot,
+  Query,
   query,
   QuerySnapshot,
   Unsubscribe,
@@ -23,6 +26,8 @@ interface SharedDocSubscriber {
 }
 
 interface SharedDocEntry {
+  col: string;
+  docId: string;
   unsub: Unsubscribe;
   subscribers: Set<SharedDocSubscriber>;
   hasSnapshot: boolean;
@@ -36,6 +41,8 @@ interface SharedQuerySubscriber {
 }
 
 interface SharedQueryEntry {
+  col: string;
+  q: Query<DocumentData>;
   unsub: Unsubscribe;
   subscribers: Set<SharedQuerySubscriber>;
   hasSnapshot: boolean;
@@ -44,8 +51,18 @@ interface SharedQueryEntry {
 }
 
 const UNSUB_GRACE_MS = 2500;
+const SERVER_REFRESH_MIN_GAP_MS = 2500;
+const USER_STATE_COLLECTIONS = new Set([
+  'users',
+  'userAccounts',
+  'userWallets',
+  'wallets',
+  'adminRoles',
+]);
 const sharedDocPool = new Map<string, SharedDocEntry>();
 const sharedQueryPool = new Map<string, SharedQueryEntry>();
+let lastUserServerRefreshAt = 0;
+let userServerRefreshInFlight: Promise<void> | null = null;
 
 /**
  * Ref-counted single-document Firestore onSnapshot multiplexer.
@@ -72,6 +89,8 @@ export function subscribeSharedDoc(
 
   if (!entry) {
     const newEntry: SharedDocEntry = {
+      col: safeCol,
+      docId: safeId,
       unsub: () => {},
       subscribers: new Set([subscriber]),
       hasSnapshot: false,
@@ -167,7 +186,14 @@ export function subscribeSharedEmailQuery(
   let entry = sharedQueryPool.get(key);
 
   if (!entry) {
+    const q = query(
+      collection(db, safeCol),
+      where(safeField, '==', safeVal),
+      limit(3)
+    );
     const newEntry: SharedQueryEntry = {
+      col: safeCol,
+      q,
       unsub: () => {},
       subscribers: new Set([subscriber]),
       hasSnapshot: false,
@@ -175,11 +201,6 @@ export function subscribeSharedEmailQuery(
       unsubTimer: null,
     };
     sharedQueryPool.set(key, newEntry);
-    const q = query(
-      collection(db, safeCol),
-      where(safeField, '==', safeVal),
-      limit(3)
-    );
     newEntry.unsub = onSnapshot(
       q,
       (snapshot) => {
@@ -270,5 +291,81 @@ export function clearSharedDocCache(): void {
     }
   });
   sharedQueryPool.clear();
+  lastUserServerRefreshAt = 0;
 }
+
+/**
+ * Forces live server verification (getDocFromServer / getDocsFromServer) for all active
+ * shared user/account/wallet/role listeners when online, bypassing stale offline cache on
+ * app boot and page focus.
+ */
+export async function refreshSharedUserDocsFromServer(options?: {
+  force?: boolean;
+}): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+  if (userServerRefreshInFlight) {
+    return userServerRefreshInFlight;
+  }
+  const now = Date.now();
+  if (!options?.force && now - lastUserServerRefreshAt < SERVER_REFRESH_MIN_GAP_MS) {
+    return;
+  }
+
+  const docEntries = Array.from(sharedDocPool.values()).filter(
+    (e) => USER_STATE_COLLECTIONS.has(e.col) && e.subscribers.size > 0
+  );
+  const queryEntries = Array.from(sharedQueryPool.values()).filter(
+    (e) => USER_STATE_COLLECTIONS.has(e.col) && e.subscribers.size > 0
+  );
+
+  if (docEntries.length === 0 && queryEntries.length === 0) {
+    return;
+  }
+
+  lastUserServerRefreshAt = now;
+  userServerRefreshInFlight = (async () => {
+    const tasks: Array<Promise<void>> = [
+      ...docEntries.map(async (entry) => {
+        try {
+          const serverSnap = await getDocFromServer(doc(db, entry.col, entry.docId));
+          entry.hasSnapshot = true;
+          entry.lastSnapshot = serverSnap;
+          entry.subscribers.forEach((sub) => {
+            try {
+              sub.onNext(serverSnap);
+            } catch {
+              // isolate subscriber errors
+            }
+          });
+        } catch {
+          // ignore offline/transient or permission errors
+        }
+      }),
+      ...queryEntries.map(async (entry) => {
+        try {
+          const serverSnap = await getDocsFromServer(entry.q);
+          entry.hasSnapshot = true;
+          entry.lastSnapshot = serverSnap;
+          entry.subscribers.forEach((sub) => {
+            try {
+              sub.onNext(serverSnap);
+            } catch {
+              // isolate subscriber errors
+            }
+          });
+        } catch {
+          // ignore offline/transient or permission errors
+        }
+      }),
+    ];
+    await Promise.allSettled(tasks);
+  })().finally(() => {
+    userServerRefreshInFlight = null;
+  });
+
+  return userServerRefreshInFlight;
+}
+
 

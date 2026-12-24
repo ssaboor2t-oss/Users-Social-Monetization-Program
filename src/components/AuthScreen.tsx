@@ -55,6 +55,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setCanonicalUser,
     authRedirectError,
     clearAuthRedirectError,
+    clearAuthBlockedNotice,
   } = useAuth();
 
   const [isSigningIn, setIsSigningIn] = useState(false);
@@ -195,6 +196,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         blocked: false,
         persist: true,
       });
+      clearAuthBlockedNotice();
       setCanonicalSessionMapping(
         canonicalUid,
         mergeRes.linkedUids || [canonicalUid, fbUser.uid],
@@ -387,7 +389,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         {effectiveBlockedNotice && (
           <div className="rounded-xl bg-red-950/90 border border-red-400 p-3 text-xs font-semibold text-red-100 flex items-start gap-2 shadow-lg">
             <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-            <span>{effectiveBlockedNotice}</span>
+            <div className="space-y-0.5">
+              <p className="font-extrabold text-red-200 uppercase tracking-wide text-[11px]">
+                Account Blocked by Admin
+              </p>
+              <p>{effectiveBlockedNotice}</p>
+            </div>
           </div>
         )}
 

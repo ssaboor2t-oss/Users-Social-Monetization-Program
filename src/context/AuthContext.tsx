@@ -21,12 +21,16 @@ import {
 import { auth, authPersistenceReady, db, ensureFirebaseAuth, googleProvider } from '../firebase';
 import {
   clearSharedDocCache,
+  refreshSharedUserDocsFromServer,
   subscribeSharedDoc,
   subscribeSharedEmailQuery,
 } from '../utils/sharedDocSnapshot';
 import {
   checkAccountBlockStatusForAuth,
   clearCanonicalSessionMapping,
+  evaluateFreeMonetizationDocsList,
+  evaluateGoldenCardDocsList,
+  evaluateWithdrawUnlockDocsList,
   isCurrentAccountBlocked,
   isNetworkOnline,
   resetUserAccountsPermissionCache,
@@ -355,6 +359,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [canonicalUser, setCanonicalUser] = useState<CanonicalUserAccount | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
+  const [authBlockedNotice, setAuthBlockedNotice] = useState<string | null>(null);
 
   const ensureAnonymousAuth = useCallback(async (): Promise<FirebaseUser | null> => {
     return ensureFirebaseAuth();
@@ -362,6 +367,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearAuthRedirectError = useCallback(() => {
     setAuthRedirectError(null);
+  }, []);
+
+  const clearAuthBlockedNotice = useCallback(() => {
+    setAuthBlockedNotice(null);
   }, []);
 
   const syncUserSessionPresence = useCallback(
@@ -625,11 +634,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let authAFromCache = false;
     let usrUFromCache = false;
     let usrAFromCache = false;
+    let lwFromCache = false;
+    let authWFromCache = false;
+    let authLwFromCache = false;
+    let usrWFromCache = false;
+    let usrLwFromCache = false;
+    let emailWFromCache = false;
+    let emailLwFromCache = false;
     let serverZeroRefreshDone = false;
     let serverZeroRefreshInFlight = false;
     let serverBlockRefreshDone = false;
     let serverBlockRefreshInFlight = false;
     let serverBlockTimer: ReturnType<typeof setTimeout> | null = null;
+    let forceSignOutStarted = false;
     let hasAnySnapshot = false;
     const receivedBalSources = new Set<string>();
     let expectedBalSourcesCount = 4;
@@ -700,10 +717,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const accountPairs: Array<{ doc: Record<string, unknown> | null; fromCache: boolean }> = [
         { doc: safeU, fromCache: uFromCache },
         { doc: safeA, fromCache: aFromCache },
+        { doc: safeW, fromCache: wFromCache },
+        { doc: safeLw, fromCache: lwFromCache },
         { doc: safeAuthU, fromCache: authUFromCache },
         { doc: safeAuthA, fromCache: authAFromCache },
+        { doc: safeAuthW, fromCache: authWFromCache },
+        { doc: safeAuthLw, fromCache: authLwFromCache },
         { doc: safeUsrU, fromCache: usrUFromCache },
         { doc: safeUsrA, fromCache: usrAFromCache },
+        { doc: safeUsrW, fromCache: usrWFromCache },
+        { doc: safeUsrLw, fromCache: usrLwFromCache },
+        { doc: safeEmailW, fromCache: emailWFromCache },
+        { doc: safeEmailLw, fromCache: emailLwFromCache },
       ].filter((p) => Boolean(p.doc));
 
       const primaryUserDoc = safeU || safeAuthU || safeEmailUsers[0] || null;
@@ -734,19 +759,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           getDocFromServer(doc(db, 'users', targetUid)),
           getDocFromServer(doc(db, 'userAccounts', targetUid)),
           getDocFromServer(doc(db, 'userWallets', targetUid)),
+          getDocFromServer(doc(db, 'wallets', targetUid)),
           ...(hasDistinctAuth
             ? [
                 getDocFromServer(doc(db, 'users', authUidNow)),
                 getDocFromServer(doc(db, 'userAccounts', authUidNow)),
+                getDocFromServer(doc(db, 'userWallets', authUidNow)),
+                getDocFromServer(doc(db, 'wallets', authUidNow)),
               ]
-            : [Promise.resolve(null), Promise.resolve(null)]),
+            : [
+                Promise.resolve(null),
+                Promise.resolve(null),
+                Promise.resolve(null),
+                Promise.resolve(null),
+              ]),
           ...(hasDistinctUsr
             ? [
                 getDocFromServer(doc(db, 'users', usrAuthUidNow)),
                 getDocFromServer(doc(db, 'userAccounts', usrAuthUidNow)),
+                getDocFromServer(doc(db, 'userWallets', usrAuthUidNow)),
+                getDocFromServer(doc(db, 'wallets', usrAuthUidNow)),
               ]
-            : [Promise.resolve(null), Promise.resolve(null)]),
-        ]).then(([sU, sA, sW, sAU, sAA, sUU, sUA]) => {
+            : [
+                Promise.resolve(null),
+                Promise.resolve(null),
+                Promise.resolve(null),
+                Promise.resolve(null),
+              ]),
+        ]).then(([sU, sA, sW, sLw, sAU, sAA, sAW, sALw, sUU, sUA, sUW, sULw]) => {
           serverBlockRefreshInFlight = false;
           serverBlockRefreshDone = true;
           if (cancelled) return;
@@ -762,6 +802,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             wFromCache = false;
             wRaw = sW.value.exists() ? (sW.value.data() as Record<string, unknown>) : null;
           }
+          if (sLw && sLw.status === 'fulfilled' && sLw.value) {
+            lwFromCache = false;
+            lwRaw = sLw.value.exists() ? (sLw.value.data() as Record<string, unknown>) : null;
+          }
           if (sAU && sAU.status === 'fulfilled' && sAU.value) {
             authUFromCache = false;
             authURaw = sAU.value.exists() ? (sAU.value.data() as Record<string, unknown>) : null;
@@ -770,6 +814,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             authAFromCache = false;
             authARaw = sAA.value.exists() ? (sAA.value.data() as Record<string, unknown>) : null;
           }
+          if (sAW && sAW.status === 'fulfilled' && sAW.value) {
+            authWFromCache = false;
+            authWRaw = sAW.value.exists() ? (sAW.value.data() as Record<string, unknown>) : null;
+          }
+          if (sALw && sALw.status === 'fulfilled' && sALw.value) {
+            authLwFromCache = false;
+            authLwRaw = sALw.value.exists() ? (sALw.value.data() as Record<string, unknown>) : null;
+          }
           if (sUU && sUU.status === 'fulfilled' && sUU.value) {
             usrUFromCache = false;
             usrURaw = sUU.value.exists() ? (sUU.value.data() as Record<string, unknown>) : null;
@@ -777,6 +829,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (sUA && sUA.status === 'fulfilled' && sUA.value) {
             usrAFromCache = false;
             usrARaw = sUA.value.exists() ? (sUA.value.data() as Record<string, unknown>) : null;
+          }
+          if (sUW && sUW.status === 'fulfilled' && sUW.value) {
+            usrWFromCache = false;
+            usrWRaw = sUW.value.exists() ? (sUW.value.data() as Record<string, unknown>) : null;
+          }
+          if (sULw && sULw.status === 'fulfilled' && sULw.value) {
+            usrLwFromCache = false;
+            usrLwRaw = sULw.value.exists() ? (sULw.value.data() as Record<string, unknown>) : null;
           }
           emitCanonical();
         });
@@ -927,6 +987,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         safeStr(safeU?.referralCode || safeA?.referralCode || safeW?.referralCode || safeUsrU?.referralCode) ||
         `BOSS-${targetUid.slice(-6).toUpperCase()}`;
 
+      const freeFields = evaluateFreeMonetizationDocsList(allDocs);
+      const goldenFields = evaluateGoldenCardDocsList(allDocs);
+      const unlockFields = evaluateWithdrawUnlockDocsList(allDocs);
+
       const isBlockedOrForcedOut = blockResolution.isBlocked || isForceLogoutTriggered;
 
       setCanonicalUser(() => ({
@@ -939,6 +1003,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isBlocked: blockResolution.isBlocked,
         isSuspended: blockResolution.isBlocked,
         forceLogoutTriggered: isForceLogoutTriggered,
+        freeMonetizationEnabled: freeFields.enabled,
+        freePackageLimit: freeFields.limit,
+        freeMonetizationUpdatedMs: freeFields.updatedMs,
+        withdrawUnlocked: unlockFields.unlocked,
+        unlockUpdatedMs: unlockFields.updatedMs,
+        goldenCardTier: goldenFields.goldenCardTier,
+        goldenCardDiscountPct: goldenFields.goldenCardDiscountPct,
+        goldenCardShoppingLimitPKR: goldenFields.goldenCardShoppingLimitPKR,
+        goldenCardUsedShoppingPKR: goldenFields.goldenCardUsedShoppingPKR,
+        goldenCardActive: goldenFields.goldenCardActive,
+        goldenCardUpdatedMs: goldenFields.goldenCardUpdatedMs,
         role: bestRole,
         photoURL: bestPhoto,
         referredBy,
@@ -947,6 +1022,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         referrerCode,
         referralCode,
       }));
+
+      if (isBlockedOrForcedOut && !forceSignOutStarted) {
+        forceSignOutStarted = true;
+        const blockMsg =
+          'Account Blocked by Admin: Admin ne aapka account temporarily block/suspend kar diya hai. Support se rabta karein: 03355918981 (ssaboor2t@gmail.com)';
+        if (blockResolution.isBlocked) {
+          setAuthBlockedNotice(blockMsg);
+          setClientBlockedState({
+            uid: targetUid,
+            email: bestEmail || expectedEmailLower,
+            linkedUids: linkedUidsForBlock,
+            blocked: true,
+            persist: true,
+            reason: blockMsg,
+          });
+        }
+        clearSharedDocCache();
+        clearCachedCanonicalSync();
+        clearCanonicalSessionMapping();
+        storage.clearAllClientSessionCaches({ preserveBlockedLock: blockResolution.isBlocked });
+        storage.setSessionLocked(blockResolution.isBlocked);
+        resetUserAccountsPermissionCache();
+        setResolvedCanonicalUid(null);
+        setCanonicalUser(null);
+        if (isCapacitorNativeAndroid()) {
+          void GoogleAuth.signOut().catch(() => {});
+        }
+        void signOut(auth)
+          .catch(() => {})
+          .finally(() => {
+            if (!cancelled) setFirebaseUser(null);
+          });
+      }
     };
 
     void (async () => {
@@ -1040,11 +1148,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (snap) => {
             hasAnySnapshot = true;
             receivedBalSources.add('lw');
+            lwFromCache = snap.metadata.fromCache;
             lwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
             emitCanonical();
           },
           () => {
             receivedBalSources.add('lw');
+            lwFromCache = false;
             emitCanonical();
           }
         )
@@ -1106,11 +1216,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             (snap) => {
               hasAnySnapshot = true;
               receivedBalSources.add('auth_w');
+              authWFromCache = snap.metadata.fromCache;
               authWRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
             () => {
               receivedBalSources.add('auth_w');
+              authWFromCache = false;
               emitCanonical();
             }
           ),
@@ -1120,11 +1232,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             (snap) => {
               hasAnySnapshot = true;
               receivedBalSources.add('auth_lw');
+              authLwFromCache = snap.metadata.fromCache;
               authLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
             () => {
               receivedBalSources.add('auth_lw');
+              authLwFromCache = false;
               emitCanonical();
             }
           ),
@@ -1185,11 +1299,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             (snap) => {
               hasAnySnapshot = true;
               receivedBalSources.add('usr_w');
+              usrWFromCache = snap.metadata.fromCache;
               usrWRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
             () => {
               receivedBalSources.add('usr_w');
+              usrWFromCache = false;
               emitCanonical();
             }
           ),
@@ -1199,11 +1315,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             (snap) => {
               hasAnySnapshot = true;
               receivedBalSources.add('usr_lw');
+              usrLwFromCache = snap.metadata.fromCache;
               usrLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
             () => {
               receivedBalSources.add('usr_lw');
+              usrLwFromCache = false;
               emitCanonical();
             }
           )
@@ -1218,11 +1336,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               (snap) => {
                 hasAnySnapshot = true;
                 receivedBalSources.add('email_w');
+                emailWFromCache = snap.metadata.fromCache;
                 emailWRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
                 emitCanonical();
               },
               () => {
                 receivedBalSources.add('email_w');
+                emailWFromCache = false;
                 emitCanonical();
               }
             ),
@@ -1232,11 +1352,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               (snap) => {
                 hasAnySnapshot = true;
                 receivedBalSources.add('email_lw');
+                emailLwFromCache = snap.metadata.fromCache;
                 emailLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
                 emitCanonical();
               },
               () => {
                 receivedBalSources.add('email_lw');
+                emailLwFromCache = false;
                 emitCanonical();
               }
             )
@@ -1285,6 +1407,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             () => {}
           )
         );
+      }
+
+      // Server-First Verification on App Boot & Page Focus (bypasses offline cache via getDocFromServer / getDocsFromServer)
+      if (isNetworkOnline()) {
+        void refreshSharedUserDocsFromServer({ force: true });
+      }
+      const handleServerRevalidate = () => {
+        if (cancelled) return;
+        if (document.visibilityState && document.visibilityState !== 'visible') return;
+        if (isNetworkOnline()) {
+          void refreshSharedUserDocsFromServer();
+        }
+      };
+      if (typeof window !== 'undefined') {
+        window.addEventListener('focus', handleServerRevalidate);
+        window.addEventListener('online', handleServerRevalidate);
+        document.addEventListener('visibilitychange', handleServerRevalidate);
+        unsubs.push(() => {
+          window.removeEventListener('focus', handleServerRevalidate);
+          window.removeEventListener('online', handleServerRevalidate);
+          document.removeEventListener('visibilitychange', handleServerRevalidate);
+        });
       }
     })();
 
@@ -1386,6 +1530,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signInWithGooglePopup = useCallback(async (loginHint?: string): Promise<UserCredential> => {
     setAuthRedirectError(null);
+    setAuthBlockedNotice(null);
     await authPersistenceReady;
     await setPersistence(auth, browserLocalPersistence).catch(() => {});
     const cleanHint = (loginHint || '').trim().toLowerCase();
@@ -1523,6 +1668,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isAuthLoading,
       authRedirectError,
       clearAuthRedirectError,
+      authBlockedNotice,
+      clearAuthBlockedNotice,
       signInWithGooglePopup,
       signOutFirebase,
       syncUserSessionPresence,
@@ -1536,6 +1683,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isAuthLoading,
       authRedirectError,
       clearAuthRedirectError,
+      authBlockedNotice,
+      clearAuthBlockedNotice,
       signInWithGooglePopup,
       signOutFirebase,
       syncUserSessionPresence,

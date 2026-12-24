@@ -47,6 +47,8 @@ import {
 } from '../utils/draftPersistence';
 import * as adminApi from '../services/adminApi';
 import * as fsService from '../services/firestoreService';
+import type { CanonicalUserAccount } from '../context/useAuth';
+import { refreshSharedUserDocsFromServer } from '../utils/sharedDocSnapshot';
 import { resolveEffectiveTaskCategory } from '../utils/autoCategory';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../firebase';
@@ -139,7 +141,7 @@ function buildDefaultWalletState(hasUserId: boolean, userId?: string | null): Us
       invitedFriends: [],
       referredUsersCount: 0,
       referredBuyersCount: 0,
-      goldenCardTier: 'NONE',
+      goldenCardTier: undefined,
       goldenCardDiscountPct: 0,
       goldenCardShoppingLimitPKR: 0,
       goldenCardUsedShoppingPKR: 0,
@@ -486,6 +488,7 @@ export function useEarnDashboard(params: {
   deviceId: string;
   isFirebaseUser: boolean;
   canonicalBalancePkr?: number;
+  canonicalAccount?: CanonicalUserAccount | null;
   activeSection?: EarnDashboardSection;
 }) {
   const {
@@ -495,6 +498,7 @@ export function useEarnDashboard(params: {
     deviceId,
     isFirebaseUser,
     canonicalBalancePkr,
+    canonicalAccount,
     activeSection = 'EARN',
   } = params;
 
@@ -530,8 +534,11 @@ export function useEarnDashboard(params: {
   const organicReferralUnlockRef = useRef<boolean>(false);
   const accountSuspendedRef = useRef<boolean>(false);
   const walletSuspendedRef = useRef<boolean>(false);
+  const canonicalWithdrawFlagRef = useRef<boolean | undefined>(undefined);
+  const canonicalUnlockUpdatedMsRef = useRef<number>(0);
   const accountFreeMonRef = useRef<{ enabled?: boolean; limit?: number; ts: number }>({ ts: 0 });
   const walletFreeMonRef = useRef<{ enabled?: boolean; limit?: number; ts: number }>({ ts: 0 });
+  const canonicalFreeMonRef = useRef<{ enabled?: boolean; limit?: number; ts: number }>({ ts: 0 });
   const accountGoldenRef = useRef<{
     tier?: GoldenCardTier;
     pct?: number;
@@ -548,6 +555,14 @@ export function useEarnDashboard(params: {
     active?: boolean;
     ts: number;
   }>({ ts: 0 });
+  const canonicalGoldenRef = useRef<{
+    tier?: GoldenCardTier;
+    pct?: number;
+    limit?: number;
+    used?: number;
+    active?: boolean;
+    ts: number;
+  }>({ ts: 0 });
   const liveTaskPendingRef = useRef<{ known: boolean; count: number; sumPKR: number }>({
     known: false,
     count: 0,
@@ -555,60 +570,67 @@ export function useEarnDashboard(params: {
   });
 
   const computeLiveFreeMonetization = useCallback((): { enabled: boolean; limit?: number } => {
-    const a = accountFreeMonRef.current;
-    const w = walletFreeMonRef.current;
+    const candidates = [accountFreeMonRef.current, walletFreeMonRef.current, canonicalFreeMonRef.current];
+    const withFlag = candidates.filter((c) => c.enabled !== undefined);
     let enabled = false;
-    if (a.enabled !== undefined && w.enabled === undefined) {
-      enabled = a.enabled;
-    } else if (a.enabled === undefined && w.enabled !== undefined) {
-      enabled = w.enabled;
-    } else if (a.enabled !== undefined && w.enabled !== undefined) {
-      if (a.enabled === w.enabled) {
-        enabled = a.enabled;
-      } else if (a.ts > w.ts + 800) {
-        enabled = a.enabled;
-      } else if (w.ts > a.ts + 800) {
-        enabled = w.enabled;
-      } else {
-        // Explicit Admin disable (`false`) always wins on tie
-        enabled = false;
+    if (withFlag.length > 0) {
+      let best = withFlag[0];
+      for (const cur of withFlag.slice(1)) {
+        if (cur.ts > best.ts + 800) {
+          best = cur;
+        } else if (Math.abs(cur.ts - best.ts) <= 800 && cur.enabled === false) {
+          best = cur;
+        }
       }
+      enabled = best.enabled === true;
     }
-    const limit =
-      a.limit !== undefined && w.limit !== undefined
-        ? a.ts >= w.ts
-          ? a.limit
-          : w.limit
-        : a.limit ?? w.limit;
+    const withLimit = candidates.filter((c) => c.limit !== undefined);
+    let limit: number | undefined = undefined;
+    if (withLimit.length > 0) {
+      let bestLim = withLimit[0];
+      for (const cur of withLimit.slice(1)) {
+        if (cur.ts >= bestLim.ts) {
+          bestLim = cur;
+        }
+      }
+      limit = bestLim.limit;
+    }
     return { enabled, limit };
   }, []);
 
   const computeLiveGoldenCardFields = useCallback(() => {
     const a = accountGoldenRef.current;
     const w = walletGoldenRef.current;
-    const hasA =
-      a.tier !== undefined || a.pct !== undefined || a.limit !== undefined || a.active !== undefined;
-    const hasW =
-      w.tier !== undefined || w.pct !== undefined || w.limit !== undefined || w.active !== undefined;
-    const chosen =
-      hasA && hasW
-        ? a.ts > w.ts + 800
-          ? a
-          : w.ts > a.ts + 800
-            ? w
-            : w.active === false || w.tier === 'NONE'
-              ? w
-              : a.active === false || a.tier === 'NONE'
-                ? a
-                : w
-        : hasW
-          ? w
-          : a;
+    const c = canonicalGoldenRef.current;
+    const candidates = [w, a, c].filter(
+      (item) =>
+        item.tier !== undefined ||
+        item.pct !== undefined ||
+        item.limit !== undefined ||
+        item.active !== undefined
+    );
+    let chosen: typeof a = { ts: 0 };
+    if (candidates.length > 0) {
+      chosen = candidates[0];
+      for (const cur of candidates.slice(1)) {
+        if (cur.ts > chosen.ts + 800) {
+          chosen = cur;
+        } else if (Math.abs(cur.ts - chosen.ts) <= 800) {
+          const curDeactivated = cur.active === false || cur.tier === 'NONE';
+          const chosenDeactivated = chosen.active === false || chosen.tier === 'NONE';
+          if (curDeactivated && !chosenDeactivated) {
+            chosen = cur;
+          } else if (cur.ts > chosen.ts && curDeactivated === chosenDeactivated) {
+            chosen = cur;
+          }
+        }
+      }
+    }
     return {
-      goldenCardTier: chosen.tier ?? 'NONE',
+      goldenCardTier: chosen.tier,
       goldenCardDiscountPct: chosen.pct ?? 0,
       goldenCardShoppingLimitPKR: chosen.limit ?? 0,
-      goldenCardUsedShoppingPKR: Math.max(a.used ?? 0, w.used ?? 0, chosen.used ?? 0),
+      goldenCardUsedShoppingPKR: Math.max(a.used ?? 0, w.used ?? 0, c.used ?? 0, chosen.used ?? 0),
       goldenCardActive: chosen.active,
     };
   }, []);
@@ -657,35 +679,32 @@ export function useEarnDashboard(params: {
   }, []);
 
   const computeLiveWithdrawState = useCallback((): { unlocked: boolean; lockedByAdmin: boolean } => {
-    const aFlag = accountWithdrawFlagRef.current;
-    const wFlag = walletWithdrawFlagRef.current;
-    const aTs = accountUnlockUpdatedMsRef.current;
-    const wTs = walletUnlockUpdatedMsRef.current;
+    const entries: Array<{ flag: boolean; ts: number }> = [];
+    if (accountWithdrawFlagRef.current !== undefined) {
+      entries.push({ flag: accountWithdrawFlagRef.current, ts: accountUnlockUpdatedMsRef.current });
+    }
+    if (walletWithdrawFlagRef.current !== undefined) {
+      entries.push({ flag: walletWithdrawFlagRef.current, ts: walletUnlockUpdatedMsRef.current });
+    }
+    if (canonicalWithdrawFlagRef.current !== undefined) {
+      entries.push({ flag: canonicalWithdrawFlagRef.current, ts: canonicalUnlockUpdatedMsRef.current });
+    }
 
     let adminFlag: boolean | undefined = undefined;
     let adminFlagMs = 0;
 
-    if (aFlag !== undefined && wFlag === undefined) {
-      adminFlag = aFlag;
-      adminFlagMs = aTs;
-    } else if (aFlag === undefined && wFlag !== undefined) {
-      adminFlag = wFlag;
-      adminFlagMs = wTs;
-    } else if (aFlag !== undefined && wFlag !== undefined) {
-      if (aFlag === wFlag) {
-        adminFlag = aFlag;
-        adminFlagMs = Math.max(aTs, wTs);
-      } else if (aTs > wTs + 800) {
-        adminFlag = aFlag;
-        adminFlagMs = aTs;
-      } else if (wTs > aTs + 800) {
-        adminFlag = wFlag;
-        adminFlagMs = wTs;
-      } else {
-        // On conflict with equal/unknown timestamps, honor explicit Admin lock (false)
-        adminFlag = false;
-        adminFlagMs = Math.max(aTs, wTs);
+    if (entries.length > 0) {
+      let best = entries[0];
+      for (const cur of entries.slice(1)) {
+        if (cur.ts > best.ts + 800) {
+          best = cur;
+        } else if (Math.abs(cur.ts - best.ts) <= 800 && cur.flag === false) {
+          // On conflict with equal/unknown timestamps, honor explicit Admin lock (false)
+          best = cur;
+        }
       }
+      adminFlag = best.flag;
+      adminFlagMs = best.ts;
     }
 
     if (adminFlag === true) {
@@ -757,8 +776,12 @@ export function useEarnDashboard(params: {
     walletSuspendedRef.current = false;
     accountFreeMonRef.current = { ts: 0 };
     walletFreeMonRef.current = { ts: 0 };
+    canonicalFreeMonRef.current = { ts: 0 };
     accountGoldenRef.current = { ts: 0 };
     walletGoldenRef.current = { ts: 0 };
+    canonicalGoldenRef.current = { ts: 0 };
+    canonicalWithdrawFlagRef.current = undefined;
+    canonicalUnlockUpdatedMsRef.current = 0;
     const initialCanon =
       typeof canonicalBalancePropRef.current === 'number' &&
       Number.isFinite(canonicalBalancePropRef.current)
@@ -787,6 +810,57 @@ export function useEarnDashboard(params: {
       }));
     }
   }, [userId, canonicalBalancePkr, computeLiveBalancePkr]);
+
+  useEffect(() => {
+    if (!userId || !canonicalAccount) {
+      canonicalWithdrawFlagRef.current = undefined;
+      canonicalUnlockUpdatedMsRef.current = 0;
+      canonicalFreeMonRef.current = { ts: 0 };
+      canonicalGoldenRef.current = { ts: 0 };
+      return;
+    }
+    canonicalWithdrawFlagRef.current = canonicalAccount.withdrawUnlocked;
+    canonicalUnlockUpdatedMsRef.current = canonicalAccount.unlockUpdatedMs ?? 0;
+    canonicalFreeMonRef.current = {
+      enabled: canonicalAccount.freeMonetizationEnabled,
+      limit: canonicalAccount.freePackageLimit,
+      ts: canonicalAccount.freeMonetizationUpdatedMs ?? 0,
+    };
+    canonicalGoldenRef.current = {
+      tier: canonicalAccount.goldenCardTier,
+      pct: canonicalAccount.goldenCardDiscountPct,
+      limit: canonicalAccount.goldenCardShoppingLimitPKR,
+      used: canonicalAccount.goldenCardUsedShoppingPKR,
+      active: canonicalAccount.goldenCardActive,
+      ts: canonicalAccount.goldenCardUpdatedMs ?? 0,
+    };
+    const liveFree = computeLiveFreeMonetization();
+    const liveGolden = computeLiveGoldenCardFields();
+    const liveWithdraw = computeLiveWithdrawState();
+    setFreeMonetizationEnabled(liveFree.enabled);
+    setFreePackageLimit(liveFree.limit);
+    setWalletState((prev) => ({
+      ...prev,
+      isSuspended:
+        accountSuspendedRef.current ||
+        walletSuspendedRef.current ||
+        canonicalAccount.isSuspended === true ||
+        canonicalAccount.isBlocked === true,
+      hasPurchasedMin200Package: liveWithdraw.unlocked,
+      isDepositVerified: liveWithdraw.unlocked,
+      isWithdrawLockedByAdmin: liveWithdraw.lockedByAdmin,
+      referralStatus: {
+        ...prev.referralStatus,
+        ...liveGolden,
+      },
+    }));
+  }, [
+    userId,
+    canonicalAccount,
+    computeLiveFreeMonetization,
+    computeLiveGoldenCardFields,
+    computeLiveWithdrawState,
+  ]);
   const [platformSettings, setPlatformSettings] = useState<PlatformMainSettings>(
     DEFAULT_PLATFORM_MAIN_SETTINGS
   );
@@ -3296,6 +3370,7 @@ export function useEarnDashboard(params: {
 
   const refreshAllLiveData = useCallback(async () => {
     await Promise.allSettled([
+      refreshSharedUserDocsFromServer({ force: true }),
       refreshEarnFeedAndSubmissions(true),
       refreshUserReferrals(true),
       refreshUserPayouts(true),

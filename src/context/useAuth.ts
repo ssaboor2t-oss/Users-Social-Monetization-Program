@@ -19,6 +19,17 @@ export interface CanonicalUserAccount {
   isBlocked?: boolean;
   isSuspended?: boolean;
   forceLogoutTriggered?: boolean;
+  freeMonetizationEnabled?: boolean;
+  freePackageLimit?: number;
+  freeMonetizationUpdatedMs?: number;
+  withdrawUnlocked?: boolean;
+  unlockUpdatedMs?: number;
+  goldenCardTier?: 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
+  goldenCardDiscountPct?: number;
+  goldenCardShoppingLimitPKR?: number;
+  goldenCardUsedShoppingPKR?: number;
+  goldenCardActive?: boolean;
+  goldenCardUpdatedMs?: number;
   role?: string;
   photoURL?: string;
   referredBy?: string;
@@ -37,6 +48,8 @@ export interface AuthContextValue {
   isAuthLoading: boolean;
   authRedirectError: string | null;
   clearAuthRedirectError: () => void;
+  authBlockedNotice: string | null;
+  clearAuthBlockedNotice: () => void;
   signInWithGooglePopup: (loginHint?: string) => Promise<UserCredential>;
   signOutFirebase: () => Promise<void>;
   syncUserSessionPresence: (params: {
