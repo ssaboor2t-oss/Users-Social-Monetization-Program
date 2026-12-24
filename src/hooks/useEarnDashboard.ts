@@ -117,6 +117,8 @@ function buildDefaultWalletState(hasUserId: boolean, userId?: string | null): Us
     isFirstPayoutCompleted: false,
     isDepositVerified: false,
     hasPurchasedMin200Package: false,
+    isWithdrawLockedByAdmin: false,
+    depositedBalancePKR: undefined,
     pendingWithdrawal: null,
     withdrawalHistory: [],
     completedTasksCount: 0,
@@ -521,7 +523,9 @@ export function useEarnDashboard(params: {
   const walletWithdrawFlagRef = useRef<boolean | undefined>(undefined);
   const walletUnlockUpdatedMsRef = useRef<number>(0);
   const organicMin200CampaignRef = useRef<boolean>(false);
+  const latestOrganicCampaignUnlockMsRef = useRef<number>(0);
   const organicMin200DepositRef = useRef<boolean>(false);
+  const latestOrganicDepositUnlockMsRef = useRef<number>(0);
   const organicReferralUnlockRef = useRef<boolean>(false);
   const liveTaskPendingRef = useRef<{ known: boolean; count: number; sumPKR: number }>({
     known: false,
@@ -572,27 +576,64 @@ export function useEarnDashboard(params: {
     return Math.max(0, accountDocBalRef.current, walletDocBalRef.current, cBal);
   }, []);
 
-  const computeLiveWithdrawUnlocked = useCallback((): boolean => {
-    if (
-      organicMin200CampaignRef.current ||
-      organicMin200DepositRef.current ||
-      organicReferralUnlockRef.current
-    ) {
-      return true;
-    }
+  const computeLiveWithdrawState = useCallback((): { unlocked: boolean; lockedByAdmin: boolean } => {
     const aFlag = accountWithdrawFlagRef.current;
     const wFlag = walletWithdrawFlagRef.current;
-    if (aFlag === undefined && wFlag === undefined) return false;
-    if (aFlag !== undefined && wFlag === undefined) return aFlag === true;
-    if (aFlag === undefined && wFlag !== undefined) return wFlag === true;
-    if (aFlag === wFlag) return aFlag === true;
     const aTs = accountUnlockUpdatedMsRef.current;
     const wTs = walletUnlockUpdatedMsRef.current;
-    if (aTs > wTs + 800) return aFlag === true;
-    if (wTs > aTs + 800) return wFlag === true;
-    // On conflict with equal/unknown timestamps, honor Admin lock (false)
-    return false;
+
+    let adminFlag: boolean | undefined = undefined;
+    let adminFlagMs = 0;
+
+    if (aFlag !== undefined && wFlag === undefined) {
+      adminFlag = aFlag;
+      adminFlagMs = aTs;
+    } else if (aFlag === undefined && wFlag !== undefined) {
+      adminFlag = wFlag;
+      adminFlagMs = wTs;
+    } else if (aFlag !== undefined && wFlag !== undefined) {
+      if (aFlag === wFlag) {
+        adminFlag = aFlag;
+        adminFlagMs = Math.max(aTs, wTs);
+      } else if (aTs > wTs + 800) {
+        adminFlag = aFlag;
+        adminFlagMs = aTs;
+      } else if (wTs > aTs + 800) {
+        adminFlag = wFlag;
+        adminFlagMs = wTs;
+      } else {
+        // On conflict with equal/unknown timestamps, honor explicit Admin lock (false)
+        adminFlag = false;
+        adminFlagMs = Math.max(aTs, wTs);
+      }
+    }
+
+    if (adminFlag === true) {
+      return { unlocked: true, lockedByAdmin: false };
+    }
+
+    if (adminFlag === false) {
+      // STRICTLY WITHDRAW LOCKED unless user earns a FRESH qualification AFTER the lock timestamp
+      const freshCampaignAfterLock =
+        adminFlagMs > 0 && latestOrganicCampaignUnlockMsRef.current > adminFlagMs;
+      const freshDepositAfterLock =
+        adminFlagMs > 0 && latestOrganicDepositUnlockMsRef.current > adminFlagMs;
+      if (freshCampaignAfterLock || freshDepositAfterLock || organicReferralUnlockRef.current) {
+        return { unlocked: true, lockedByAdmin: false };
+      }
+      return { unlocked: false, lockedByAdmin: true };
+    }
+
+    const organicUnlocked =
+      organicMin200CampaignRef.current ||
+      organicMin200DepositRef.current ||
+      organicReferralUnlockRef.current;
+    return { unlocked: organicUnlocked, lockedByAdmin: false };
   }, []);
+
+  const computeLiveWithdrawUnlocked = useCallback((): boolean => {
+    return computeLiveWithdrawState().unlocked;
+  }, [computeLiveWithdrawState]);
 
   const [tasks, setTasks] = useState<EarningTask[]>([]);
   const [activeBannerAds, setActiveBannerAds] = useState<SponsoredBannerAd[]>([]);
@@ -625,7 +666,9 @@ export function useEarnDashboard(params: {
     walletWithdrawFlagRef.current = undefined;
     walletUnlockUpdatedMsRef.current = 0;
     organicMin200CampaignRef.current = false;
+    latestOrganicCampaignUnlockMsRef.current = 0;
     organicMin200DepositRef.current = false;
+    latestOrganicDepositUnlockMsRef.current = 0;
     organicReferralUnlockRef.current = false;
     const initialCanon =
       typeof canonicalBalancePropRef.current === 'number' &&
@@ -745,6 +788,8 @@ export function useEarnDashboard(params: {
   deviceIdRef.current = deviceId;
   const computeLiveBalancePkrRef = useRef(computeLiveBalancePkr);
   computeLiveBalancePkrRef.current = computeLiveBalancePkr;
+  const computeLiveWithdrawStateRef = useRef(computeLiveWithdrawState);
+  computeLiveWithdrawStateRef.current = computeLiveWithdrawState;
   const computeLiveWithdrawUnlockedRef = useRef(computeLiveWithdrawUnlocked);
   computeLiveWithdrawUnlockedRef.current = computeLiveWithdrawUnlocked;
   const selectedCategoryRef = useRef(selectedCategory);
@@ -1635,12 +1680,13 @@ export function useEarnDashboard(params: {
         accountDocBalUpdatedMsRef.current = account?.balanceUpdatedMs ?? 0;
         accountWithdrawFlagRef.current = account?.withdrawUnlocked;
         accountUnlockUpdatedMsRef.current = account?.unlockUpdatedMs ?? 0;
-        const liveUnlocked = computeLiveWithdrawUnlockedRef.current();
+        const liveWithdraw = computeLiveWithdrawStateRef.current();
         setWalletState((prev) => ({
           ...prev,
           isSuspended: account?.isSuspended === true,
-          hasPurchasedMin200Package: liveUnlocked,
-          isDepositVerified: liveUnlocked,
+          hasPurchasedMin200Package: liveWithdraw.unlocked,
+          isDepositVerified: liveWithdraw.unlocked,
+          isWithdrawLockedByAdmin: liveWithdraw.lockedByAdmin,
           balancePkr: computeLiveBalancePkrRef.current(),
         }));
         setFreeMonetizationEnabled(account?.freeMonetizationEnabled === true);
@@ -1665,11 +1711,12 @@ export function useEarnDashboard(params: {
             walletExplicitBalWriteRef.current = false;
             walletWithdrawFlagRef.current = undefined;
             walletUnlockUpdatedMsRef.current = 0;
-            const liveUnlocked = computeLiveWithdrawUnlockedRef.current();
+            const liveWithdraw = computeLiveWithdrawStateRef.current();
             setWalletState((current) => ({
               ...current,
-              hasPurchasedMin200Package: liveUnlocked,
-              isDepositVerified: liveUnlocked,
+              hasPurchasedMin200Package: liveWithdraw.unlocked,
+              isDepositVerified: liveWithdraw.unlocked,
+              isWithdrawLockedByAdmin: liveWithdraw.lockedByAdmin,
               balancePkr: computeLiveBalancePkrRef.current(),
             }));
             return;
@@ -1708,7 +1755,7 @@ export function useEarnDashboard(params: {
             if (nextTotalInvited >= 20 && nextQualifiedBuyers >= 3) {
               organicReferralUnlockRef.current = true;
             }
-            const unlocked = computeLiveWithdrawUnlockedRef.current();
+            const liveWithdraw = computeLiveWithdrawStateRef.current();
             return {
               ...current,
               balancePkr: computeLiveBalancePkrRef.current(),
@@ -1719,8 +1766,10 @@ export function useEarnDashboard(params: {
                   : fsWallet.pendingEarningsPKR,
               totalLifetimeEarnedPkr: fsWallet.totalEarnedPKR,
               completedTasksCount: fsWallet.approvedTasksCount,
-              hasPurchasedMin200Package: unlocked,
-              isDepositVerified: unlocked,
+              hasPurchasedMin200Package: liveWithdraw.unlocked,
+              isDepositVerified: liveWithdraw.unlocked,
+              isWithdrawLockedByAdmin: liveWithdraw.lockedByAdmin,
+              depositedBalancePKR: fsWallet.depositedBalancePKR,
               todayCompletedTasks: isNewDay ? 0 : fsWallet.todayCompletedTasks,
               todayLastActiveDate: fsWallet.todayLastActiveDate || todayDate,
               dailyTaskCounts: isNewDay
@@ -1830,11 +1879,12 @@ export function useEarnDashboard(params: {
         if (nextTotalInvited >= 20 && nextQualifiedReferees >= 3) {
           organicReferralUnlockRef.current = true;
         }
-        const liveUnlocked = computeLiveWithdrawUnlockedRef.current();
+        const liveWithdraw = computeLiveWithdrawStateRef.current();
         return {
           ...current,
-          hasPurchasedMin200Package: liveUnlocked,
-          isDepositVerified: liveUnlocked,
+          hasPurchasedMin200Package: liveWithdraw.unlocked,
+          isDepositVerified: liveWithdraw.unlocked,
+          isWithdrawLockedByAdmin: liveWithdraw.lockedByAdmin,
           referralStatus: {
             ...current.referralStatus,
             totalInvited: nextTotalInvited,
@@ -2088,7 +2138,7 @@ export function useEarnDashboard(params: {
             if (typeof wDto?.hasPurchasedMin200Package === 'boolean' && walletWithdrawFlagRef.current === undefined) {
               walletWithdrawFlagRef.current = wDto.hasPurchasedMin200Package;
             }
-            const unlocked = computeLiveWithdrawUnlocked();
+            const liveWithdraw = computeLiveWithdrawState();
             const nextBal =
               isFirebaseUser && (hasAccountSnapRef.current || hasWalletSnapRef.current)
                 ? computeLiveBalancePkr()
@@ -2118,8 +2168,9 @@ export function useEarnDashboard(params: {
                 wDto?.approvedTasksCount !== undefined
                   ? safeNum(wDto.approvedTasksCount, current.completedTasksCount)
                   : current.completedTasksCount,
-              hasPurchasedMin200Package: unlocked,
-              isDepositVerified: unlocked,
+              hasPurchasedMin200Package: liveWithdraw.unlocked,
+              isDepositVerified: liveWithdraw.unlocked,
+              isWithdrawLockedByAdmin: liveWithdraw.lockedByAdmin,
               todayCompletedTasks: isNewDay
                 ? 0
                 : resolvedTodayTotal !== null
@@ -2262,34 +2313,51 @@ export function useEarnDashboard(params: {
 
   const syncWithClientCampaigns = useCallback(
     (clientCampaigns: ClientCampaign[], walletDeposits?: WalletDeposit[]) => {
+      let latestCampaignMs = 0;
       const hasApprovedMin200Campaign = clientCampaigns.some((c) => {
         if (isAdminGiftCampaignDisplay(c)) return false;
-        const isApproved = c.status === CampaignStatus.RUNNING || c.status === CampaignStatus.COMPLETED;
+        const isApproved =
+          c.status === CampaignStatus.RUNNING ||
+          c.status === CampaignStatus.COMPLETED ||
+          (c.paidViaWallet === true && (c.rawStatus || '').toLowerCase() !== 'rejected');
         const paidAmount = Math.max(c.chargedAmountPKR ?? 0, c.totalPricePkr);
-        return isApproved && paidAmount >= MASTER_MIN_PACKAGE_UNLOCK_PKR;
+        if (isApproved && paidAmount >= MASTER_MIN_PACKAGE_UNLOCK_PKR) {
+          latestCampaignMs = Math.max(latestCampaignMs, c.createdAtMillis || 0);
+          return true;
+        }
+        return false;
       });
 
+      let latestDepositMs = 0;
       const approvedDepositTotal = (walletDeposits || []).reduce((sum, dep) => {
-        return dep.status === 'APPROVED' ? sum + safeNum(dep.amountPKR, 0) : sum;
+        if (dep.status === 'APPROVED') {
+          latestDepositMs = Math.max(latestDepositMs, dep.createdAtMillis || 0);
+          return sum + safeNum(dep.amountPKR, 0);
+        }
+        return sum;
       }, 0);
       const hasApprovedMin200Deposit = approvedDepositTotal >= MASTER_MIN_PACKAGE_UNLOCK_PKR;
 
       organicMin200CampaignRef.current = hasApprovedMin200Campaign;
+      latestOrganicCampaignUnlockMsRef.current = latestCampaignMs;
       organicMin200DepositRef.current = hasApprovedMin200Deposit;
-      const liveUnlocked = computeLiveWithdrawUnlocked();
+      latestOrganicDepositUnlockMsRef.current = latestDepositMs;
+      const liveWithdraw = computeLiveWithdrawState();
       setWalletState((current) =>
-        current.hasPurchasedMin200Package === liveUnlocked &&
-        current.isDepositVerified === liveUnlocked
+        current.hasPurchasedMin200Package === liveWithdraw.unlocked &&
+        current.isDepositVerified === liveWithdraw.unlocked &&
+        Boolean(current.isWithdrawLockedByAdmin) === liveWithdraw.lockedByAdmin
           ? current
           : {
               ...current,
-              hasPurchasedMin200Package: liveUnlocked,
-              isDepositVerified: liveUnlocked,
+              hasPurchasedMin200Package: liveWithdraw.unlocked,
+              isDepositVerified: liveWithdraw.unlocked,
+              isWithdrawLockedByAdmin: liveWithdraw.lockedByAdmin,
             }
       );
       // Own campaigns are NEVER added to Earner Tasks (Self-Task Exclusion).
     },
-    [computeLiveWithdrawUnlocked]
+    [computeLiveWithdrawState]
   );
 
   const startTask = useCallback(
@@ -2880,7 +2948,11 @@ export function useEarnDashboard(params: {
       return;
     }
     if (!isWalletWithdrawUnlocked(state)) {
-      setToastMessage(WITHDRAWAL_LOCK_NOTICE_UR);
+      setToastMessage(
+        state.isWithdrawLockedByAdmin
+          ? 'WITHDRAW LOCKED: Admin ne aapka withdraw lock kiya hai. Dobara unlock karne ke liye Rs. 200+ ki nayi campaign/package purchase karein, ya 20 referrals + 3 buyers pooray karein.'
+          : WITHDRAWAL_LOCK_NOTICE_UR
+      );
       return;
     }
     if (state.balancePkr < MASTER_MIN_WITHDRAWAL_PKR) {
@@ -2916,7 +2988,11 @@ export function useEarnDashboard(params: {
         return;
       }
       if (!isWalletWithdrawUnlocked(state)) {
-        setToastMessage(WITHDRAWAL_LOCK_NOTICE_UR);
+        setToastMessage(
+          state.isWithdrawLockedByAdmin
+            ? 'WITHDRAW LOCKED: Admin ne aapka withdraw lock kiya hai. Dobara unlock karne ke liye Rs. 200+ ki nayi campaign/package purchase karein, ya 20 referrals + 3 buyers pooray karein.'
+            : WITHDRAWAL_LOCK_NOTICE_UR
+        );
         return;
       }
       if (!Number.isFinite(cleanAmount) || cleanAmount < MASTER_MIN_WITHDRAWAL_PKR) {

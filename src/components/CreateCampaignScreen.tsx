@@ -103,6 +103,7 @@ interface CreateCampaignScreenProps {
   applyReturnVoucher?: boolean;
   onToggleReturnVoucher?: (enabled: boolean) => void;
   walletBalancePkr?: number;
+  depositBalancePkr?: number;
   allowEarningsPromotion?: boolean;
   showPaymentDialog: boolean;
   onOpenPaymentModal: () => void;
@@ -116,7 +117,8 @@ interface CreateCampaignScreenProps {
     receiptUri: string | null;
     isFreeGrant?: boolean;
     isWalletPay?: boolean;
-  }) => Promise<void>;
+    walletPayMode?: 'total' | 'deposit';
+  }) => Promise<boolean | void>;
   autoApprovalState: AutoApprovalState;
   onDismissAutoApproval: () => void;
   isSuspended: boolean;
@@ -164,6 +166,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
   applyReturnVoucher = false,
   onToggleReturnVoucher,
   walletBalancePkr = 0,
+  depositBalancePkr = 0,
   allowEarningsPromotion = false,
   showPaymentDialog,
   onOpenPaymentModal,
@@ -216,7 +219,12 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
   const hasGoldenDiscount = !freeMonetizationEnabled && discount.discountPct > 0 && discount.discountPKR > 0;
   const hasVoucherDiscount = !freeMonetizationEnabled && applyReturnVoucher && voucher.appliedDiscountPKR > 0;
   const finalPayablePkr = freeMonetizationEnabled ? 0 : voucher.finalPayablePKR;
-  const canPayViaWallet = allowEarningsPromotion && !freeMonetizationEnabled && finalPayablePkr > 0 && walletBalancePkr + 0.001 >= finalPayablePkr;
+  const isDepositWalletMode = !allowEarningsPromotion;
+  const activeWalletBalancePkr = isDepositWalletMode ? depositBalancePkr : walletBalancePkr;
+  const canPayViaWallet =
+    !freeMonetizationEnabled &&
+    finalPayablePkr > 0 &&
+    activeWalletBalancePkr + 0.001 >= finalPayablePkr;
 
   const activeWatchDuration =
     propWatchDurationSeconds ?? getDefaultWatchDurationSeconds(selectedType.serviceId);
@@ -269,28 +277,34 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
 
   const handleDirectWalletPay = async () => {
     if (!validateStep2()) return;
-    if (!allowEarningsPromotion) {
-      onNotify('Wallet se promotion filhaal Admin ne band ki hui hai.');
-      return;
-    }
-    if (walletBalancePkr + 0.001 < finalPayablePkr) {
+    if (isDepositWalletMode) {
+      if (depositBalancePkr + 0.001 < finalPayablePkr) {
+        onNotify(
+          `Insufficient Deposit Balance! Deposit Bal: ${formatPkr(depositBalancePkr)}, Required: ${formatPkr(finalPayablePkr)}.`
+        );
+        return;
+      }
+    } else if (walletBalancePkr + 0.001 < finalPayablePkr) {
       onNotify(
-        `Wallet balance kam hai! Available: ${formatPkr(walletBalancePkr)}, Required: ${formatPkr(finalPayablePkr)}.`
+        `Insufficient Wallet Balance! Balance: ${formatPkr(walletBalancePkr)}, Required: ${formatPkr(finalPayablePkr)}.`
       );
       return;
     }
     setLaunchingWallet(true);
     try {
-      await onSubmitOrder({
-        paymentMethod: 'Boss Social Wallet',
-        transactionId: 'WALLET-INSTANT',
+      const ok = await onSubmitOrder({
+        paymentMethod: isDepositWalletMode ? 'Deposit Wallet' : 'Boss Social Wallet',
+        transactionId: isDepositWalletMode ? 'DEPOSIT-WALLET-INSTANT' : 'WALLET-INSTANT',
         receiptUploaded: false,
-        senderAccountNumber: 'WALLET',
-        senderAccountTitle: 'Boss Social Wallet',
+        senderAccountNumber: isDepositWalletMode ? 'DEPOSIT-WALLET' : 'WALLET',
+        senderAccountTitle: isDepositWalletMode ? 'Deposit Wallet' : 'Boss Social Wallet',
         receiptUri: null,
         isWalletPay: true,
+        walletPayMode: isDepositWalletMode ? 'deposit' : 'total',
       });
-      setWizardStep(4);
+      if (ok !== false) {
+        setWizardStep(4);
+      }
     } finally {
       setLaunchingWallet(false);
     }
@@ -974,8 +988,8 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
             <p className="text-[11px] text-slate-300">
               💡 <strong>Step 3 Guide:</strong>{' '}
               {allowEarningsPromotion
-                ? 'Aap apne Boss Social Wallet balance ya EasyPaisa/JazzCash/Bank se payment kar sakte hain.'
-                : 'EasyPaisa, JazzCash ya Bank transfer par exact Final Payable amount bhej kar TID submit karein.'}
+                ? 'Aap apne Boss Social Wallet (Deposit + Earnings) ya EasyPaisa/JazzCash/Bank se payment kar sakte hain.'
+                : 'Aap apne Deposit Wallet Balance (verified deposits) ya EasyPaisa/JazzCash/Bank se payment kar sakte hain.'}
             </p>
 
             {freeMonetizationEnabled ? (
@@ -994,31 +1008,33 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
               </button>
             ) : (
               <>
-                {allowEarningsPromotion && (
-                  <button
-                    type="button"
-                    disabled={isSuspended || launchingWallet || !canPayViaWallet}
-                    onClick={() => void handleDirectWalletPay()}
-                    className={`w-full min-h-[48px] px-4 py-2.5 rounded-xl font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer border ${
-                      canPayViaWallet
-                        ? 'bg-gradient-to-r from-amber-300 to-yellow-200 hover:opacity-95 text-[#020617] border-amber-200 shadow-lg shadow-amber-500/20'
-                        : 'bg-[#1E293B] text-slate-400 border-white/10 cursor-not-allowed'
-                    }`}
-                  >
-                    {launchingWallet ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Wallet className="w-4 h-4" />
-                    )}
-                    <span>
-                      {launchingWallet
-                        ? 'Deducting from Wallet...'
+                <button
+                  type="button"
+                  disabled={isSuspended || launchingWallet || !canPayViaWallet}
+                  onClick={() => void handleDirectWalletPay()}
+                  className={`w-full min-h-[48px] px-4 py-2.5 rounded-xl font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 transition border ${
+                    canPayViaWallet
+                      ? 'bg-gradient-to-r from-amber-300 to-yellow-200 hover:opacity-95 text-[#020617] border-amber-200 shadow-lg shadow-amber-500/20 cursor-pointer'
+                      : 'bg-[#1E293B] text-slate-400 border-white/10 cursor-not-allowed'
+                  }`}
+                >
+                  {launchingWallet ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Wallet className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {launchingWallet
+                      ? 'Deducting from Wallet...'
+                      : isDepositWalletMode
+                        ? canPayViaWallet
+                          ? `Pay via Deposit Wallet (Deposit Bal: ${formatPkr(depositBalancePkr)})`
+                          : `Insufficient Deposit Balance (Deposit Bal: ${formatPkr(depositBalancePkr)})`
                         : canPayViaWallet
-                          ? `Pay via Boss Social Wallet (${formatPkr(finalPayablePkr)})`
-                          : `Boss Social Wallet (${formatPkr(walletBalancePkr)} available — insufficient)`}
-                    </span>
-                  </button>
-                )}
+                          ? `Pay via Boss Social Wallet (Balance: ${formatPkr(walletBalancePkr)})`
+                          : `Insufficient Wallet Balance (Balance: ${formatPkr(walletBalancePkr)})`}
+                  </span>
+                </button>
 
                 <button
                   type="button"

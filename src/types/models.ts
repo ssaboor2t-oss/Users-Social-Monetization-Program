@@ -595,6 +595,9 @@ export interface ClientCampaign {
   goldenCardQuotaUsedPkr?: number;
   voucherDiscountPkr?: number;
   paidViaWallet?: boolean;
+  paymentSource?: string;
+  rawStatus?: string;
+  hasPurchasedMin200Package?: boolean;
   durationSeconds?: number;
 }
 
@@ -1069,6 +1072,8 @@ export interface UserWalletState {
   isFirstPayoutCompleted: boolean;
   isDepositVerified: boolean;
   hasPurchasedMin200Package: boolean;
+  isWithdrawLockedByAdmin?: boolean;
+  depositedBalancePKR?: number;
   pendingWithdrawal: WithdrawalRequest | null;
   withdrawalHistory: WithdrawalRequest[];
   completedTasksCount: number;
@@ -1934,8 +1939,11 @@ export function getQualifiedBuyersCount(wallet: Pick<UserWalletState, 'referralS
 }
 
 export function isWalletWithdrawUnlocked(
-  wallet: Pick<UserWalletState, 'hasPurchasedMin200Package' | 'referralStatus'>
+  wallet: Pick<UserWalletState, 'hasPurchasedMin200Package' | 'referralStatus'> & {
+    isWithdrawLockedByAdmin?: boolean;
+  }
 ): boolean {
+  if (wallet.isWithdrawLockedByAdmin === true) return false;
   if (wallet.hasPurchasedMin200Package === true) return true;
   const totalRefs = wallet.referralStatus.totalInvited || 0;
   const qualifiedBuyers = getQualifiedBuyersCount(wallet);
@@ -2015,6 +2023,8 @@ export interface PlatformMainSettings {
   escrowBuyerFeePct: number;
   escrowSellerFeePct: number;
   allowEarningsPromotion: boolean;
+  allowEarningsForPromotion?: boolean;
+  earningsPromotionEnabled?: boolean;
   auctionsEnabled: boolean;
   voucherMaxDiscountPct: number;
   promo10kBonusEnabled: boolean;
@@ -2059,7 +2069,9 @@ export const DEFAULT_PLATFORM_MAIN_SETTINGS: PlatformMainSettings = {
   escrowEnabled: true,
   escrowBuyerFeePct: 5,
   escrowSellerFeePct: 5,
-  allowEarningsPromotion: true,
+  allowEarningsPromotion: false,
+  allowEarningsForPromotion: false,
+  earningsPromotionEnabled: false,
   auctionsEnabled: true,
   voucherMaxDiscountPct: 30,
   promo10kBonusEnabled: true,

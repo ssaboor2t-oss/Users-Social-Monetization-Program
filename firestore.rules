@@ -468,6 +468,7 @@ service cloud.firestore {
         && noSelfFieldIncrease('currentBalance')
         && noSelfFieldIncrease('returnVoucherBalancePKR')
         && noSelfFieldIncrease('pendingBalancePKR')
+        && noSelfFieldIncrease('depositedBalancePKR')
         && noSelfFieldChange('totalEarnedPKR')
         && noSelfFieldChange('referralBonusEarnedPKR')
         && noSelfFieldChange('referralCommissionPKR')
@@ -790,6 +791,78 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/userWallets/$(targetOwnerUid)).data.get('lastWithdrawalId', '') == wId;
     }
 
+    function checkCampaignPackageUnlockPayload(c, wtx, diffKeys) {
+      return (c.get('userId', '') == request.auth.uid
+              || c.get('uid', '') == request.auth.uid
+              || c.get('promoterUid', '') == request.auth.uid
+              || c.get('ownerUid', '') == request.auth.uid)
+        && c.get('paidViaWallet', false) == true
+        && (c.get('amountPaidPKR', 0) is int || c.get('amountPaidPKR', 0) is float)
+        && c.get('amountPaidPKR', 0) >= 200
+        && wtx.get('userId', '') == request.auth.uid
+        && wtx.get('type', '') == 'debit'
+        && wtx.get('source', '') == 'campaign_order'
+        && wtx.get('campaignId', '') == request.resource.data.lastCampaignId
+        && (wtx.get('amountPKR', 0) is int || wtx.get('amountPKR', 0) is float)
+        && wtx.get('amountPKR', 0) >= 200
+        && wtx.get('amountPKR', 0) <= c.get('amountPaidPKR', 0) + 0.02
+        && wtx.get('amountPKR', 0) >= c.get('amountPaidPKR', 0) - 0.02
+        && (!diffKeys.hasAny(['hasPurchasedMin200Package']) || request.resource.data.hasPurchasedMin200Package == true)
+        && (!diffKeys.hasAny(['isWithdrawUnlocked']) || request.resource.data.isWithdrawUnlocked == true)
+        && (!diffKeys.hasAny(['withdrawUnlocked']) || request.resource.data.withdrawUnlocked == true)
+        && maxDocBalanceFields(request.resource.data)
+             <= maxNum2(maxDocBalanceFields(resource.data), trustedCallerMaxPreBalance(wtx)) - wtx.amountPKR + 0.02;
+    }
+
+    function isVerifiedCampaignPackageUnlockUpdate(targetDocId, isWalletCollection) {
+      return isSignedIn()
+        && (
+          isSelfDocId(targetDocId)
+          || (isWalletCollection
+              ? isOwnLinkedWalletDoc(targetDocId, resource.data)
+              : isOwnEmailAccountDoc(targetDocId, resource.data))
+        )
+        && noSelfBalanceInflation()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'balancePKR',
+             'walletBalance',
+             'walletBalancePKR',
+             'availableBalancePKR',
+             'balance',
+             'balancePkr',
+             'availableBalance',
+             'currentBalance',
+             'depositedBalancePKR',
+             'returnVoucherBalancePKR',
+             'lastCampaignId',
+             'lastWalletTxId',
+             'balanceUpdatedAt',
+             'hasPurchasedMin200Package',
+             'isWithdrawUnlocked',
+             'withdrawUnlocked',
+             'unlockUpdatedMs',
+             'unlockUpdatedAt',
+             'updatedAt'
+           ])
+        && 'lastCampaignId' in request.resource.data
+        && request.resource.data.lastCampaignId is string
+        && request.resource.data.lastCampaignId.size() >= 6
+        && request.resource.data.lastCampaignId.size() <= 128
+        && 'lastWalletTxId' in request.resource.data
+        && request.resource.data.lastWalletTxId is string
+        && request.resource.data.lastWalletTxId.size() >= 6
+        && request.resource.data.lastWalletTxId.size() <= 128
+        && !exists(/databases/$(database)/documents/campaigns/$(request.resource.data.lastCampaignId))
+        && existsAfter(/databases/$(database)/documents/campaigns/$(request.resource.data.lastCampaignId))
+        && !exists(/databases/$(database)/documents/walletTransactions/$(request.resource.data.lastWalletTxId))
+        && existsAfter(/databases/$(database)/documents/walletTransactions/$(request.resource.data.lastWalletTxId))
+        && checkCampaignPackageUnlockPayload(
+             getAfter(/databases/$(database)/documents/campaigns/$(request.resource.data.lastCampaignId)).data,
+             getAfter(/databases/$(database)/documents/walletTransactions/$(request.resource.data.lastWalletTxId)).data,
+             request.resource.data.diff(resource.data).affectedKeys()
+           );
+    }
+
 
     // =========================================================================
     // CONNECTION TEST DOC
@@ -907,7 +980,8 @@ service cloud.firestore {
         || isBuyerSettlingEscrowCredit(userId)
         || isVerifiedReferralSignupBonusCredit(userId)
         || isVerifiedAutoTaskRewardCredit(userId)
-        || isVerifiedWithdrawalDeductionUpdate(userId, false);
+        || isVerifiedWithdrawalDeductionUpdate(userId, false)
+        || isVerifiedCampaignPackageUnlockUpdate(userId, false);
       allow delete: if isOwnShadowDoc(userId, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -949,7 +1023,8 @@ service cloud.firestore {
         || isBuyerSettlingEscrowCredit(accountId)
         || isVerifiedReferralSignupBonusCredit(accountId)
         || isVerifiedAutoTaskRewardCredit(accountId)
-        || isVerifiedWithdrawalDeductionUpdate(accountId, false);
+        || isVerifiedWithdrawalDeductionUpdate(accountId, false)
+        || isVerifiedCampaignPackageUnlockUpdate(accountId, false);
       allow delete: if isOwnShadowDoc(accountId, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -995,7 +1070,8 @@ service cloud.firestore {
         || isAuctionVoucherRefund(uid)
         || isVerifiedAutoTaskRewardCredit(uid)
         || isVerifiedAutoTaskReferralCredit(uid)
-        || isVerifiedWithdrawalDeductionUpdate(uid, true);
+        || isVerifiedWithdrawalDeductionUpdate(uid, true)
+        || isVerifiedCampaignPackageUnlockUpdate(uid, true);
       allow delete: if isOwnShadowDoc(uid, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -1033,7 +1109,8 @@ service cloud.firestore {
         || isBuyerSettlingEscrowCredit(uid)
         || isAuctionVoucherRefund(uid)
         || isVerifiedAutoTaskRewardCredit(uid)
-        || isVerifiedWithdrawalDeductionUpdate(uid, true);
+        || isVerifiedWithdrawalDeductionUpdate(uid, true)
+        || isVerifiedCampaignPackageUnlockUpdate(uid, true);
       allow delete: if isOwnShadowDoc(uid, resource.data) && isShadowUnblockedForMerge(resource.data);
     }
 
@@ -1063,6 +1140,26 @@ service cloud.firestore {
             || (posNum(request.resource.data.get('amount', 0)) && request.resource.data.get('amount', 0) <= 5000000))
         && nonEmptyStr(request.resource.data.transactionId, 3, 120)
         && (!('screenshotUrl' in request.resource.data) || safeStr(request.resource.data.screenshotUrl, 750000));
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // WALLET TRANSACTIONS (Atomic Debit Audit Ledger for Wallet Promotions)
+    // =========================================================================
+    match /walletTransactions/{txId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid
+            || resource.data.ownerUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.type == 'debit'
+        && request.resource.data.source == 'campaign_order'
+        && posNum(request.resource.data.amountPKR)
+        && request.resource.data.amountPKR <= 5000000
+        && nonEmptyStr(request.resource.data.campaignId, 6, 128)
+        && !exists(/databases/$(database)/documents/campaigns/$(request.resource.data.campaignId))
+        && existsAfter(/databases/$(database)/documents/campaigns/$(request.resource.data.campaignId));
       allow update, delete: if false;
     }
 

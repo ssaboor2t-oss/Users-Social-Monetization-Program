@@ -262,6 +262,7 @@ export const App: React.FC = () => {
     () => loadSessionString('boss_show_deposit_modal_v1') === '1'
   );
   const [userWalletDeposits, setUserWalletDeposits] = useState<WalletDeposit[]>([]);
+  const [spentDepositWalletPKR, setSpentDepositWalletPKR] = useState<number>(0);
   const [showInfoModal, setShowInfoModal] = useState(false);
   const [showNewUserReferralModal, setShowNewUserReferralModal] = useState(false);
   const [modalReferralCodeInput, setModalReferralCodeInput] = useState('');
@@ -690,6 +691,29 @@ export const App: React.FC = () => {
     [earn.walletState.referralStatus, earn.platformSettings.goldenCardConfig]
   );
 
+  const depositBalancePkr = useMemo(() => {
+    const rawTotalBal = Math.max(0, earn.walletState.balancePkr);
+    if (
+      typeof earn.walletState.depositedBalancePKR === 'number' &&
+      Number.isFinite(earn.walletState.depositedBalancePKR)
+    ) {
+      return Math.min(rawTotalBal, Math.max(0, Math.round(earn.walletState.depositedBalancePKR * 100) / 100));
+    }
+    const approvedDepositsTotal = userWalletDeposits.reduce((sum, dep) => {
+      if (dep.status === 'APPROVED' && Number.isFinite(dep.amountPKR) && dep.amountPKR > 0) {
+        return sum + dep.amountPKR;
+      }
+      return sum;
+    }, 0);
+    const derived = Math.max(0, approvedDepositsTotal - spentDepositWalletPKR);
+    return Math.min(rawTotalBal, Math.round(derived * 100) / 100);
+  }, [
+    earn.walletState.balancePkr,
+    earn.walletState.depositedBalancePKR,
+    userWalletDeposits,
+    spentDepositWalletPKR,
+  ]);
+
   const promote = useClientCampaigns({
     userId: effectiveUserId,
     userName: activeSession?.displayName ?? null,
@@ -701,6 +725,7 @@ export const App: React.FC = () => {
     freeMonetizationEnabled: effectiveFreeMonetization,
     freePackageLimit: isOwner ? undefined : earn.freePackageLimit,
     walletBalancePkr: earn.walletState.balancePkr,
+    depositBalancePkr,
     allowEarningsPromotion: earn.platformSettings.allowEarningsPromotion,
     goldenCardStatus,
     goldenCardConfig: earn.platformSettings.goldenCardConfig,
@@ -770,6 +795,19 @@ export const App: React.FC = () => {
   } = earn;
   useEffect(() => {
     syncWithClientCampaigns(promote.campaigns, userWalletDeposits);
+    const spent = promote.campaigns.reduce((sum, c) => {
+      const rawSt = (c.rawStatus || '').toLowerCase();
+      if (rawSt === 'rejected' || rawSt === 'cancelled' || rawSt === 'failed') {
+        return sum;
+      }
+      const isDepositSource =
+        c.paymentSource === 'WALLET_DEPOSIT' ||
+        c.paymentMethod.trim().toLowerCase() === 'deposit wallet';
+      if (!isDepositSource) return sum;
+      const amt = c.chargedAmountPKR ?? c.totalPricePkr ?? 0;
+      return amt > 0 && Number.isFinite(amt) ? sum + amt : sum;
+    }, 0);
+    setSpentDepositWalletPKR(Math.round(spent * 100) / 100);
   }, [promote.campaigns, userWalletDeposits, syncWithClientCampaigns]);
 
   // Surface hook toasts through unified toast banner
@@ -1547,6 +1585,7 @@ export const App: React.FC = () => {
               applyReturnVoucher={promote.applyReturnVoucher}
               onToggleReturnVoucher={promote.setApplyReturnVoucher}
               walletBalancePkr={earn.walletState.balancePkr}
+              depositBalancePkr={depositBalancePkr}
               allowEarningsPromotion={earn.platformSettings.allowEarningsPromotion}
               showPaymentDialog={promote.showPaymentDialog}
               onOpenPaymentModal={promote.openPaymentModal}

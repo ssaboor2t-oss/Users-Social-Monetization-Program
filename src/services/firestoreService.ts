@@ -218,6 +218,24 @@ export function hasExplicitBalanceTimestampOrTx(raw?: Record<string, unknown> | 
 }
 
 /**
+ * Returns the timestamp of the latest explicit withdraw lock/unlock write on a doc.
+ * Checks explicit unlock/lock timestamp fields even when a doc has no balance field.
+ */
+export function getWithdrawUnlockUpdateMs(raw?: Record<string, unknown> | null): number {
+  if (!raw) return 0;
+  const explicitUnlockMs = parseAnyTimestampMs(
+    raw.unlockUpdatedMs ??
+      raw.unlockUpdatedAt ??
+      raw.withdrawLockedAt ??
+      raw.withdrawUnlockedAt ??
+      raw.adminUpdatedAt ??
+      raw.lastAdminActionAt
+  );
+  if (explicitUnlockMs > 0) return explicitUnlockMs;
+  return getTrustedBalanceUpdateMs(raw) || parseDocUpdatedMs(raw);
+}
+
+/**
  * Returns a reliable balance/unlock modification timestamp for a user/wallet doc.
  * Filters out profile-only docs (no balance fields), freshly auto-created 0-balance docs,
  * and routine login/presence pings (`lastLoginAt`/`lastActiveAt`/`metadataUpdatedAt`) so
@@ -390,7 +408,7 @@ export function buildSyncDownwardBalanceUpdate(
     }
   }
 
-  return hasChange ? upd : null;
+  return hasChange || Object.keys(extraFields).length > 0 ? upd : null;
 }
 
 function readActiveAdminRoleDoc(docData?: Record<string, unknown> | null): string | null {
@@ -492,6 +510,11 @@ export interface FsCampaign {
   goldenCardQuotaUsedPKR?: number;
   voucherDiscountPKR?: number;
   paidViaWallet?: boolean;
+  paymentSource?: string;
+  rawStatus?: string;
+  hasPurchasedMin200Package?: boolean;
+  isWithdrawUnlocked?: boolean;
+  depositAvailablePKR?: number;
   durationSeconds?: number;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -557,6 +580,7 @@ export interface FsUserWallet {
   hasPurchasedMin200Package: boolean;
   withdrawUnlocked?: boolean;
   unlockUpdatedMs?: number;
+  depositedBalancePKR?: number;
   referredUsersCount: number;
   referredBuyersCount: number;
   goldenCardTier: 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
@@ -1661,6 +1685,10 @@ export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampai
           isBoostedCampaign: Boolean(raw.isBoostedCampaign),
           isGiftCampaign: Boolean(raw.isGiftCampaign),
           status: safeStr(raw.status, 'pending_approval'),
+          rawStatus: safeStr(raw.status, 'pending_approval'),
+          paidViaWallet: Boolean(raw.paidViaWallet),
+          paymentSource: typeof raw.paymentSource === 'string' ? raw.paymentSource : undefined,
+          hasPurchasedMin200Package: Boolean(raw.hasPurchasedMin200Package),
           autoHidden: Boolean(raw.autoHidden),
           durationSeconds:
             typeof raw.durationSeconds === 'number' && Number.isFinite(raw.durationSeconds) && raw.durationSeconds > 0
@@ -1817,8 +1845,19 @@ export async function createCampaignInFirestore(
     payload.hasVoucherDiscount = false;
   }
   const isWalletPayment = Boolean(campaign.paidViaWallet) && campaign.totalPayablePKR > 0;
+  const isDepositWalletPayment =
+    isWalletPayment &&
+    (campaign.paymentSource === 'WALLET_DEPOSIT' || resolvedPaymentMethod === 'Deposit Wallet');
+  const qualifiesMin200 = !isFreeCampaign && resolvedAmountPKR >= 200;
   if (isWalletPayment) {
     payload.paidViaWallet = true;
+    payload.paymentSource = isDepositWalletPayment ? 'WALLET_DEPOSIT' : 'WALLET_TOTAL';
+    if (qualifiesMin200) {
+      payload.hasPurchasedMin200Package = true;
+      payload.isWithdrawUnlocked = true;
+    }
+  } else if (qualifiesMin200) {
+    payload.hasPurchasedMin200Package = true;
   }
   if (typeof campaign.durationSeconds === 'number' && Number.isFinite(campaign.durationSeconds) && campaign.durationSeconds > 0) {
     const roundedDur = Math.round(campaign.durationSeconds);
@@ -1893,42 +1932,17 @@ export async function createCampaignInFirestore(
       }
     }
 
-    const needsBatch = isPaidWithTid || isWalletPayment || quotaUsedPKR > 0 || voucherUsedPKR > 0;
-    if (needsBatch) {
-      const batch = writeBatch(db);
+    const needsAtomicTx = isPaidWithTid || isWalletPayment || quotaUsedPKR > 0 || voucherUsedPKR > 0;
+    if (needsAtomicTx) {
+      const deductAmount = Math.round(campaign.totalPayablePKR * 100) / 100;
+      const unlockNowMs = Date.now();
+      const txId = `wtx_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
-      if (isPaidWithTid) {
-        const tidRef = doc(db, 'usedTransactionIds', normalizedTid);
-        batch.set(tidRef, {
-          tid: normalizedTid,
-          rawTransactionId: rawTid.slice(0, 120),
-          source: 'campaign_order',
-          refId: safeDocId,
-          userId: authUid,
-          userEmail: (campaign.clientEmail || auth.currentUser?.email || '')
-            .trim()
-            .toLowerCase()
-            .slice(0, 160),
-          amountPKR: campaign.totalPayablePKR,
-          paymentMethod: campaign.paymentMethod.slice(0, 80),
-          createdAt: serverTimestamp(),
-        });
-      }
-
-      if (isWalletPayment || quotaUsedPKR > 0 || voucherUsedPKR > 0) {
-        const walletRef = doc(db, 'userWallets', uid);
-        const walletSnap = await getDoc(walletRef);
-        const walletData = walletSnap.exists() ? walletSnap.data() : {};
-        const walletUpdate: Record<string, unknown> = {
-          lastCampaignId: safeDocId,
-          updatedAt: serverTimestamp(),
-        };
-
-        if (isWalletPayment) {
-          const deductAmount = Math.round(campaign.totalPayablePKR * 100) / 100;
-          const authMirrorUid = auth.currentUser?.uid;
-          const cleanClientEmail = (campaign.clientEmail || auth.currentUser?.email || '').trim().toLowerCase();
-          const candidateMirrorRefs = [
+      const walletRef = doc(db, 'userWallets', uid);
+      const authMirrorUid = auth.currentUser?.uid;
+      const cleanClientEmail = (campaign.clientEmail || auth.currentUser?.email || '').trim().toLowerCase();
+      const candidateMirrorRefs = isWalletPayment
+        ? [
             doc(db, 'wallets', uid),
             doc(db, 'users', uid),
             doc(db, 'userAccounts', uid),
@@ -1942,58 +1956,153 @@ export async function createCampaignInFirestore(
                   doc(db, 'userAccounts', authMirrorUid),
                 ]
               : []),
-          ];
-          const seenPaths = new Set<string>([walletRef.path]);
-          const mirrorRefs = candidateMirrorRefs.filter((r) => {
-            if (seenPaths.has(r.path)) return false;
-            seenPaths.add(r.path);
-            return true;
-          });
-          const mirrorSnaps = await Promise.all(
-            mirrorRefs.map((ref) => getDoc(ref).catch(() => null))
-          );
+          ]
+        : [];
+      const seenPaths = new Set<string>([walletRef.path]);
+      const mirrorRefs = candidateMirrorRefs.filter((r) => {
+        if (seenPaths.has(r.path)) return false;
+        seenPaths.add(r.path);
+        return true;
+      });
 
+      await runTransaction(db, async (tx) => {
+        // ---- PHASE 1: ALL READS FIRST ----
+        let tidRef: ReturnType<typeof doc> | null = null;
+        if (isPaidWithTid) {
+          tidRef = doc(db, 'usedTransactionIds', normalizedTid);
+          const tidSnap = await tx.get(tidRef);
+          if (tidSnap.exists()) {
+            throw new Error(
+              `Duplicate Transaction ID (${rawTid}): This TID has already been used for another campaign or escrow deal.`
+            );
+          }
+        }
+
+        const shouldReadWallet = isWalletPayment || quotaUsedPKR > 0 || voucherUsedPKR > 0;
+        const walletSnap = shouldReadWallet ? await tx.get(walletRef) : null;
+        const walletData = walletSnap && walletSnap.exists() ? (walletSnap.data() as Record<string, unknown>) : {};
+
+        const mirrorSnaps = isWalletPayment
+          ? await Promise.all(
+              mirrorRefs.map((ref) =>
+                tx.get(ref).catch(() => null)
+              )
+            )
+          : [];
+
+        // ---- PHASE 2: VALIDATE ----
+        const walletUpdate: Record<string, unknown> = {
+          lastCampaignId: safeDocId,
+          updatedAt: serverTimestamp(),
+        };
+
+        if (isWalletPayment) {
           const existingMirrorDatas = mirrorSnaps
             .map((s) => (s && s.exists() ? (s.data() as Record<string, unknown>) : null))
             .filter((d): d is Record<string, unknown> => Boolean(d));
           const authoritative = resolveAuthoritativeBalanceFromDocs([
-            walletSnap.exists() ? (walletData as Record<string, unknown>) : null,
+            walletSnap && walletSnap.exists() ? walletData : null,
             ...existingMirrorDatas,
           ]);
           const maxAvailable = authoritative.balancePKR;
 
-          if (maxAvailable + 0.001 < deductAmount) {
+          if (isDepositWalletPayment) {
+            const docDepositField =
+              typeof walletData.depositedBalancePKR === 'number' && Number.isFinite(walletData.depositedBalancePKR)
+                ? walletData.depositedBalancePKR
+                : typeof walletData.depositBalancePKR === 'number' && Number.isFinite(walletData.depositBalancePKR)
+                  ? walletData.depositBalancePKR
+                  : typeof walletData.verifiedDepositBalancePKR === 'number' && Number.isFinite(walletData.verifiedDepositBalancePKR)
+                    ? walletData.verifiedDepositBalancePKR
+                    : undefined;
+            const callerDepositCap =
+              typeof campaign.depositAvailablePKR === 'number' && Number.isFinite(campaign.depositAvailablePKR)
+                ? Math.max(0, campaign.depositAvailablePKR)
+                : maxAvailable;
+            const availableDeposit = Math.min(
+              maxAvailable,
+              docDepositField !== undefined ? Math.max(0, docDepositField) : callerDepositCap
+            );
+
+            if (availableDeposit + 0.001 < deductAmount) {
+              throw new Error(
+                `Insufficient Deposit Balance (Available: Rs. ${availableDeposit.toFixed(2)}, Required: Rs. ${deductAmount.toFixed(2)}).`
+              );
+            }
+
+            if (docDepositField !== undefined) {
+              walletUpdate.depositedBalancePKR = Math.max(
+                0,
+                Math.round((docDepositField - deductAmount) * 100) / 100
+              );
+            }
+          } else if (maxAvailable + 0.001 < deductAmount) {
             throw new Error(
-              `Insufficient wallet balance (Available: Rs. ${maxAvailable.toFixed(2)}, Required: Rs. ${deductAmount.toFixed(2)}).`
+              `Insufficient Wallet Balance (Available: Rs. ${maxAvailable.toFixed(2)}, Required: Rs. ${deductAmount.toFixed(2)}).`
             );
           }
 
           const nextBalance = Math.max(0, Math.round((maxAvailable - deductAmount) * 100) / 100);
+          walletUpdate.lastWalletTxId = txId;
+          walletUpdate.balanceUpdatedAt = serverTimestamp();
 
-          const primaryWalletUpd = buildSyncDownwardBalanceUpdate(
-            walletData as Record<string, unknown>,
-            nextBalance,
-            {}
-          );
+          const primaryWalletUpd = buildSyncDownwardBalanceUpdate(walletData, nextBalance, {});
           if (primaryWalletUpd) {
             Object.assign(walletUpdate, primaryWalletUpd);
           }
 
+          if (qualifiesMin200) {
+            walletUpdate.hasPurchasedMin200Package = true;
+            walletUpdate.isWithdrawUnlocked = true;
+            walletUpdate.withdrawUnlocked = true;
+            walletUpdate.unlockUpdatedMs = unlockNowMs;
+            walletUpdate.unlockUpdatedAt = serverTimestamp();
+          }
+
+          // ---- PHASE 3: ALL WRITES ----
+          const txRef = doc(db, 'walletTransactions', txId);
+          tx.set(txRef, {
+            id: txId,
+            userId: authUid,
+            userEmail: resolvedEmail,
+            ownerUid: uid,
+            type: 'debit',
+            amountPKR: deductAmount,
+            source: 'campaign_order',
+            campaignId: safeDocId,
+            campaignTitle: campaign.title.slice(0, 140),
+            paymentMethod: resolvedPaymentMethod,
+            paymentSource: isDepositWalletPayment ? 'WALLET_DEPOSIT' : 'WALLET_TOTAL',
+            description: `Campaign Promotion: ${campaign.title.slice(0, 80)}`,
+            hasPurchasedMin200Package: qualifiesMin200,
+            createdAt: serverTimestamp(),
+          });
+
           mirrorSnaps.forEach((snap, idx) => {
             if (!snap || !snap.exists()) return;
             const docData = snap.data() as Record<string, unknown>;
-            const upd = buildSyncDownwardBalanceUpdate(docData, nextBalance, {
+            const extraFields: Record<string, unknown> = {
               lastCampaignId: safeDocId,
+              lastWalletTxId: txId,
+              balanceUpdatedAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            });
+            };
+            if (qualifiesMin200) {
+              extraFields.hasPurchasedMin200Package = true;
+              extraFields.isWithdrawUnlocked = true;
+              extraFields.withdrawUnlocked = true;
+              extraFields.unlockUpdatedMs = unlockNowMs;
+              extraFields.unlockUpdatedAt = serverTimestamp();
+            }
+            const upd = buildSyncDownwardBalanceUpdate(docData, nextBalance, extraFields);
             if (upd) {
-              batch.update(mirrorRefs[idx], upd);
+              tx.update(mirrorRefs[idx], upd);
             }
           });
         }
 
         if (voucherUsedPKR > 0) {
-          const currentVoucher = safeNum(walletData?.returnVoucherBalancePKR, 0);
+          const currentVoucher = safeNum(walletData.returnVoucherBalancePKR, 0);
           if (currentVoucher + 0.001 < voucherUsedPKR) {
             throw new Error(
               `Insufficient Return Voucher balance (Available: Rs. ${currentVoucher.toFixed(2)}, Requested: Rs. ${voucherUsedPKR.toFixed(2)}).`
@@ -2005,13 +2114,29 @@ export async function createCampaignInFirestore(
           );
         }
 
-        if (walletSnap.exists() && Object.keys(walletUpdate).length > 0) {
-          batch.update(walletRef, walletUpdate);
+        if (tidRef) {
+          tx.set(tidRef, {
+            tid: normalizedTid,
+            rawTransactionId: rawTid.slice(0, 120),
+            source: 'campaign_order',
+            refId: safeDocId,
+            userId: authUid,
+            userEmail: (campaign.clientEmail || auth.currentUser?.email || '')
+              .trim()
+              .toLowerCase()
+              .slice(0, 160),
+            amountPKR: campaign.totalPayablePKR,
+            paymentMethod: campaign.paymentMethod.slice(0, 80),
+            createdAt: serverTimestamp(),
+          });
         }
-      }
 
-      batch.set(docRef, payload);
-      await batch.commit();
+        if (walletSnap && walletSnap.exists() && Object.keys(walletUpdate).length > 0) {
+          tx.update(walletRef, walletUpdate);
+        }
+
+        tx.set(docRef, payload);
+      });
       return safeDocId;
     }
 
@@ -2982,7 +3107,7 @@ export function observeUserWallet(
       const walletFlagCandidates = [safePrimary, safeAuthPrimary, safeLegacy, safeEmailLegacy, safeAuthLegacy]
         .map((d) => ({
           flag: evaluateWithdrawUnlockFromDoc(d),
-          ts: getTrustedBalanceUpdateMs(d),
+          ts: getWithdrawUnlockUpdateMs(d),
         }))
         .filter((x) => x.flag !== undefined);
 
@@ -3056,6 +3181,11 @@ export function observeUserWallet(
         hasPurchasedMin200Package: resolvedUnlock === true,
         withdrawUnlocked: resolvedUnlock,
         unlockUpdatedMs,
+        depositedBalancePKR:
+          safeNum(
+            raw.depositedBalancePKR ?? raw.depositBalancePKR ?? raw.verifiedDepositBalancePKR,
+            0
+          ) || undefined,
         referredUsersCount: Math.max(
           0,
           Math.floor(safeNum(raw.referredUsersCount, safeNum(raw.totalReferralsCount, 0)))
@@ -3380,9 +3510,9 @@ export function resolveCombinedWithdrawUnlock(
   if (uFlag === undefined && aFlag !== undefined) return aFlag;
   if (uFlag === false && aFlag === false) return false;
   if (uFlag === true && aFlag === true) return true;
-  const uMs = getTrustedBalanceUpdateMs(userDoc) || parseDocUpdatedMs(userDoc);
-  const aMs = getTrustedBalanceUpdateMs(accDoc) || parseDocUpdatedMs(accDoc);
-  // On conflict, prefer newest non-login update; on tie, respect explicit lock (false)
+  const uMs = getWithdrawUnlockUpdateMs(userDoc);
+  const aMs = getWithdrawUnlockUpdateMs(accDoc);
+  // On conflict, prefer newest explicit unlock/lock update; on tie, respect explicit lock (false)
   if (uMs > aMs + 800) return uFlag;
   if (aMs > uMs + 800) return aFlag;
   return false;
@@ -5425,8 +5555,8 @@ export function observeUserAccount(
         safeAcc || safeAuthAcc
       );
       const unlockUpdatedMs = Math.max(
-        getTrustedBalanceUpdateMs(safeUser || safeAuthUser),
-        getTrustedBalanceUpdateMs(safeAcc || safeAuthAcc)
+        getWithdrawUnlockUpdateMs(safeUser || safeAuthUser),
+        getWithdrawUnlockUpdateMs(safeAcc || safeAuthAcc)
       );
 
       onData({
@@ -7480,10 +7610,18 @@ export function observePlatformMainSettings(
       ])
     );
 
-    const allowEarningsPromotion =
-      mainData.allowEarningsPromotion !== false &&
-      liveRatesData.allowEarningsPromotion !== false &&
-      rawFlags.allowEarningsPromotion !== false;
+    const allowEarningsForPromotion = Boolean(
+      mainData.allowEarningsForPromotion === true ||
+      mainData.earningsPromotionEnabled === true ||
+      mainData.allowEarningsPromotion === true ||
+      liveRatesData.allowEarningsForPromotion === true ||
+      liveRatesData.earningsPromotionEnabled === true ||
+      liveRatesData.allowEarningsPromotion === true ||
+      rawFlags.allowEarningsForPromotion === true ||
+      rawFlags.earningsPromotionEnabled === true ||
+      rawFlags.allowEarningsPromotion === true
+    );
+    const allowEarningsPromotion = allowEarningsForPromotion;
     const auctionsEnabled = featureFlags.auctions !== false;
     const rawVoucherPct = Number(
       mainData.voucherMaxDiscountPct ?? liveRatesData.voucherMaxDiscountPct ?? 30
@@ -7747,6 +7885,8 @@ export function observePlatformMainSettings(
       escrowBuyerFeePct,
       escrowSellerFeePct,
       allowEarningsPromotion,
+      allowEarningsForPromotion,
+      earningsPromotionEnabled: allowEarningsForPromotion,
       auctionsEnabled,
       voucherMaxDiscountPct,
       promo10kBonusEnabled,

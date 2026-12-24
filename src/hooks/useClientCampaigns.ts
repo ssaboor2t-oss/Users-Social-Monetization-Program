@@ -160,6 +160,7 @@ export function useClientCampaigns(params: {
   freeMonetizationEnabled?: boolean;
   freePackageLimit?: number;
   walletBalancePkr?: number;
+  depositBalancePkr?: number;
   allowEarningsPromotion?: boolean;
   goldenCardStatus?: GoldenCardStatus | null;
   goldenCardConfig?: GoldenCardConfig;
@@ -176,6 +177,7 @@ export function useClientCampaigns(params: {
     freeMonetizationEnabled = false,
     freePackageLimit,
     walletBalancePkr = 0,
+    depositBalancePkr = 0,
     allowEarningsPromotion = false,
     goldenCardStatus = null,
     goldenCardConfig = DEFAULT_GOLDEN_CARD_CONFIG,
@@ -386,6 +388,10 @@ export function useClientCampaigns(params: {
           receiptUri: fc.paymentReceiptUrl || fc.paymentProofImage || null,
           status,
           createdAtMillis: fc.createdAt ? fc.createdAt.toDate().getTime() : Date.now(),
+          paidViaWallet: fc.paidViaWallet,
+          paymentSource: fc.paymentSource,
+          rawStatus: fc.rawStatus,
+          hasPurchasedMin200Package: fc.hasPurchasedMin200Package,
           durationSeconds: fc.durationSeconds,
         };
       });
@@ -772,10 +778,11 @@ export function useClientCampaigns(params: {
       receiptUri: string | null;
       isFreeGrant?: boolean;
       isWalletPay?: boolean;
-    }) => {
+      walletPayMode?: 'total' | 'deposit';
+    }): Promise<boolean> => {
       if (isSuspended) {
         setToastMessage('Account suspended: Official WhatsApp Support se rabta karein.');
-        return;
+        return false;
       }
 
       const isFreeLaunch =
@@ -783,9 +790,12 @@ export function useClientCampaigns(params: {
         (Boolean(paramsSubmit.isFreeGrant) ||
           paramsSubmit.paymentMethod === 'FREE_MONETIZATION');
       const isWalletPay = !isFreeLaunch && Boolean(paramsSubmit.isWalletPay);
-      if (isWalletPay && !allowEarningsPromotion) {
-        setToastMessage('Wallet se promotion filhaal Admin ne band ki hui hai.');
-        return;
+      const isDepositWalletPay =
+        isWalletPay &&
+        (paramsSubmit.walletPayMode === 'deposit' || !allowEarningsPromotion);
+      if (isWalletPay && !isDepositWalletPay && !allowEarningsPromotion) {
+        setToastMessage('Earnings se promotion filhaal Admin ne band ki hui hai.');
+        return false;
       }
       if (
         isFreeLaunch &&
@@ -803,7 +813,7 @@ export function useClientCampaigns(params: {
           setToastMessage(
             `Free package limit poori ho chuki hai (${usedFreeCount}/${freePackageLimit}).`
           );
-          return;
+          return false;
         }
       }
 
@@ -827,11 +837,19 @@ export function useClientCampaigns(params: {
           );
       const total = isFreeLaunch ? 0 : voucherCalc.finalPayablePKR;
 
-      if (isWalletPay && total > walletBalancePkr + 0.001) {
-        setToastMessage(
-          `Wallet balance kam hai! Available: Rs. ${walletBalancePkr.toFixed(0)}, Required: Rs. ${total.toFixed(0)}.`
-        );
-        return;
+      if (isWalletPay) {
+        if (isDepositWalletPay && total > depositBalancePkr + 0.001) {
+          setToastMessage(
+            `Insufficient Deposit Balance (Deposit Bal: Rs. ${depositBalancePkr.toFixed(0)}, Required: Rs. ${total.toFixed(0)}).`
+          );
+          return false;
+        }
+        if (!isDepositWalletPay && total > walletBalancePkr + 0.001) {
+          setToastMessage(
+            `Insufficient Wallet Balance (Balance: Rs. ${walletBalancePkr.toFixed(0)}, Required: Rs. ${total.toFixed(0)}).`
+          );
+          return false;
+        }
       }
 
       const localDocId = `cmp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -841,13 +859,20 @@ export function useClientCampaigns(params: {
           ? paramsSubmit.transactionId.trim()
           : `FREE-${Date.now()}`
         : isWalletPay
-          ? `WALLET-${localDocId.slice(-10).toUpperCase()}`
+          ? `${isDepositWalletPay ? 'DEPOSIT' : 'WALLET'}-${localDocId.slice(-10).toUpperCase()}`
           : paramsSubmit.transactionId.trim();
       const resolvedPaymentMethod = isFreeLaunch
         ? 'FREE_MONETIZATION'
         : isWalletPay
-          ? 'Boss Social Wallet'
+          ? isDepositWalletPay
+            ? 'Deposit Wallet'
+            : 'Boss Social Wallet'
           : paramsSubmit.paymentMethod;
+      const resolvedPaymentSource = isWalletPay
+        ? isDepositWalletPay
+          ? 'WALLET_DEPOSIT'
+          : 'WALLET_TOTAL'
+        : undefined;
       const resolvedSenderTitle = isFreeLaunch
         ? (userName || userEmail || 'Free Monetization Member').trim()
         : isWalletPay
@@ -856,16 +881,16 @@ export function useClientCampaigns(params: {
       const resolvedSenderNumber = isFreeLaunch
         ? 'FREE-GRANT'
         : isWalletPay
-          ? `WALLET:${(userId || 'user').slice(0, 16)}`
+          ? `${isDepositWalletPay ? 'DEPOSIT' : 'WALLET'}:${(userId || 'user').slice(0, 16)}`
           : paramsSubmit.senderAccountNumber.trim();
 
       if (!resolvedTid) {
         setToastMessage('Please enter Transaction ID (TID)');
-        return;
+        return false;
       }
       if (!resolvedSenderNumber) {
         setToastMessage('Please enter your Sender Mobile/Account Number');
-        return;
+        return false;
       }
       const isMulti = supportsMultipleVideoLinks(activePlanConfig.serviceId);
       const cleanedTargetUrls = normalizeTargetUrlsList(
@@ -874,7 +899,7 @@ export function useClientCampaigns(params: {
       );
       if (cleanedTargetUrls.length === 0) {
         setToastMessage('Please enter target link / URL');
-        return;
+        return false;
       }
       for (const u of cleanedTargetUrls) {
         const check = validateUrlMatchesCampaignType(u, selectedType);
@@ -883,7 +908,7 @@ export function useClientCampaigns(params: {
             check.reason ||
               'Is link ka platform selected tab se match nahi karta. Sahih tab select karein.'
           );
-          return;
+          return false;
         }
       }
       const primaryTargetUrl = cleanedTargetUrls[0] || targetUrl.trim();
@@ -894,7 +919,7 @@ export function useClientCampaigns(params: {
         setToastMessage(
           'Please enter a valid Trustpilot business review URL (e.g. https://www.trustpilot.com/review/yourbusiness.com).'
         );
-        return;
+        return false;
       }
 
       const resolvedDurationSeconds = supportsVideoWatchDurationSelection(selectedType)
@@ -930,6 +955,8 @@ export function useClientCampaigns(params: {
         goldenCardQuotaUsedPkr: discountCalc.quotaConsumedPKR,
         voucherDiscountPkr: voucherCalc.appliedDiscountPKR,
         paidViaWallet: isWalletPay,
+        paymentSource: resolvedPaymentSource,
+        hasPurchasedMin200Package: !isFreeLaunch && total >= 200,
         durationSeconds: resolvedDurationSeconds,
       };
 
@@ -938,20 +965,22 @@ export function useClientCampaigns(params: {
       setTargetUrls(['']);
       clearSessionDraft(PROMOTE_DRAFT_KEY);
 
-      pollingCancelRef.current = false;
-      setAutoApprovalState({
-        kind: 'polling',
-        campaignId: newCampaign.id,
-        transactionId: newCampaign.transactionId,
-        paymentMethod: resolvedPaymentMethod,
-        amountPkr: total,
-        serviceTitle: `${getCampaignDisplayTitle(selectedType)}${resolvedDurationSeconds ? ` (${resolvedDurationSeconds}s)` : ''}`,
-        elapsedSeconds: 0,
-        totalWaitSeconds: isFreeLaunch ? 15 : 60,
-        statusMessage: isFreeLaunch
-          ? 'Free Monetization Grant campaign submit ho rahi hai (Rs. 0 • No TID required)...'
-          : 'Payment check ho rahi hai... Barah-e-karam 30 se 60 seconds intezar karein. Aapka order bank email verify hote hi khud ba khud Live ho jayega.',
-      });
+      if (!isWalletPay) {
+        pollingCancelRef.current = false;
+        setAutoApprovalState({
+          kind: 'polling',
+          campaignId: newCampaign.id,
+          transactionId: newCampaign.transactionId,
+          paymentMethod: resolvedPaymentMethod,
+          amountPkr: total,
+          serviceTitle: `${getCampaignDisplayTitle(selectedType)}${resolvedDurationSeconds ? ` (${resolvedDurationSeconds}s)` : ''}`,
+          elapsedSeconds: 0,
+          totalWaitSeconds: isFreeLaunch ? 15 : 60,
+          statusMessage: isFreeLaunch
+            ? 'Free Monetization Grant campaign submit ho rahi hai (Rs. 0 • No TID required)...'
+            : 'Payment check ho rahi hai... Barah-e-karam 30 se 60 seconds intezar karein. Aapka order bank email verify hote hi khud ba khud Live ho jayega.',
+        });
+      }
 
       const proofImage =
         !isFreeLaunch && paramsSubmit.receiptUri && paramsSubmit.receiptUri.startsWith('data:image')
@@ -1042,6 +1071,8 @@ export function useClientCampaigns(params: {
             voucherDiscountPKR:
               voucherCalc.appliedDiscountPKR > 0 ? voucherCalc.appliedDiscountPKR : undefined,
             paidViaWallet: isWalletPay || undefined,
+            paymentSource: resolvedPaymentSource,
+            depositAvailablePKR: isDepositWalletPay ? depositBalancePkr : undefined,
             durationSeconds: resolvedDurationSeconds,
           },
           localDocId
@@ -1058,10 +1089,19 @@ export function useClientCampaigns(params: {
         setCampaigns((prev) => prev.filter((c) => c.id !== localDocId));
         setAutoApprovalState({ kind: 'idle' });
         setToastMessage(formatSubmitError(lastFirestoreError));
-        return;
+        return false;
       }
 
       const serverId = localDocId;
+
+      if (isWalletPay) {
+        pollingCancelRef.current = true;
+        setAutoApprovalState({ kind: 'idle' });
+        setToastMessage(
+          `✅ Rs. ${total.toLocaleString('en-PK')} ${isDepositWalletPay ? 'Deposit Wallet' : 'Boss Social Wallet'} se deduct ho gaye! Campaign Live Orders mein submit ho gayi hai${total >= 200 ? ' aur Withdraw Unlock active ho gaya hai' : ''}.`
+        );
+        return true;
+      }
 
       if (isFreeLaunch) {
         setAutoApprovalState({
@@ -1072,7 +1112,7 @@ export function useClientCampaigns(params: {
             'Aapki Free Monetization campaign (Rs. 0 • FREE_MONETIZATION) successfully submit ho gayi hai aur Admin approval ke liye queue mein hai.',
         });
         setToastMessage('✅ Free Monetization campaign submitted for Admin approval!');
-        return;
+        return true;
       }
 
       let elapsed = 0;
@@ -1098,7 +1138,7 @@ export function useClientCampaigns(params: {
         }
       }
 
-      if (pollingCancelRef.current) return;
+      if (pollingCancelRef.current) return true;
       if (isLive) {
         markCampaignActive(localDocId, serverId);
         setAutoApprovalState({
@@ -1123,6 +1163,7 @@ export function useClientCampaigns(params: {
             : prev
         );
       }
+      return true;
     },
     [
       isSuspended,
@@ -1130,6 +1171,7 @@ export function useClientCampaigns(params: {
       freePackageLimit,
       allowEarningsPromotion,
       walletBalancePkr,
+      depositBalancePkr,
       goldenCardStatus,
       goldenCardConfig,
       returnVoucherBalancePkr,

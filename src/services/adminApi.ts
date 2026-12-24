@@ -32,7 +32,7 @@ import {
   fetchActiveFeedCampaignsOnce,
   fetchPricingCatalogOnce,
   fetchUserPayoutsOnce,
-  getTrustedBalanceUpdateMs,
+  getWithdrawUnlockUpdateMs,
   isCloudUserVerified,
   isCurrentAccountBlocked,
   isPlaceholderUserName,
@@ -1035,10 +1035,10 @@ export async function fetchUserWalletResponse(userId: string): Promise<{
           if (wFlag === undefined) return accFlag === true;
           if (accFlag === undefined) return wFlag === true;
           if (wFlag === accFlag) return wFlag === true;
-          const wTs = getTrustedBalanceUpdateMs(data);
+          const wTs = getWithdrawUnlockUpdateMs(data);
           const accTs = Math.max(
-            getTrustedBalanceUpdateMs((uData as Record<string, unknown> | undefined) || undefined),
-            getTrustedBalanceUpdateMs((aData as Record<string, unknown> | undefined) || undefined)
+            getWithdrawUnlockUpdateMs((uData as Record<string, unknown> | undefined) || undefined),
+            getWithdrawUnlockUpdateMs((aData as Record<string, unknown> | undefined) || undefined)
           );
           if (accTs > wTs + 800) return accFlag === true;
           if (wTs > accTs + 800) return wFlag === true;

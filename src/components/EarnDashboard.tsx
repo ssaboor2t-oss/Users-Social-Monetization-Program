@@ -538,15 +538,27 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
                       ) : (
                         <Lock className="w-3 h-3 text-amber-400 shrink-0" />
                       )}
-                      <span>{isWithdrawalUnlocked ? 'Withdraw' : 'Locked'}</span>
+                      <span>
+                        {isWithdrawalUnlocked
+                          ? 'Withdraw'
+                          : walletState.isWithdrawLockedByAdmin
+                            ? 'Withdraw Locked'
+                            : 'Locked'}
+                      </span>
                     </button>
 
                     {!isWithdrawalUnlocked && showLockTooltip && (
                       <div
                         role="tooltip"
-                        className="absolute right-0 top-full mt-1.5 z-40 w-max max-w-[260px] rounded-lg border border-amber-400/50 bg-[#0B1221] px-2.5 py-2 text-[11px] leading-snug text-amber-100 shadow-xl break-words whitespace-normal"
+                        className={`absolute right-0 top-full mt-1.5 z-40 w-max max-w-[260px] rounded-lg border px-2.5 py-2 text-[11px] leading-snug shadow-xl break-words whitespace-normal ${
+                          walletState.isWithdrawLockedByAdmin
+                            ? 'border-red-400/60 bg-[#0B1221] text-red-100'
+                            : 'border-amber-400/50 bg-[#0B1221] text-amber-100'
+                        }`}
                       >
-                        {WITHDRAWAL_LOCK_NOTICE_UR}
+                        {walletState.isWithdrawLockedByAdmin
+                          ? 'WITHDRAW LOCKED: Admin ne aapka withdraw lock kiya hai. Dubara unlock karne ke liye nayi Rs. 200+ campaign/package khareedein ya 20 referrals + 3 active buyers complete karein.'
+                          : WITHDRAWAL_LOCK_NOTICE_UR}
                       </div>
                     )}
                   </div>
@@ -563,9 +575,25 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
                 ) : (
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <div className="inline-flex flex-wrap items-center gap-1 px-2 py-1 rounded-lg bg-amber-400/10 border border-amber-400/30 text-[10px] font-semibold text-amber-100 leading-snug">
-                        <Lock className="w-2.5 h-2.5 text-amber-400 shrink-0" />
-                        <span className="font-extrabold text-amber-300">Unlock:</span>
+                      <div
+                        className={`inline-flex flex-wrap items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-semibold leading-snug ${
+                          walletState.isWithdrawLockedByAdmin
+                            ? 'bg-red-500/15 border-red-400/45 text-red-100'
+                            : 'bg-amber-400/10 border-amber-400/30 text-amber-100'
+                        }`}
+                      >
+                        <Lock
+                          className={`w-2.5 h-2.5 shrink-0 ${
+                            walletState.isWithdrawLockedByAdmin ? 'text-red-400' : 'text-amber-400'
+                          }`}
+                        />
+                        <span
+                          className={`font-extrabold ${
+                            walletState.isWithdrawLockedByAdmin ? 'text-red-300' : 'text-amber-300'
+                          }`}
+                        >
+                          {walletState.isWithdrawLockedByAdmin ? 'WITHDRAW LOCKED • Re-unlock:' : 'Unlock:'}
+                        </span>
                         <span>Rs. 200+ Pack</span>
                         <span className="text-slate-400 font-bold">OR</span>
                         <span>
@@ -578,7 +606,9 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
                           onClick={onNavigateToPromote}
                           className="py-1.5 px-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#020617] font-extrabold text-xs transition shrink-0 whitespace-nowrap cursor-pointer"
                         >
-                          Unlock via Rs. 200+ Pack
+                          {walletState.isWithdrawLockedByAdmin
+                            ? 'Re-unlock via Rs. 200+ Pack'
+                            : 'Unlock via Rs. 200+ Pack'}
                         </button>
                       )}
                     </div>
