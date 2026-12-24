@@ -92,9 +92,16 @@ import {
   safeWriteBatch as writeBatch,
 } from '../firebase';
 import { currentPktDateString, safeNum, safeStr, sha256String } from '../utils/crypto';
-import { isStaffRole, pickHighestAuthorityRole } from '../utils/userRoleBadge';
+import {
+  isStaffRole,
+  normalizeStaffRole,
+  pickHighestAuthorityRole,
+} from '../utils/userRoleBadge';
 import * as storage from '../utils/storage';
-import { subscribeSharedDoc } from '../utils/sharedDocSnapshot';
+import {
+  subscribeSharedDoc,
+  subscribeSharedEmailQuery,
+} from '../utils/sharedDocSnapshot';
 import {
   AuthType,
   calculateEarnerTaskRewardPKR,
@@ -201,9 +208,11 @@ export function hasExplicitBalanceTimestampOrTx(raw?: Record<string, unknown> | 
   if (!raw) return false;
   const explicitBalMs = parseAnyTimestampMs(
     raw.balanceUpdatedAt ??
+      raw.balanceUpdatedAtMs ??
       raw.walletUpdatedAt ??
       raw.lastBalanceUpdateAt ??
       raw.adminAdjustedAt ??
+      raw.adminUpdatedAtMs ??
       raw.adminUpdatedAt ??
       raw.lastAdminActionAt
   );
@@ -232,6 +241,8 @@ export function getWithdrawUnlockUpdateMs(raw?: Record<string, unknown> | null):
       raw.unlockUpdatedAt ??
       raw.withdrawLockedAt ??
       raw.withdrawUnlockedAt ??
+      raw.manualWithdrawOverrideAt ??
+      raw.adminUpdatedAtMs ??
       raw.adminUpdatedAt ??
       raw.lastAdminActionAt
   );
@@ -239,34 +250,81 @@ export function getWithdrawUnlockUpdateMs(raw?: Record<string, unknown> | null):
   return getTrustedBalanceUpdateMs(raw) || parseDocUpdatedMs(raw);
 }
 
-function getAdminSyncDocMs(raw?: Record<string, unknown> | null): number {
+function getExplicitSyncTs(
+  raw?: Record<string, unknown> | null,
+  featureTsKeys: readonly string[] = []
+): number {
+  if (!raw) return 0;
+  let maxFeatureTs = 0;
+  for (const key of featureTsKeys) {
+    const t = parseAnyTimestampMs(raw[key]);
+    if (t > maxFeatureTs) maxFeatureTs = t;
+  }
+  const adminTs = Math.max(
+    0,
+    parseAnyTimestampMs(raw.adminUpdatedAtMs),
+    parseAnyTimestampMs(raw.adminUpdatedAt),
+    parseAnyTimestampMs(raw.lastAdminActionAt),
+    parseAnyTimestampMs(raw.adminAdjustedAt)
+  );
+  return Math.max(maxFeatureTs, adminTs);
+}
+
+function getAdminSyncDocMs(
+  raw?: Record<string, unknown> | null,
+  featureTsKeys: readonly string[] = []
+): number {
   if (!raw) return 0;
   return Math.max(
     0,
-    parseAnyTimestampMs(
-      raw.adminUpdatedAt ?? raw.lastAdminActionAt ?? raw.adminAdjustedAt
-    ),
+    getExplicitSyncTs(raw, featureTsKeys),
     parseDocUpdatedMs(raw)
   );
 }
 
 function pickNewestDocWithField(
   docs: Array<Record<string, unknown> | null | undefined>,
-  fieldNames: string[]
+  fieldNames: string[],
+  featureTsKeys: readonly string[] = []
 ): Record<string, unknown> | null {
   let bestDoc: Record<string, unknown> | null = null;
+  let bestHasExplicit = -1;
   let bestMs = -1;
   for (const d of docs) {
     if (!d) continue;
     const hasField = fieldNames.some((k) => d[k] !== undefined && d[k] !== null);
     if (!hasField) continue;
-    const ms = getAdminSyncDocMs(d);
-    if (bestDoc === null || ms > bestMs) {
+    const explicitMs = getExplicitSyncTs(d, featureTsKeys);
+    const hasExplicit = explicitMs > 0 ? 1 : 0;
+    const ms = explicitMs > 0 ? explicitMs : parseDocUpdatedMs(d);
+    if (
+      bestDoc === null ||
+      hasExplicit > bestHasExplicit ||
+      (hasExplicit === bestHasExplicit && ms > bestMs)
+    ) {
       bestDoc = d;
+      bestHasExplicit = hasExplicit;
       bestMs = ms;
     }
   }
   return bestDoc;
+}
+
+export function resolveDocsForceLogoutMs(
+  docs: Array<Record<string, unknown> | null | undefined>
+): number {
+  let maxLogoutMs = 0;
+  for (const d of docs) {
+    if (!d) continue;
+    const ms = Math.max(
+      0,
+      parseAnyTimestampMs(d.forceLogoutAt),
+      parseAnyTimestampMs(d.forceLogoutAtMs),
+      parseAnyTimestampMs(d.logoutBeforeMs)
+    );
+    if (ms > maxLogoutMs) maxLogoutMs = ms;
+  }
+  return maxLogoutMs;
 }
 
 /**
@@ -281,9 +339,11 @@ export function getTrustedBalanceUpdateMs(raw?: Record<string, unknown> | null):
 
   const explicitBalMs = parseAnyTimestampMs(
     raw.balanceUpdatedAt ??
+      raw.balanceUpdatedAtMs ??
       raw.walletUpdatedAt ??
       raw.lastBalanceUpdateAt ??
       raw.adminAdjustedAt ??
+      raw.adminUpdatedAtMs ??
       raw.adminUpdatedAt ??
       raw.lastAdminActionAt
   );
@@ -455,8 +515,112 @@ function readActiveAdminRoleDoc(docData?: Record<string, unknown> | null): strin
       safeStr(docData.status).trim().toLowerCase()
     );
   if (isDisabled) return null;
-  const r = safeStr(docData.role || docData.staffRole || docData.position).trim();
-  return r || 'admin';
+  const r = normalizeStaffRole(safeStr(docData.role || docData.staffRole || docData.position).trim());
+  if (
+    r === 'owner' ||
+    r === 'co_owner' ||
+    r === 'partner' ||
+    r === 'admin' ||
+    r === 'sub_admin'
+  ) {
+    return r;
+  }
+  return null;
+}
+
+const ROLE_TS_KEYS = ['roleUpdatedMs', 'roleUpdatedAt', 'adminUpdatedAtMs', 'adminUpdatedAt', 'lastAdminActionAt'] as const;
+
+/**
+ * Strict authoritative role resolution across users/userAccounts and adminRoles:
+ * - Permanent Owner (`ssaboor2t@gmail.com`) is always `'owner'`.
+ * - A users/userAccounts doc only grants staff access when `role` is a valid staff role AND `isAdmin !== false`.
+ * - If the newest Admin/role update sets `role: 'user'` and `isAdmin === false`, demotes immediately to `'user'`
+ *   and clears any cached Admin role in localStorage.
+ * - Otherwise an active `adminRoles` doc (`active: true` / not revoked) grants its staff role.
+ */
+export function resolveAuthoritativeUserRole(params: {
+  accDocs: Array<Record<string, unknown> | null | undefined>;
+  adminRoleDocs?: Array<Record<string, unknown> | null | undefined>;
+  email?: string | null;
+}): string {
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+  if (cleanEmail === 'ssaboor2t@gmail.com' || DEFAULT_OWNER_EMAILS.includes(cleanEmail)) {
+    return 'owner';
+  }
+
+  const validAccDocs = params.accDocs.filter((d): d is Record<string, unknown> => Boolean(d));
+  const validAdminDocs = (params.adminRoleDocs || []).filter(
+    (d): d is Record<string, unknown> => Boolean(d)
+  );
+
+  const activeAdminCandidates = validAdminDocs
+    .map((d) => ({
+      role: readActiveAdminRoleDoc(d),
+      explicitActive: d.active === true,
+      ts: getAdminSyncDocMs(d, ROLE_TS_KEYS),
+    }))
+    .filter((x): x is { role: string; explicitActive: boolean; ts: number } => Boolean(x.role));
+
+  const newestActiveAdminRole =
+    activeAdminCandidates.length > 0
+      ? pickHighestAuthorityRole(...activeAdminCandidates.map((x) => x.role))
+      : null;
+  const newestActiveAdminTs = Math.max(0, ...activeAdminCandidates.map((x) => x.ts));
+
+  const newestRoleDoc = pickNewestDocWithField(
+    validAccDocs,
+    ['role', 'isAdmin', 'isOwner'],
+    ROLE_TS_KEYS
+  );
+
+  if (newestRoleDoc) {
+    const rawDocRole = safeStr(newestRoleDoc.role).trim();
+    const normDocRole = normalizeStaffRole(rawDocRole);
+    const isExplicitDemotion =
+      newestRoleDoc.isAdmin === false &&
+      (normDocRole === 'user' || normDocRole === 'member' || !rawDocRole);
+    const newestRoleExplicitTs = getExplicitSyncTs(newestRoleDoc, ROLE_TS_KEYS);
+    const newestRoleTs = getAdminSyncDocMs(newestRoleDoc, ROLE_TS_KEYS);
+
+    // If Admin explicitly set role: 'user' and isAdmin: false on the account doc,
+    // honor demotion unless a strictly newer active adminRoles doc overrides it.
+    if (isExplicitDemotion) {
+      const hasNewerActiveAdminDoc =
+        Boolean(newestActiveAdminRole) &&
+        newestActiveAdminTs > newestRoleTs + 1000 &&
+        newestRoleExplicitTs === 0;
+      if (!hasNewerActiveAdminDoc) {
+        storage.clearCachedAdminRoleSession();
+        return 'user';
+      }
+    }
+
+    const docIsStaff =
+      newestRoleDoc.isOwner === true
+        ? 'owner'
+        : isStaffRole(normDocRole) && newestRoleDoc.isAdmin !== false
+          ? normDocRole
+          : null;
+
+    if (docIsStaff && newestActiveAdminRole) {
+      return pickHighestAuthorityRole(docIsStaff, newestActiveAdminRole);
+    }
+    if (newestActiveAdminRole) {
+      return newestActiveAdminRole;
+    }
+    if (docIsStaff) {
+      return docIsStaff;
+    }
+    storage.clearCachedAdminRoleSession();
+    return 'user';
+  }
+
+  if (newestActiveAdminRole) {
+    return newestActiveAdminRole;
+  }
+
+  storage.clearCachedAdminRoleSession();
+  return 'user';
 }
 
 export interface FsPricingPlan {
@@ -565,12 +729,21 @@ export interface FsUserAccount {
   authProvider: string;
   emailVerified: boolean;
   isSuspended: boolean;
+  forceLogoutAtMs?: number;
   balancePKR?: number;
   balanceUpdatedMs?: number;
   hasBalanceField?: boolean;
   hasExplicitBalanceWrite?: boolean;
   freeMonetizationEnabled?: boolean;
   freePackageLimit?: number;
+  freeMonetizationUpdatedMs?: number;
+  goldenCardTier?: 'NONE' | 'GOLD_5' | 'VIP_GOLD_8';
+  goldenCardDiscountPct?: number;
+  goldenCardShoppingLimitPKR?: number;
+  goldenCardUsedShoppingPKR?: number;
+  goldenCardActive?: boolean;
+  goldenCardUpdatedMs?: number;
+  qualifiedReferralsCount?: number;
   totalSpentPKR?: number;
   isBuyer?: boolean;
   hasPurchasedMin200Package?: boolean;
@@ -605,12 +778,15 @@ export interface FsUserWallet {
   todayLastActiveDate: string;
   totalReferralsCount: number;
   activeReferees: number;
+  qualifiedReferralsCount?: number;
   referralBonusEarnedPKR: number;
   referralCommissionPKR: number;
   dailyTaskCounts: Record<string, number>;
   unfollowPenaltyCount: number;
   penaltyFinesPKR: number;
   totalFinesDeductedPKR: number;
+  isSuspended?: boolean;
+  forceLogoutAtMs?: number;
   hasPurchasedMin200Package: boolean;
   withdrawUnlocked?: boolean;
   unlockUpdatedMs?: number;
@@ -621,6 +797,11 @@ export interface FsUserWallet {
   goldenCardDiscountPct: number;
   goldenCardShoppingLimitPKR: number;
   goldenCardUsedShoppingPKR: number;
+  goldenCardActive?: boolean;
+  goldenCardUpdatedMs?: number;
+  freeMonetizationEnabled?: boolean;
+  freePackageLimit?: number;
+  freeMonetizationUpdatedMs?: number;
   returnVoucherBalancePKR: number;
   promo10kBonusClaimed: boolean;
 }
@@ -3104,28 +3285,42 @@ export function observeUserWallet(
     }
     const path = `userWallets/${ownerUid}`;
     const authUid = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
+    const usrAuthUid = authUid ? `usr_${authUid}` : '';
     const providerEmail =
       auth.currentUser?.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email || '';
     const emailLower = (ownerEmail || auth.currentUser?.email || providerEmail || '').trim().toLowerCase();
+    const canReadEmailWallet = Boolean(
+      emailLower &&
+        emailLower !== ownerUid &&
+        (auth.currentUser?.emailVerified ||
+          auth.currentUser?.providerData?.some((p) => p?.providerId === 'google.com'))
+    );
 
     let primaryRaw: Record<string, unknown> | null = null;
     let legacyRaw: Record<string, unknown> | null = null;
+    let emailPrimaryRaw: Record<string, unknown> | null = null;
     let emailLegacyRaw: Record<string, unknown> | null = null;
     let authPrimaryRaw: Record<string, unknown> | null = null;
     let authLegacyRaw: Record<string, unknown> | null = null;
+    let usrPrimaryRaw: Record<string, unknown> | null = null;
+    let usrLegacyRaw: Record<string, unknown> | null = null;
     let primaryFromCache = false;
     let legacyFromCache = false;
+    let emailPrimaryFromCache = false;
     let emailLegacyFromCache = false;
     let authPrimaryFromCache = false;
     let authLegacyFromCache = false;
+    let usrPrimaryFromCache = false;
+    let usrLegacyFromCache = false;
     let serverEmptyWalletVerified = false;
     let serverEmptyWalletInFlight = false;
     let walletObserverDisposed = false;
     const receivedSources = new Set<string>();
     const expectedSourceCount =
       2 +
-      (emailLower && emailLower !== ownerUid ? 1 : 0) +
-      (authUid && authUid !== ownerUid ? 2 : 0);
+      (canReadEmailWallet ? 2 : 0) +
+      (authUid && authUid !== ownerUid ? 2 : 0) +
+      (usrAuthUid && usrAuthUid !== ownerUid && usrAuthUid !== authUid ? 2 : 0);
 
     const refreshWalletsFromServer = () => {
       if (serverEmptyWalletInFlight || walletObserverDisposed) return;
@@ -3133,13 +3328,22 @@ export function observeUserWallet(
       void Promise.allSettled([
         getDocFromServer(doc(db, 'userWallets', ownerUid)),
         getDocFromServer(doc(db, 'wallets', ownerUid)),
-        ...(emailLower && emailLower !== ownerUid
-          ? [getDocFromServer(doc(db, 'wallets', emailLower))]
+        ...(canReadEmailWallet
+          ? [
+              getDocFromServer(doc(db, 'userWallets', emailLower)),
+              getDocFromServer(doc(db, 'wallets', emailLower)),
+            ]
           : []),
         ...(authUid && authUid !== ownerUid
           ? [
               getDocFromServer(doc(db, 'userWallets', authUid)),
               getDocFromServer(doc(db, 'wallets', authUid)),
+            ]
+          : []),
+        ...(usrAuthUid && usrAuthUid !== ownerUid && usrAuthUid !== authUid
+          ? [
+              getDocFromServer(doc(db, 'userWallets', usrAuthUid)),
+              getDocFromServer(doc(db, 'wallets', usrAuthUid)),
             ]
           : []),
       ]).then((results) => {
@@ -3149,9 +3353,12 @@ export function observeUserWallet(
         let idx = 0;
         const pRes = results[idx++];
         const lRes = results[idx++];
-        const elRes = emailLower && emailLower !== ownerUid ? results[idx++] : null;
+        const epRes = canReadEmailWallet ? results[idx++] : null;
+        const elRes = canReadEmailWallet ? results[idx++] : null;
         const apRes = authUid && authUid !== ownerUid ? results[idx++] : null;
         const alRes = authUid && authUid !== ownerUid ? results[idx++] : null;
+        const upRes = usrAuthUid && usrAuthUid !== ownerUid && usrAuthUid !== authUid ? results[idx++] : null;
+        const ulRes = usrAuthUid && usrAuthUid !== ownerUid && usrAuthUid !== authUid ? results[idx++] : null;
         if (pRes && pRes.status === 'fulfilled') {
           primaryFromCache = false;
           primaryRaw = pRes.value.exists() ? (pRes.value.data() as Record<string, unknown>) : null;
@@ -3159,6 +3366,10 @@ export function observeUserWallet(
         if (lRes && lRes.status === 'fulfilled') {
           legacyFromCache = false;
           legacyRaw = lRes.value.exists() ? (lRes.value.data() as Record<string, unknown>) : null;
+        }
+        if (epRes && epRes.status === 'fulfilled') {
+          emailPrimaryFromCache = false;
+          emailPrimaryRaw = epRes.value.exists() ? (epRes.value.data() as Record<string, unknown>) : null;
         }
         if (elRes && elRes.status === 'fulfilled') {
           emailLegacyFromCache = false;
@@ -3172,6 +3383,14 @@ export function observeUserWallet(
           authLegacyFromCache = false;
           authLegacyRaw = alRes.value.exists() ? (alRes.value.data() as Record<string, unknown>) : null;
         }
+        if (upRes && upRes.status === 'fulfilled') {
+          usrPrimaryFromCache = false;
+          usrPrimaryRaw = upRes.value.exists() ? (upRes.value.data() as Record<string, unknown>) : null;
+        }
+        if (ulRes && ulRes.status === 'fulfilled') {
+          usrLegacyFromCache = false;
+          usrLegacyRaw = ulRes.value.exists() ? (ulRes.value.data() as Record<string, unknown>) : null;
+        }
         emitMerged();
       });
     };
@@ -3180,15 +3399,21 @@ export function observeUserWallet(
       if (walletObserverDisposed) return;
       const safePrimary = docMatchesExpectedEmail(primaryRaw, emailLower) ? primaryRaw : null;
       const safeAuthPrimary = docMatchesExpectedEmail(authPrimaryRaw, emailLower) ? authPrimaryRaw : null;
+      const safeUsrPrimary = docMatchesExpectedEmail(usrPrimaryRaw, emailLower) ? usrPrimaryRaw : null;
+      const safeEmailPrimary = docMatchesExpectedEmail(emailPrimaryRaw, emailLower) ? emailPrimaryRaw : null;
       const safeLegacy = docMatchesExpectedEmail(legacyRaw, emailLower) ? legacyRaw : null;
       const safeAuthLegacy = docMatchesExpectedEmail(authLegacyRaw, emailLower) ? authLegacyRaw : null;
+      const safeUsrLegacy = docMatchesExpectedEmail(usrLegacyRaw, emailLower) ? usrLegacyRaw : null;
       const safeEmailLegacy = docMatchesExpectedEmail(emailLegacyRaw, emailLower) ? emailLegacyRaw : null;
 
       const walletCacheFlags = [
         { has: Boolean(safePrimary), fromCache: primaryFromCache },
         { has: Boolean(safeAuthPrimary), fromCache: authPrimaryFromCache },
+        { has: Boolean(safeUsrPrimary), fromCache: usrPrimaryFromCache },
+        { has: Boolean(safeEmailPrimary), fromCache: emailPrimaryFromCache },
         { has: Boolean(safeLegacy), fromCache: legacyFromCache },
         { has: Boolean(safeAuthLegacy), fromCache: authLegacyFromCache },
+        { has: Boolean(safeUsrLegacy), fromCache: usrLegacyFromCache },
         { has: Boolean(safeEmailLegacy), fromCache: emailLegacyFromCache },
       ].filter((x) => x.has);
       const allWalletSourcesFromCache =
@@ -3200,15 +3425,26 @@ export function observeUserWallet(
         return;
       }
 
-      const baseRaw = safePrimary || safeAuthPrimary || safeLegacy || safeAuthLegacy || safeEmailLegacy;
+      const baseRaw =
+        safePrimary ||
+        safeAuthPrimary ||
+        safeUsrPrimary ||
+        safeEmailPrimary ||
+        safeLegacy ||
+        safeAuthLegacy ||
+        safeUsrLegacy ||
+        safeEmailLegacy;
       if (!baseRaw) {
         if (receivedSources.size >= expectedSourceCount) {
           const anyFromCache =
             primaryFromCache ||
             legacyFromCache ||
+            emailPrimaryFromCache ||
             emailLegacyFromCache ||
             authPrimaryFromCache ||
-            authLegacyFromCache;
+            authLegacyFromCache ||
+            usrPrimaryFromCache ||
+            usrLegacyFromCache;
           if (anyFromCache && isNetworkOnline() && !serverEmptyWalletVerified) {
             refreshWalletsFromServer();
             return;
@@ -3217,8 +3453,32 @@ export function observeUserWallet(
         }
         return;
       }
-      const walletDocsList = [safePrimary, safeAuthPrimary, safeLegacy, safeEmailLegacy, safeAuthLegacy];
+      const walletDocsList = [
+        safePrimary,
+        safeAuthPrimary,
+        safeUsrPrimary,
+        safeEmailPrimary,
+        safeLegacy,
+        safeAuthLegacy,
+        safeUsrLegacy,
+        safeEmailLegacy,
+      ];
       const raw = safePrimary || safeAuthPrimary || baseRaw;
+
+      const walletBlockRes = resolveAccountSuspensionState({
+        extraPrimaryDocs: walletDocsList,
+      });
+      const forceLogoutAtMs = resolveDocsForceLogoutMs(walletDocsList);
+      if (walletBlockRes.isBlocked) {
+        setClientBlockedState({
+          uid: ownerUid,
+          email: emailLower,
+          linkedUids: Array.from(new Set([ownerUid, authUid, usrAuthUid].filter(Boolean))),
+          blocked: true,
+          persist: true,
+        });
+      }
+
       const dailySource =
         pickNewestDocWithField(walletDocsList, ['todayCompletedTasks', 'dailyTaskCounts', 'todayLastActiveDate']) || raw;
       const countsRaw = (dailySource.dailyTaskCounts || {}) as Record<string, unknown>;
@@ -3246,44 +3506,40 @@ export function observeUserWallet(
         updatedMs: balanceUpdatedMs,
         hasBalanceField,
         hasExplicitBalanceWrite,
-      } = resolveAuthoritativeBalanceFromDocs([
-        safePrimary,
-        safeAuthPrimary,
-        safeLegacy,
-        safeAuthLegacy,
-        safeEmailLegacy,
-      ]);
+      } = resolveAuthoritativeBalanceFromDocs(walletDocsList);
 
-      const walletFlagCandidates = walletDocsList
-        .map((d) => ({
-          flag: evaluateWithdrawUnlockFromDoc(d),
-          ts: getWithdrawUnlockUpdateMs(d),
-        }))
-        .filter((x) => x.flag !== undefined);
+      const { unlocked: resolvedUnlock, updatedMs: unlockUpdatedMs } =
+        evaluateWithdrawUnlockDocsList(walletDocsList);
 
-      let resolvedUnlock: boolean | undefined = undefined;
-      let unlockUpdatedMs = 0;
-      if (walletFlagCandidates.length > 0) {
-        const maxFlagTs = Math.max(...walletFlagCandidates.map((x) => x.ts));
-        unlockUpdatedMs = maxFlagTs;
-        if (maxFlagTs > 0) {
-          const newestCohort = walletFlagCandidates.filter((x) => x.ts >= maxFlagTs - 800);
-          if (newestCohort.some((x) => x.flag === false)) resolvedUnlock = false;
-          else if (newestCohort.some((x) => x.flag === true)) resolvedUnlock = true;
-        } else {
-          if (walletFlagCandidates.some((x) => x.flag === false)) resolvedUnlock = false;
-          else if (walletFlagCandidates.some((x) => x.flag === true)) resolvedUnlock = true;
-        }
-      }
-
+      const GOLDEN_TS_KEYS = ['goldenCardUpdatedMs', 'goldenCardUpdatedAt', 'adminUpdatedAtMs', 'adminUpdatedAt', 'lastAdminActionAt'] as const;
       const goldenSource =
-        pickNewestDocWithField(walletDocsList, [
-          'goldenCardTier',
-          'goldenCardDiscountPct',
-          'goldenCardDiscountPercent',
-          'goldenCardShoppingLimitPKR',
-          'goldenCardUsedShoppingPKR',
-        ]) || raw;
+        pickNewestDocWithField(
+          walletDocsList,
+          [
+            'goldenCardTier',
+            'goldenCardDiscountPct',
+            'goldenCardDiscountPercent',
+            'goldenCardShoppingLimitPKR',
+            'goldenCardUsedShoppingPKR',
+            'goldenCardActive',
+          ],
+          GOLDEN_TS_KEYS
+        ) || raw;
+      const goldenCardUpdatedMs = getAdminSyncDocMs(goldenSource, GOLDEN_TS_KEYS);
+
+      const FREE_TS_KEYS = ['freeMonetizationUpdatedMs', 'freeMonetizationUpdatedAt', 'adminUpdatedAtMs', 'adminUpdatedAt', 'lastAdminActionAt'] as const;
+      const freeMonDoc = pickNewestDocWithField(
+        walletDocsList,
+        ['freeMonetizationEnabled'],
+        FREE_TS_KEYS
+      );
+      const freeLimitDoc = pickNewestDocWithField(
+        walletDocsList,
+        ['freePackageLimit'],
+        FREE_TS_KEYS
+      );
+      const freeMonetizationUpdatedMs = getAdminSyncDocMs(freeMonDoc || freeLimitDoc, FREE_TS_KEYS);
+
       const refSource =
         pickNewestDocWithField(walletDocsList, [
           'referredUsersCount',
@@ -3352,12 +3608,15 @@ export function observeUserWallet(
         todayLastActiveDate: safeStr(dailySource.todayLastActiveDate),
         totalReferralsCount: safeNum(refSource.totalReferralsCount, 0),
         activeReferees: safeNum(refSource.activeReferees ?? refSource.activeReferralsCount, 0),
+        qualifiedReferralsCount: Math.max(0, Math.floor(safeNum(refSource.qualifiedReferralsCount, 0))),
         referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR, 0),
         referralCommissionPKR: safeNum(raw.referralCommissionPKR ?? raw.referralCommissionEarnedPKR, 0),
         dailyTaskCounts,
         unfollowPenaltyCount: safeNum(penaltySource.unfollowPenaltyCount, 0),
         penaltyFinesPKR: safeNum(penaltySource.penaltyFinesPKR, 0),
         totalFinesDeductedPKR: safeNum(penaltySource.totalFinesDeductedPKR, 0),
+        isSuspended: walletBlockRes.isBlocked,
+        forceLogoutAtMs: forceLogoutAtMs > 0 ? forceLogoutAtMs : undefined,
         hasPurchasedMin200Package: resolvedUnlock === true,
         withdrawUnlocked: resolvedUnlock,
         unlockUpdatedMs,
@@ -3385,11 +3644,16 @@ export function observeUserWallet(
         ),
         goldenCardTier: (() => {
           const t = safeStr(goldenSource.goldenCardTier).toUpperCase();
-          return t === 'VIP_GOLD_8' || t === 'TIER_8'
-            ? 'VIP_GOLD_8'
-            : t === 'GOLD_5' || t === 'TIER_5'
-              ? 'GOLD_5'
-              : 'NONE';
+          if (goldenSource.goldenCardActive === false || t === 'NONE') return 'NONE';
+          if (t === 'VIP_GOLD_8' || t === 'TIER_8') return 'VIP_GOLD_8';
+          if (t === 'GOLD_5' || t === 'TIER_5') return 'GOLD_5';
+          const pct = safeNum(
+            goldenSource.goldenCardDiscountPct ?? goldenSource.goldenCardDiscountPercent,
+            0
+          );
+          if (pct >= 8) return 'VIP_GOLD_8';
+          if (pct >= 5) return 'GOLD_5';
+          return 'NONE';
         })(),
         goldenCardDiscountPct: Math.max(
           0,
@@ -3400,6 +3664,20 @@ export function observeUserWallet(
         ),
         goldenCardShoppingLimitPKR: Math.max(0, safeNum(goldenSource.goldenCardShoppingLimitPKR, 0)),
         goldenCardUsedShoppingPKR: Math.max(0, safeNum(goldenSource.goldenCardUsedShoppingPKR, 0)),
+        goldenCardActive:
+          typeof goldenSource.goldenCardActive === 'boolean'
+            ? goldenSource.goldenCardActive
+            : undefined,
+        goldenCardUpdatedMs,
+        freeMonetizationEnabled:
+          typeof freeMonDoc?.freeMonetizationEnabled === 'boolean'
+            ? freeMonDoc.freeMonetizationEnabled
+            : undefined,
+        freePackageLimit:
+          freeLimitDoc && typeof freeLimitDoc.freePackageLimit === 'number'
+            ? freeLimitDoc.freePackageLimit
+            : undefined,
+        freeMonetizationUpdatedMs,
         returnVoucherBalancePKR: Math.max(0, safeNum(voucherSource.returnVoucherBalancePKR, 0)),
         promo10kBonusClaimed: Boolean(statsSource.promo10kBonusClaimed),
       });
@@ -3443,8 +3721,23 @@ export function observeUserWallet(
         }
       )
     );
-    if (emailLower && emailLower !== ownerUid) {
+    if (canReadEmailWallet) {
       unsubs.push(
+        subscribeSharedDoc(
+          'userWallets',
+          emailLower,
+          (snapshot) => {
+            receivedSources.add('email_primary');
+            emailPrimaryFromCache = snapshot.metadata.fromCache;
+            emailPrimaryRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {
+            receivedSources.add('email_primary');
+            emailPrimaryFromCache = false;
+            emitMerged();
+          }
+        ),
         subscribeSharedDoc(
           'wallets',
           emailLower,
@@ -3491,6 +3784,40 @@ export function observeUserWallet(
           () => {
             receivedSources.add('auth_legacy');
             authLegacyFromCache = false;
+            emitMerged();
+          }
+        )
+      );
+    }
+    if (usrAuthUid && usrAuthUid !== ownerUid && usrAuthUid !== authUid) {
+      unsubs.push(
+        subscribeSharedDoc(
+          'userWallets',
+          usrAuthUid,
+          (snapshot) => {
+            receivedSources.add('usr_primary');
+            usrPrimaryFromCache = snapshot.metadata.fromCache;
+            usrPrimaryRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {
+            receivedSources.add('usr_primary');
+            usrPrimaryFromCache = false;
+            emitMerged();
+          }
+        ),
+        subscribeSharedDoc(
+          'wallets',
+          usrAuthUid,
+          (snapshot) => {
+            receivedSources.add('usr_legacy');
+            usrLegacyFromCache = snapshot.metadata.fromCache;
+            usrLegacyRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {
+            receivedSources.add('usr_legacy');
+            usrLegacyFromCache = false;
             emitMerged();
           }
         )
@@ -3583,23 +3910,33 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
   const isBlockedTrue =
     raw.isBlocked === true ||
     raw.blocked === true ||
+    raw.isBlockedByAdmin === true ||
     raw.isDisabled === true ||
+    raw.accountDisabled === true ||
     raw.disabled === true;
   const isBlockedFalse = raw.isBlocked === false;
   const isBannedTrue = raw.isBanned === true || raw.banned === true;
-  const isSuspendedTrue = raw.isSuspended === true || raw.suspended === true;
+  const isSuspendedTrue =
+    raw.isSuspended === true ||
+    raw.suspended === true ||
+    raw.forceSuspended === true;
 
   const updatedMs = parseDocUpdatedMs(raw);
-  const blockedAtMs = parseAnyTimestampMs(raw.blockedAt ?? raw.bannedAt ?? raw.suspendedAt);
+  const blockedAtMs = parseAnyTimestampMs(
+    raw.blockedAt ?? raw.bannedAt ?? raw.suspendedAt ?? raw.blockUpdatedAt
+  );
   const blockEventMs = Math.max(
     0,
     parseAnyTimestampMs(raw.blockedAt),
     parseAnyTimestampMs(raw.bannedAt),
-    parseAnyTimestampMs(raw.suspendedAt)
+    parseAnyTimestampMs(raw.suspendedAt),
+    parseAnyTimestampMs(raw.blockUpdatedAt)
   );
   const unblockEventMs = parseAnyTimestampMs(raw.unblockedAt);
   const adminUpdatedMs = Math.max(
     0,
+    parseAnyTimestampMs(raw.adminUpdatedAtMs),
+    parseAnyTimestampMs(raw.adminUpdatedAt),
     parseAnyTimestampMs(raw.updatedAt),
     blockEventMs,
     unblockEventMs
@@ -3622,9 +3959,12 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
     unblockedMoreRecently &&
     isActiveStatus &&
     raw.isBlocked !== true &&
+    raw.blocked !== true &&
+    raw.isBlockedByAdmin !== true &&
     !isBlockedStatus &&
     !isSuspendedTrue &&
     raw.isDisabled !== true &&
+    raw.accountDisabled !== true &&
     raw.disabled !== true;
 
   // Legacy Admin unblock (when unblockedAt wasn't written or old blockedAt stayed on doc):
@@ -3649,7 +3989,9 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
       isBlockedStatus ||
       isSuspendedTrue ||
       raw.isDisabled === true ||
+      raw.accountDisabled === true ||
       raw.disabled === true ||
+      raw.isBlockedByAdmin === true ||
       hasBlockNewerThanUnblock ||
       ((raw.blocked === true || isBannedTrue) && !strongUnblock));
 
@@ -3675,15 +4017,21 @@ export function evaluateWithdrawUnlockFromDoc(raw?: Record<string, unknown> | nu
   if (
     raw.withdrawUnlocked === false ||
     raw.isWithdrawUnlocked === false ||
-    raw.trackAUnlocked === false
+    raw.withdrawalUnlocked === false ||
+    raw.trackAUnlocked === false ||
+    raw.manualWithdrawOverride === false
   ) {
     return false;
   }
   if (
     raw.withdrawUnlocked === true ||
     raw.isWithdrawUnlocked === true ||
+    raw.withdrawalUnlocked === true ||
     raw.trackAUnlocked === true ||
-    raw.hasPurchasedMin200Package === true
+    raw.manualWithdrawOverride === true ||
+    raw.hasPurchasedMin200Package === true ||
+    raw.hasBought200Pkg === true ||
+    Number(raw.qualifiedReferralsCount ?? 0) >= 20
   ) {
     return true;
   }
@@ -3691,23 +4039,43 @@ export function evaluateWithdrawUnlockFromDoc(raw?: Record<string, unknown> | nu
   return undefined;
 }
 
+export function evaluateWithdrawUnlockDocsList(
+  docs: Array<Record<string, unknown> | null | undefined>
+): { unlocked: boolean | undefined; updatedMs: number } {
+  const candidates = docs
+    .map((d) => ({
+      flag: evaluateWithdrawUnlockFromDoc(d),
+      ts: getWithdrawUnlockUpdateMs(d),
+    }))
+    .filter((x): x is { flag: boolean; ts: number } => x.flag !== undefined);
+
+  if (candidates.length === 0) {
+    return { unlocked: undefined, updatedMs: 0 };
+  }
+  const maxFlagTs = Math.max(...candidates.map((x) => x.ts));
+  if (maxFlagTs > 0) {
+    const newestCohort = candidates.filter((x) => x.ts >= maxFlagTs - 800);
+    if (newestCohort.some((x) => x.flag === false)) {
+      return { unlocked: false, updatedMs: maxFlagTs };
+    }
+    if (newestCohort.some((x) => x.flag === true)) {
+      return { unlocked: true, updatedMs: maxFlagTs };
+    }
+  }
+  if (candidates.some((x) => x.flag === false)) {
+    return { unlocked: false, updatedMs: maxFlagTs };
+  }
+  if (candidates.some((x) => x.flag === true)) {
+    return { unlocked: true, updatedMs: maxFlagTs };
+  }
+  return { unlocked: undefined, updatedMs: maxFlagTs };
+}
+
 export function resolveCombinedWithdrawUnlock(
   userDoc?: Record<string, unknown> | null,
   accDoc?: Record<string, unknown> | null
 ): boolean | undefined {
-  const uFlag = evaluateWithdrawUnlockFromDoc(userDoc);
-  const aFlag = evaluateWithdrawUnlockFromDoc(accDoc);
-  if (uFlag === undefined && aFlag === undefined) return undefined;
-  if (uFlag !== undefined && aFlag === undefined) return uFlag;
-  if (uFlag === undefined && aFlag !== undefined) return aFlag;
-  if (uFlag === false && aFlag === false) return false;
-  if (uFlag === true && aFlag === true) return true;
-  const uMs = getWithdrawUnlockUpdateMs(userDoc);
-  const aMs = getWithdrawUnlockUpdateMs(accDoc);
-  // On conflict, prefer newest explicit unlock/lock update; on tie, respect explicit lock (false)
-  if (uMs > aMs + 800) return uFlag;
-  if (aMs > uMs + 800) return aFlag;
-  return false;
+  return evaluateWithdrawUnlockDocsList([userDoc, accDoc]).unlocked;
 }
 
 export interface AccountBlockResolution {
@@ -4521,7 +4889,6 @@ export async function resolveHighestValueCanonicalAccount(params: {
     0,
     safeNum(emailMirrorDocs.walletData?.returnVoucherBalancePKR, 0)
   );
-  const emailMirrorRole = readActiveAdminRoleDoc(emailMirrorDocs.adminRoleData);
 
   const serverRefreshedBalancePKR = Math.max(
     0,
@@ -4572,13 +4939,11 @@ export async function resolveHighestValueCanonicalAccount(params: {
     ],
     bestEmail
   );
-  const bestRole = pickHighestAuthorityRole(
-    emailMirrorRole,
-    safeStr(refreshedServerUserDoc?.role),
-    safeStr(refreshedServerAccDoc?.role),
-    winner?.role,
-    ...scored.map((s) => s.role)
-  );
+  const bestRole = resolveAuthoritativeUserRole({
+    accDocs: [refreshedServerUserDoc, refreshedServerAccDoc],
+    adminRoleDocs: [emailMirrorDocs.adminRoleData],
+    email: bestEmail,
+  });
 
   return {
     canonicalUid,
@@ -5613,18 +5978,32 @@ export function observeUserAccount(
       return () => {};
     }
     const authUid = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
+    const usrAuthUid = authUid ? `usr_${authUid}` : '';
     const providerEmail =
       auth.currentUser?.providerData?.find((p) => typeof p?.email === 'string' && p.email.trim())?.email || '';
     const authEmailLower = (ownerEmail || auth.currentUser?.email || providerEmail || '').trim().toLowerCase();
+    const canQueryByEmail = Boolean(
+      authEmailLower &&
+        (auth.currentUser?.emailVerified ||
+          auth.currentUser?.providerData?.some((p) => p?.providerId === 'google.com'))
+    );
 
     let accRaw: Record<string, unknown> | null = null;
     let userRaw: Record<string, unknown> | null = null;
     let authAccRaw: Record<string, unknown> | null = null;
     let authUserRaw: Record<string, unknown> | null = null;
+    let usrAccRaw: Record<string, unknown> | null = null;
+    let usrUserRaw: Record<string, unknown> | null = null;
+    let emailQueryUsersRaw: Array<Record<string, unknown>> = [];
+    let emailQueryAccsRaw: Array<Record<string, unknown>> = [];
     let accFromCache = false;
     let userFromCache = false;
     let authAccFromCache = false;
     let authUserFromCache = false;
+    let usrAccFromCache = false;
+    let usrUserFromCache = false;
+    let emailUsersFromCache = false;
+    let emailAccsFromCache = false;
     let serverBlockVerifyInFlight = false;
     let serverBlockVerifyDone = false;
     let accountObserverDisposed = false;
@@ -5635,33 +6014,44 @@ export function observeUserAccount(
     const expectedAccountSourceCount =
       1 +
       (!userAccountsPermissionDenied ? 1 : 0) +
-      (authUid && authUid !== ownerUid ? 2 : 0);
+      (authUid && authUid !== ownerUid ? 2 : 0) +
+      (usrAuthUid && usrAuthUid !== ownerUid && usrAuthUid !== authUid ? 2 : 0);
 
     const refreshAllPrimaryFromServer = () => {
       if (serverBlockVerifyInFlight || accountObserverDisposed) return;
       serverBlockVerifyInFlight = true;
+      const hasDistinctAuth = Boolean(authUid && authUid !== ownerUid);
+      const hasDistinctUsr = Boolean(usrAuthUid && usrAuthUid !== ownerUid && usrAuthUid !== authUid);
       void Promise.allSettled([
         getDocFromServer(doc(db, 'users', ownerUid)),
         !userAccountsPermissionDenied
           ? getDocFromServer(doc(db, 'userAccounts', ownerUid))
           : Promise.resolve(null),
-        ...(authUid && authUid !== ownerUid
+        ...(hasDistinctAuth
           ? [
               getDocFromServer(doc(db, 'users', authUid)),
               !userAccountsPermissionDenied
                 ? getDocFromServer(doc(db, 'userAccounts', authUid))
                 : Promise.resolve(null),
             ]
-          : []),
-      ]).then(([sU, sA, sAU, sAA]) => {
+          : [Promise.resolve(null), Promise.resolve(null)]),
+        ...(hasDistinctUsr
+          ? [
+              getDocFromServer(doc(db, 'users', usrAuthUid)),
+              !userAccountsPermissionDenied
+                ? getDocFromServer(doc(db, 'userAccounts', usrAuthUid))
+                : Promise.resolve(null),
+            ]
+          : [Promise.resolve(null), Promise.resolve(null)]),
+      ]).then(([sU, sA, sAU, sAA, sUU, sUA]) => {
         serverBlockVerifyInFlight = false;
         serverBlockVerifyDone = true;
         if (accountObserverDisposed) return;
-        if (sU.status === 'fulfilled') {
+        if (sU && sU.status === 'fulfilled' && sU.value) {
           userFromCache = false;
           userRaw = sU.value.exists() ? (sU.value.data() as Record<string, unknown>) : null;
         }
-        if (sA.status === 'fulfilled' && sA.value) {
+        if (sA && sA.status === 'fulfilled' && sA.value) {
           accFromCache = false;
           accRaw = sA.value.exists() ? (sA.value.data() as Record<string, unknown>) : null;
         }
@@ -5673,6 +6063,14 @@ export function observeUserAccount(
           authAccFromCache = false;
           authAccRaw = sAA.value.exists() ? (sAA.value.data() as Record<string, unknown>) : null;
         }
+        if (sUU && sUU.status === 'fulfilled' && sUU.value) {
+          usrUserFromCache = false;
+          usrUserRaw = sUU.value.exists() ? (sUU.value.data() as Record<string, unknown>) : null;
+        }
+        if (sUA && sUA.status === 'fulfilled' && sUA.value) {
+          usrAccFromCache = false;
+          usrAccRaw = sUA.value.exists() ? (sUA.value.data() as Record<string, unknown>) : null;
+        }
         emitMerged();
       });
     };
@@ -5683,29 +6081,49 @@ export function observeUserAccount(
       const safeUser = docMatchesExpectedEmail(userRaw, authEmailLower) ? userRaw : null;
       const safeAuthAcc = docMatchesExpectedEmail(authAccRaw, authEmailLower) ? authAccRaw : null;
       const safeAuthUser = docMatchesExpectedEmail(authUserRaw, authEmailLower) ? authUserRaw : null;
+      const safeUsrAcc = docMatchesExpectedEmail(usrAccRaw, authEmailLower) ? usrAccRaw : null;
+      const safeUsrUser = docMatchesExpectedEmail(usrUserRaw, authEmailLower) ? usrUserRaw : null;
+      const safeEmailUsers = emailQueryUsersRaw.filter((d) => docMatchesExpectedEmail(d, authEmailLower));
+      const safeEmailAccs = emailQueryAccsRaw.filter((d) => docMatchesExpectedEmail(d, authEmailLower));
 
-      if (!safeAcc && !safeUser && !safeAuthAcc && !safeAuthUser) {
+      const accDocsList = [
+        safeUser,
+        safeAcc,
+        safeAuthUser,
+        safeAuthAcc,
+        safeUsrUser,
+        safeUsrAcc,
+        ...safeEmailUsers,
+        ...safeEmailAccs,
+      ].filter((d): d is Record<string, unknown> => Boolean(d));
+
+      if (accDocsList.length === 0) {
         if (receivedAccountSources.size >= expectedAccountSourceCount) {
           onData(null);
         }
         return;
       }
-      const primary = safeUser || safeAcc || safeAuthUser || safeAuthAcc || {};
-      const secondary = safeAcc || safeUser || safeAuthAcc || safeAuthUser || {};
+      const primary =
+        safeUser || safeAcc || safeAuthUser || safeAuthAcc || safeUsrUser || safeUsrAcc || accDocsList[0] || {};
+      const secondary =
+        safeAcc || safeUser || safeAuthAcc || safeAuthUser || safeUsrAcc || safeUsrUser || accDocsList[1] || {};
+      const extraAccDocs = accDocsList.filter((d) => d !== primary && d !== secondary);
       const blockResolution = resolveAccountSuspensionState({
-        userDoc: safeUser || safeAuthUser,
-        accountDoc: safeAcc || safeAuthAcc,
-        extraPrimaryDocs: [
-          safeUser && safeAuthUser ? safeAuthUser : null,
-          safeAcc && safeAuthAcc ? safeAuthAcc : null,
-        ],
+        userDoc: safeUser || safeAuthUser || safeEmailUsers[0] || null,
+        accountDoc: safeAcc || safeAuthAcc || safeEmailAccs[0] || null,
+        extraPrimaryDocs: extraAccDocs,
       });
+      const forceLogoutAtMs = resolveDocsForceLogoutMs(accDocsList);
 
       const docPairs: Array<{ doc: Record<string, unknown> | null; fromCache: boolean }> = [
         { doc: safeUser, fromCache: userFromCache },
         { doc: safeAcc, fromCache: accFromCache },
         { doc: safeAuthUser, fromCache: authUserFromCache },
         { doc: safeAuthAcc, fromCache: authAccFromCache },
+        { doc: safeUsrUser, fromCache: usrUserFromCache },
+        { doc: safeUsrAcc, fromCache: usrAccFromCache },
+        ...(safeEmailUsers.length > 0 ? [{ doc: safeEmailUsers[0], fromCache: emailUsersFromCache }] : []),
+        ...(safeEmailAccs.length > 0 ? [{ doc: safeEmailAccs[0], fromCache: emailAccsFromCache }] : []),
       ].filter((p) => Boolean(p.doc));
 
       const allSourcesFromCache = docPairs.length > 0 && docPairs.every((p) => p.fromCache);
@@ -5726,7 +6144,7 @@ export function observeUserAccount(
         setClientBlockedState({
           uid: ownerUid,
           email: resolvedEmail || authEmailLower,
-          linkedUids: authUid && authUid !== ownerUid ? [ownerUid, authUid] : [ownerUid],
+          linkedUids: Array.from(new Set([ownerUid, authUid, usrAuthUid].filter(Boolean))),
           blocked: true,
           persist: true,
         });
@@ -5734,7 +6152,7 @@ export function observeUserAccount(
         setClientBlockedState({
           uid: ownerUid,
           email: resolvedEmail || authEmailLower,
-          linkedUids: authUid && authUid !== ownerUid ? [ownerUid, authUid] : [ownerUid],
+          linkedUids: Array.from(new Set([ownerUid, authUid, usrAuthUid].filter(Boolean))),
           blocked: false,
           persist: true,
         });
@@ -5744,52 +6162,73 @@ export function observeUserAccount(
         [primary.name, secondary.name, auth.currentUser?.displayName],
         resolvedEmail
       );
-      const accDocsList = [safeUser, safeAcc, safeAuthUser, safeAuthAcc];
+
+      const FREE_TS_KEYS = ['freeMonetizationUpdatedMs', 'freeMonetizationUpdatedAt', 'adminUpdatedAtMs', 'adminUpdatedAt', 'lastAdminActionAt'] as const;
       const freeCandidates = accDocsList
-        .filter((d): d is Record<string, unknown> => Boolean(d) && typeof d?.freeMonetizationEnabled === 'boolean')
-        .map((d) => ({ val: Boolean(d.freeMonetizationEnabled), ts: getAdminSyncDocMs(d) }));
+        .filter((d) => typeof d.freeMonetizationEnabled === 'boolean')
+        .map((d) => {
+          const explicitTs = getExplicitSyncTs(d, FREE_TS_KEYS);
+          return {
+            val: Boolean(d.freeMonetizationEnabled),
+            hasExplicit: explicitTs > 0 ? 1 : 0,
+            ts: explicitTs > 0 ? explicitTs : parseDocUpdatedMs(d),
+          };
+        });
       let freeEnabled = false;
+      let freeMonetizationUpdatedMs = 0;
       if (freeCandidates.length > 0) {
-        const maxFreeTs = Math.max(...freeCandidates.map((c) => c.ts));
+        const hasAnyExplicit = freeCandidates.some((c) => c.hasExplicit === 1);
+        const scopedCandidates = hasAnyExplicit
+          ? freeCandidates.filter((c) => c.hasExplicit === 1)
+          : freeCandidates;
+        const maxFreeTs = Math.max(...scopedCandidates.map((c) => c.ts));
+        freeMonetizationUpdatedMs = maxFreeTs;
         const newestFreeCohort =
-          maxFreeTs > 0 ? freeCandidates.filter((c) => c.ts >= maxFreeTs - 800) : freeCandidates;
+          maxFreeTs > 0 ? scopedCandidates.filter((c) => c.ts >= maxFreeTs - 800) : scopedCandidates;
         // On tie, honor explicit Admin disable (`false`) so unchecking always takes effect
         freeEnabled = newestFreeCohort.some((c) => c.val === false)
           ? false
           : newestFreeCohort.some((c) => c.val === true);
       }
-      const freeLimitDoc = pickNewestDocWithField(accDocsList, ['freePackageLimit']);
+      const freeLimitDoc = pickNewestDocWithField(accDocsList, ['freePackageLimit'], FREE_TS_KEYS);
       const rawLimit =
         freeLimitDoc && typeof freeLimitDoc.freePackageLimit === 'number'
           ? freeLimitDoc.freePackageLimit
           : undefined;
-      const roleDoc = pickNewestDocWithField(accDocsList, ['role']);
-      const activeAdminRole = pickHighestAuthorityRole(
-        readActiveAdminRoleDoc(adminRoleRaw),
-        readActiveAdminRoleDoc(authAdminRoleRaw),
-        readActiveAdminRoleDoc(emailAdminRoleRaw)
+
+      const GOLDEN_TS_KEYS = ['goldenCardUpdatedMs', 'goldenCardUpdatedAt', 'adminUpdatedAtMs', 'adminUpdatedAt', 'lastAdminActionAt'] as const;
+      const goldenSource = pickNewestDocWithField(
+        accDocsList,
+        [
+          'goldenCardTier',
+          'goldenCardDiscountPct',
+          'goldenCardDiscountPercent',
+          'goldenCardShoppingLimitPKR',
+          'goldenCardUsedShoppingPKR',
+          'goldenCardActive',
+        ],
+        GOLDEN_TS_KEYS
       );
-      const resolvedRole =
-        activeAdminRole !== 'user'
-          ? activeAdminRole
-          : pickHighestAuthorityRole(
-              safeStr(roleDoc?.role),
-              safeUser?.isOwner === true || safeAcc?.isOwner === true ? 'owner' : undefined,
-              safeUser?.isAdmin === true || safeAcc?.isAdmin === true ? 'admin' : undefined
-            );
+      const goldenCardUpdatedMs = goldenSource ? getAdminSyncDocMs(goldenSource, GOLDEN_TS_KEYS) : 0;
+
+      const resolvedRole = resolveAuthoritativeUserRole({
+        accDocs: accDocsList,
+        adminRoleDocs: [adminRoleRaw, authAdminRoleRaw, emailAdminRoleRaw],
+        email: resolvedEmail || authEmailLower,
+      });
+
       const {
         balancePKR: resolvedBalancePKR,
         updatedMs: balanceUpdatedMs,
         hasBalanceField,
         hasExplicitBalanceWrite,
-      } = resolveAuthoritativeBalanceFromDocs([safeUser, safeAcc, safeAuthUser, safeAuthAcc]);
-      const resolvedUnlock = resolveCombinedWithdrawUnlock(
-        safeUser || safeAuthUser,
-        safeAcc || safeAuthAcc
-      );
-      const unlockUpdatedMs = Math.max(
-        getWithdrawUnlockUpdateMs(safeUser || safeAuthUser),
-        getWithdrawUnlockUpdateMs(safeAcc || safeAuthAcc)
+      } = resolveAuthoritativeBalanceFromDocs(accDocsList);
+      const { unlocked: resolvedUnlock, updatedMs: unlockUpdatedMs } =
+        evaluateWithdrawUnlockDocsList(accDocsList);
+
+      const maxQualifiedReferrals = Math.max(
+        0,
+        ...accDocsList.map((d) => Math.floor(safeNum(d.qualifiedReferralsCount, 0)))
       );
 
       onData({
@@ -5803,24 +6242,52 @@ export function observeUserAccount(
         authProvider: safeStr(primary.authProvider || secondary.authProvider, 'google'),
         emailVerified: Boolean(primary.emailVerified || secondary.emailVerified),
         isSuspended: blockResolution.isBlocked,
+        forceLogoutAtMs: forceLogoutAtMs > 0 ? forceLogoutAtMs : undefined,
         balancePKR: resolvedBalancePKR,
         balanceUpdatedMs,
         hasBalanceField,
         hasExplicitBalanceWrite,
         freeMonetizationEnabled: freeEnabled,
         freePackageLimit: rawLimit,
-        totalSpentPKR: Math.max(
-          0,
-          safeNum(safeUser?.totalSpentPKR, 0),
-          safeNum(safeAcc?.totalSpentPKR, 0),
-          safeNum(safeAuthUser?.totalSpentPKR, 0),
-          safeNum(safeAuthAcc?.totalSpentPKR, 0)
-        ),
-        isBuyer:
-          Boolean(safeUser?.isBuyer) ||
-          Boolean(safeAcc?.isBuyer) ||
-          Boolean(safeAuthUser?.isBuyer) ||
-          Boolean(safeAuthAcc?.isBuyer),
+        freeMonetizationUpdatedMs,
+        goldenCardTier: goldenSource
+          ? (() => {
+              const t = safeStr(goldenSource.goldenCardTier).toUpperCase();
+              if (goldenSource.goldenCardActive === false || t === 'NONE') return 'NONE';
+              if (t === 'VIP_GOLD_8' || t === 'TIER_8') return 'VIP_GOLD_8';
+              if (t === 'GOLD_5' || t === 'TIER_5') return 'GOLD_5';
+              const pct = safeNum(
+                goldenSource.goldenCardDiscountPct ?? goldenSource.goldenCardDiscountPercent,
+                0
+              );
+              if (pct >= 8) return 'VIP_GOLD_8';
+              if (pct >= 5) return 'GOLD_5';
+              return 'NONE';
+            })()
+          : undefined,
+        goldenCardDiscountPct: goldenSource
+          ? Math.max(
+              0,
+              Math.min(
+                100,
+                safeNum(goldenSource.goldenCardDiscountPct ?? goldenSource.goldenCardDiscountPercent, 0)
+              )
+            )
+          : undefined,
+        goldenCardShoppingLimitPKR: goldenSource
+          ? Math.max(0, safeNum(goldenSource.goldenCardShoppingLimitPKR, 0))
+          : undefined,
+        goldenCardUsedShoppingPKR: goldenSource
+          ? Math.max(0, safeNum(goldenSource.goldenCardUsedShoppingPKR, 0))
+          : undefined,
+        goldenCardActive:
+          goldenSource && typeof goldenSource.goldenCardActive === 'boolean'
+            ? goldenSource.goldenCardActive
+            : undefined,
+        goldenCardUpdatedMs,
+        qualifiedReferralsCount: maxQualifiedReferrals,
+        totalSpentPKR: Math.max(0, ...accDocsList.map((d) => safeNum(d.totalSpentPKR, 0))),
+        isBuyer: accDocsList.some((d) => d.isBuyer === true),
         hasPurchasedMin200Package: resolvedUnlock,
         withdrawUnlocked: resolvedUnlock,
         unlockUpdatedMs,
@@ -5946,6 +6413,47 @@ export function observeUserAccount(
       );
     }
 
+    if (usrAuthUid && usrAuthUid !== ownerUid && usrAuthUid !== authUid) {
+      unsubs.push(
+        subscribeSharedDoc(
+          'users',
+          usrAuthUid,
+          (snapshot) => {
+            receivedAccountSources.add('usr_user');
+            usrUserFromCache = snapshot.metadata.fromCache;
+            if (!snapshot.metadata.fromCache) {
+              serverBlockVerifyDone = false;
+            }
+            usrUserRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {
+            receivedAccountSources.add('usr_user');
+            usrUserFromCache = false;
+            emitMerged();
+          }
+        ),
+        subscribeSharedDoc(
+          'userAccounts',
+          usrAuthUid,
+          (snapshot) => {
+            receivedAccountSources.add('usr_acc');
+            usrAccFromCache = snapshot.metadata.fromCache;
+            if (!snapshot.metadata.fromCache) {
+              serverBlockVerifyDone = false;
+            }
+            usrAccRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {
+            receivedAccountSources.add('usr_acc');
+            usrAccFromCache = false;
+            emitMerged();
+          }
+        )
+      );
+    }
+
     if (authEmailLower && authEmailLower !== ownerUid && authEmailLower !== authUid) {
       unsubs.push(
         subscribeSharedDoc(
@@ -5953,6 +6461,33 @@ export function observeUserAccount(
           authEmailLower,
           (snapshot) => {
             emailAdminRoleRaw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null;
+            emitMerged();
+          },
+          () => {}
+        )
+      );
+    }
+
+    if (canQueryByEmail) {
+      unsubs.push(
+        subscribeSharedEmailQuery(
+          'users',
+          'email',
+          authEmailLower,
+          (qSnap) => {
+            emailUsersFromCache = qSnap.metadata.fromCache;
+            emailQueryUsersRaw = qSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }));
+            emitMerged();
+          },
+          () => {}
+        ),
+        subscribeSharedEmailQuery(
+          'userAccounts',
+          'email',
+          authEmailLower,
+          (qSnap) => {
+            emailAccsFromCache = qSnap.metadata.fromCache;
+            emailQueryAccsRaw = qSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }));
             emitMerged();
           },
           () => {}

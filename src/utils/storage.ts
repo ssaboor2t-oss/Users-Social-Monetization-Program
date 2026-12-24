@@ -126,6 +126,68 @@ export function clearBackendAuthSession(clearSavedUidToken = false): void {
   }
 }
 
+export function clearCachedAdminRoleSession(): void {
+  const current = getBackendAuthSession();
+  if (!current) return;
+  const normRole = (current.role || '').trim().toLowerCase();
+  if (normRole && normRole !== 'user' && normRole !== 'member') {
+    writeItem(
+      'backend_auth_session',
+      JSON.stringify({ ...current, role: 'user' })
+    );
+  }
+}
+
+export function setLastSessionLoginMs(ms: number = Date.now()): void {
+  const safeMs = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : Date.now();
+  writeItem('last_session_login_ms', String(safeMs));
+}
+
+export function getLastSessionLoginMs(): number {
+  const raw = readItem('last_session_login_ms');
+  if (!raw) return 0;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export function clearLastSessionLoginMs(): void {
+  removeItem('last_session_login_ms');
+}
+
+export function clearAllClientSessionCaches(options?: { preserveBlockedLock?: boolean }): void {
+  clearBackendAuthSession(true);
+  clearUser();
+  clearLastSavedGoogleAccount();
+  clearLastSessionLoginMs();
+  removeItem('last_registered_email');
+  if (typeof window !== 'undefined') {
+    try {
+      const lsToDelete: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (!k) continue;
+        if (options?.preserveBlockedLock && k === 'boss_account_blocked_lock_v1') continue;
+        if (
+          k.startsWith(PREFIX + 'email_uid_map_') ||
+          k.startsWith(PREFIX + 'backend_token_uid_') ||
+          k === 'boss_social_canonical_session_v1' ||
+          k === 'boss_social_synced_canon_v1'
+        ) {
+          lsToDelete.push(k);
+        }
+      }
+      lsToDelete.forEach((k) => window.localStorage.removeItem(k));
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      window.sessionStorage.clear();
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
 export function syncBiometricAndSecurityCredentials(sourceUid: string, targetUid: string): void {
   if (!sourceUid || !targetUid || sourceUid === targetUid) return;
 

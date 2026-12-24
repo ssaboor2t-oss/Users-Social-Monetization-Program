@@ -334,6 +334,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
           goldenCardDiscountPct: walletState.referralStatus.goldenCardDiscountPct,
           goldenCardShoppingLimitPKR: walletState.referralStatus.goldenCardShoppingLimitPKR,
           goldenCardUsedShoppingPKR: walletState.referralStatus.goldenCardUsedShoppingPKR,
+          goldenCardActive: walletState.referralStatus.goldenCardActive,
         },
         goldenCardConfig
       ),

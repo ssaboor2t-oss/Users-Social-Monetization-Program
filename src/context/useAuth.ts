@@ -18,6 +18,7 @@ export interface CanonicalUserAccount {
   isVerified: boolean;
   isBlocked?: boolean;
   isSuspended?: boolean;
+  forceLogoutTriggered?: boolean;
   role?: string;
   photoURL?: string;
   referredBy?: string;

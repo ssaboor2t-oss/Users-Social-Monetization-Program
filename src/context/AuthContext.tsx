@@ -19,7 +19,11 @@ import {
   getDocFromServer,
 } from 'firebase/firestore';
 import { auth, authPersistenceReady, db, ensureFirebaseAuth, googleProvider } from '../firebase';
-import { clearSharedDocCache, subscribeSharedDoc } from '../utils/sharedDocSnapshot';
+import {
+  clearSharedDocCache,
+  subscribeSharedDoc,
+  subscribeSharedEmailQuery,
+} from '../utils/sharedDocSnapshot';
 import {
   checkAccountBlockStatusForAuth,
   clearCanonicalSessionMapping,
@@ -29,14 +33,15 @@ import {
   resolveAccountSuspensionState,
   resolveActiveCanonicalUid,
   resolveAuthoritativeBalanceFromDocs,
+  resolveAuthoritativeUserRole,
   resolveBestRealUserName,
+  resolveDocsForceLogoutMs,
   setCanonicalSessionMapping,
   setClientBlockedState,
   syncAndMergeCanonicalUserAccount,
 } from '../services/firestoreService';
 import * as adminApi from '../services/adminApi';
 import { safeStr } from '../utils/crypto';
-import { pickHighestAuthorityRole } from '../utils/userRoleBadge';
 import * as storage from '../utils/storage';
 import {
   AuthContext,
@@ -370,6 +375,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const currentFb = auth.currentUser;
       let resolvedUid = params.uid || currentFb?.uid || '';
       const isInteractiveLogin = params.authMethod !== 'session_restore';
+      if (isInteractiveLogin) {
+        storage.setLastSessionLoginMs(Date.now());
+      } else if (storage.getLastSessionLoginMs() === 0) {
+        const fbSignInMs = currentFb?.metadata?.lastSignInTime
+          ? Date.parse(currentFb.metadata.lastSignInTime)
+          : 0;
+        storage.setLastSessionLoginMs(
+          Number.isFinite(fbSignInMs) && fbSignInMs > 0 ? fbSignInMs : Date.now()
+        );
+      }
       if (isVerifiedFirebaseUser(currentFb)) {
         resolvedUid = await syncFirebaseUserToFirestore(currentFb, {
           forceFullSync: isInteractiveLogin,
@@ -449,6 +464,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const verified = isVerifiedFirebaseUser(fb) ? fb : null;
           if (verified) {
             setFirebaseUser(verified);
+            if (storage.getLastSessionLoginMs() === 0) {
+              const fbSignInMs = verified.metadata?.lastSignInTime
+                ? Date.parse(verified.metadata.lastSignInTime)
+                : 0;
+              storage.setLastSessionLoginMs(
+                Number.isFinite(fbSignInMs) && fbSignInMs > 0 ? fbSignInMs : Date.now()
+              );
+            }
             const verifiedEmail = (verified.email || '').trim().toLowerCase();
             const storedBackend = storage.getBackendAuthSession();
             if (
@@ -568,8 +591,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const fbPhotoUrlRef = React.useRef<string | null>(firebaseUser?.photoURL ?? null);
   fbPhotoUrlRef.current = firebaseUser?.photoURL ?? null;
 
-  // Live canonical account listener across users/{uid}, userAccounts/{uid}, userWallets/{uid}, and adminRoles/{uid}
-  // Computes active walletBalance in memory without client-side balance writes or upward-only session latching
+  // Live canonical account listener across users/{uid}, userAccounts/{uid}, userWallets/{uid}, wallets/{uid}
+  // (+ usr_ prefix variants, verified email fallbacks, and adminRoles/{uid}).
   useEffect(() => {
     const targetUid = targetCanonicalUid;
     if (!targetUid || isAuthLoading) return;
@@ -584,7 +607,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let authARaw: Record<string, unknown> | null = null;
     let authWRaw: Record<string, unknown> | null = null;
     let authLwRaw: Record<string, unknown> | null = null;
+    let usrURaw: Record<string, unknown> | null = null;
+    let usrARaw: Record<string, unknown> | null = null;
+    let usrWRaw: Record<string, unknown> | null = null;
+    let usrLwRaw: Record<string, unknown> | null = null;
+    let emailWRaw: Record<string, unknown> | null = null;
     let emailLwRaw: Record<string, unknown> | null = null;
+    let emailQueryUsersRaw: Array<Record<string, unknown>> = [];
+    let emailQueryAccsRaw: Array<Record<string, unknown>> = [];
     let adminRoleRaw: Record<string, unknown> | null = null;
     let authAdminRoleRaw: Record<string, unknown> | null = null;
     let emailAdminRoleRaw: Record<string, unknown> | null = null;
@@ -593,6 +623,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let wFromCache = false;
     let authUFromCache = false;
     let authAFromCache = false;
+    let usrUFromCache = false;
+    let usrAFromCache = false;
     let serverZeroRefreshDone = false;
     let serverZeroRefreshInFlight = false;
     let serverBlockRefreshDone = false;
@@ -601,20 +633,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let hasAnySnapshot = false;
     const receivedBalSources = new Set<string>();
     let expectedBalSourcesCount = 4;
-
-    const readActiveAdminRole = (rawDoc: Record<string, unknown> | null): string | null => {
-      if (!rawDoc) return null;
-      const isDisabled =
-        rawDoc.active === false ||
-        rawDoc.isActive === false ||
-        rawDoc.revoked === true ||
-        ['inactive', 'revoked', 'disabled', 'removed'].includes(
-          safeStr(rawDoc.status).trim().toLowerCase()
-        );
-      if (isDisabled) return null;
-      const r = safeStr(rawDoc.role || rawDoc.staffRole || rawDoc.position).trim();
-      return r || 'admin';
-    };
 
     const expectedEmailLower = (
       firebaseUser?.email ||
@@ -643,25 +661,64 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const safeAuthA = docMatchesEmail(authARaw) ? authARaw : null;
       const safeAuthW = docMatchesEmail(authWRaw) ? authWRaw : null;
       const safeAuthLw = docMatchesEmail(authLwRaw) ? authLwRaw : null;
+      const safeUsrU = docMatchesEmail(usrURaw) ? usrURaw : null;
+      const safeUsrA = docMatchesEmail(usrARaw) ? usrARaw : null;
+      const safeUsrW = docMatchesEmail(usrWRaw) ? usrWRaw : null;
+      const safeUsrLw = docMatchesEmail(usrLwRaw) ? usrLwRaw : null;
+      const safeEmailW = docMatchesEmail(emailWRaw) ? emailWRaw : null;
       const safeEmailLw = docMatchesEmail(emailLwRaw) ? emailLwRaw : null;
+      const safeEmailUsers = emailQueryUsersRaw.filter(docMatchesEmail);
+      const safeEmailAccs = emailQueryAccsRaw.filter(docMatchesEmail);
 
-      if (!safeU && !safeA && !safeW && !safeLw && !safeAuthU && !safeAuthA && !safeAuthW && !safeAuthLw && !safeEmailLw) return;
+      const allAccDocs = [
+        safeU,
+        safeA,
+        safeAuthU,
+        safeAuthA,
+        safeUsrU,
+        safeUsrA,
+        ...safeEmailUsers,
+        ...safeEmailAccs,
+      ].filter((d): d is Record<string, unknown> => Boolean(d));
+
+      const allWalletDocs = [
+        safeW,
+        safeLw,
+        safeAuthW,
+        safeAuthLw,
+        safeUsrW,
+        safeUsrLw,
+        safeEmailW,
+        safeEmailLw,
+      ].filter((d): d is Record<string, unknown> => Boolean(d));
+
+      const allDocs = [...allAccDocs, ...allWalletDocs];
+      if (allDocs.length === 0) return;
+
       const authUidNow = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
+      const usrAuthUidNow = authUidNow ? `usr_${authUidNow}` : '';
       const accountPairs: Array<{ doc: Record<string, unknown> | null; fromCache: boolean }> = [
         { doc: safeU, fromCache: uFromCache },
         { doc: safeA, fromCache: aFromCache },
         { doc: safeAuthU, fromCache: authUFromCache },
         { doc: safeAuthA, fromCache: authAFromCache },
+        { doc: safeUsrU, fromCache: usrUFromCache },
+        { doc: safeUsrA, fromCache: usrAFromCache },
       ].filter((p) => Boolean(p.doc));
 
+      const primaryUserDoc = safeU || safeAuthU || safeEmailUsers[0] || null;
+      const primaryAccDoc = safeA || safeAuthA || safeEmailAccs[0] || null;
+      const extraPrimaryDocs = allDocs.filter((d) => d !== primaryUserDoc && d !== primaryAccDoc);
       const blockResolution = resolveAccountSuspensionState({
-        userDoc: safeU || safeAuthU,
-        accountDoc: safeA || safeAuthA,
-        extraPrimaryDocs: [
-          safeU && safeAuthU ? safeAuthU : null,
-          safeA && safeAuthA ? safeAuthA : null,
-        ],
+        userDoc: primaryUserDoc,
+        accountDoc: primaryAccDoc,
+        extraPrimaryDocs,
       });
+
+      const forceLogoutAtMs = resolveDocsForceLogoutMs(allDocs);
+      const sessionLoginMs = storage.getLastSessionLoginMs();
+      const isForceLogoutTriggered =
+        forceLogoutAtMs > 0 && sessionLoginMs > 0 && forceLogoutAtMs > sessionLoginMs;
 
       const allAccDocsFromCache =
         accountPairs.length > 0 && accountPairs.every((p) => p.fromCache);
@@ -669,39 +726,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const triggerCanonicalServerBlockVerify = () => {
         if (serverBlockRefreshInFlight || cancelled) return;
         serverBlockRefreshInFlight = true;
+        const hasDistinctAuth = Boolean(authUidNow && authUidNow !== targetUid);
+        const hasDistinctUsr = Boolean(
+          usrAuthUidNow && usrAuthUidNow !== targetUid && usrAuthUidNow !== authUidNow
+        );
         void Promise.allSettled([
           getDocFromServer(doc(db, 'users', targetUid)),
           getDocFromServer(doc(db, 'userAccounts', targetUid)),
           getDocFromServer(doc(db, 'userWallets', targetUid)),
-          ...(authUidNow && authUidNow !== targetUid
+          ...(hasDistinctAuth
             ? [
                 getDocFromServer(doc(db, 'users', authUidNow)),
                 getDocFromServer(doc(db, 'userAccounts', authUidNow)),
               ]
-            : []),
-        ]).then(([sU, sA, sW, sAU, sAA]) => {
+            : [Promise.resolve(null), Promise.resolve(null)]),
+          ...(hasDistinctUsr
+            ? [
+                getDocFromServer(doc(db, 'users', usrAuthUidNow)),
+                getDocFromServer(doc(db, 'userAccounts', usrAuthUidNow)),
+              ]
+            : [Promise.resolve(null), Promise.resolve(null)]),
+        ]).then(([sU, sA, sW, sAU, sAA, sUU, sUA]) => {
           serverBlockRefreshInFlight = false;
           serverBlockRefreshDone = true;
           if (cancelled) return;
-          if (sU.status === 'fulfilled') {
+          if (sU && sU.status === 'fulfilled' && sU.value) {
             uFromCache = false;
             uRaw = sU.value.exists() ? (sU.value.data() as Record<string, unknown>) : null;
           }
-          if (sA.status === 'fulfilled') {
+          if (sA && sA.status === 'fulfilled' && sA.value) {
             aFromCache = false;
             aRaw = sA.value.exists() ? (sA.value.data() as Record<string, unknown>) : null;
           }
-          if (sW.status === 'fulfilled') {
+          if (sW && sW.status === 'fulfilled' && sW.value) {
             wFromCache = false;
             wRaw = sW.value.exists() ? (sW.value.data() as Record<string, unknown>) : null;
           }
-          if (sAU && sAU.status === 'fulfilled') {
+          if (sAU && sAU.status === 'fulfilled' && sAU.value) {
             authUFromCache = false;
             authURaw = sAU.value.exists() ? (sAU.value.data() as Record<string, unknown>) : null;
           }
-          if (sAA && sAA.status === 'fulfilled') {
+          if (sAA && sAA.status === 'fulfilled' && sAA.value) {
             authAFromCache = false;
             authARaw = sAA.value.exists() ? (sAA.value.data() as Record<string, unknown>) : null;
+          }
+          if (sUU && sUU.status === 'fulfilled' && sUU.value) {
+            usrUFromCache = false;
+            usrURaw = sUU.value.exists() ? (sUU.value.data() as Record<string, unknown>) : null;
+          }
+          if (sUA && sUA.status === 'fulfilled' && sUA.value) {
+            usrAFromCache = false;
+            usrARaw = sUA.value.exists() ? (sUA.value.data() as Record<string, unknown>) : null;
           }
           emitCanonical();
         });
@@ -720,23 +795,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         serverBlockTimer = null;
       }
 
-      const { balancePKR: maxBal } = resolveAuthoritativeBalanceFromDocs([
-        safeU,
-        safeA,
-        safeW,
-        safeLw,
-        safeAuthU,
-        safeAuthA,
-        safeAuthW,
-        safeAuthLw,
-        safeEmailLw,
-      ]);
+      const { balancePKR: maxBal } = resolveAuthoritativeBalanceFromDocs(allDocs);
       // Avoid flashing 0 while sibling wallet/account snapshots are still in flight
-      if (!blockResolution.isBlocked && maxBal === 0 && receivedBalSources.size < expectedBalSourcesCount) {
+      if (!blockResolution.isBlocked && !isForceLogoutTriggered && maxBal === 0 && receivedBalSources.size < expectedBalSourcesCount) {
         return;
       }
       // If all loaded docs are from local cache and still show 0, verify once against server before committing 0
-      if (!blockResolution.isBlocked && maxBal === 0 && (uFromCache || aFromCache || wFromCache) && !serverZeroRefreshDone) {
+      if (!blockResolution.isBlocked && !isForceLogoutTriggered && maxBal === 0 && (uFromCache || aFromCache || wFromCache) && !serverZeroRefreshDone) {
         if (!serverZeroRefreshInFlight) {
           serverZeroRefreshInFlight = true;
           void Promise.allSettled([
@@ -787,21 +852,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           safeA?.email ||
           safeW?.userEmail ||
           safeLw?.userEmail ||
+          safeEmailW?.userEmail ||
           safeEmailLw?.userEmail ||
           safeAuthU?.email ||
           safeAuthA?.email ||
           safeAuthW?.userEmail ||
+          safeUsrU?.email ||
+          safeUsrA?.email ||
           matchingBackend?.email ||
           matchingStored?.identifier
       )
         .trim()
         .toLowerCase();
 
+      const linkedUidsForBlock = Array.from(
+        new Set([targetUid, authUidNow, usrAuthUidNow].filter(Boolean))
+      );
+
       if (blockResolution.isBlocked) {
         setClientBlockedState({
           uid: targetUid,
           email: bestEmail || expectedEmailLower,
-          linkedUids: authUidNow && authUidNow !== targetUid ? [targetUid, authUidNow] : [targetUid],
+          linkedUids: linkedUidsForBlock,
           blocked: true,
           persist: true,
         });
@@ -809,7 +881,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setClientBlockedState({
           uid: targetUid,
           email: bestEmail || expectedEmailLower,
-          linkedUids: authUidNow && authUidNow !== targetUid ? [targetUid, authUidNow] : [targetUid],
+          linkedUids: linkedUidsForBlock,
           blocked: false,
           persist: true,
         });
@@ -822,35 +894,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           safeW?.userName,
           safeAuthU?.name,
           safeAuthA?.name,
+          safeUsrU?.name,
+          safeUsrA?.name,
           fbDisplayNameRef.current,
           matchingBackend?.name,
         ],
         bestEmail
       );
-      const bestRole = pickHighestAuthorityRole(
-        readActiveAdminRole(adminRoleRaw),
-        readActiveAdminRole(authAdminRoleRaw),
-        readActiveAdminRole(emailAdminRoleRaw),
-        safeStr(safeU?.role),
-        safeStr(safeA?.role),
-        safeStr(safeAuthU?.role),
-        safeStr(safeAuthA?.role),
-        safeU?.isOwner === true || safeA?.isOwner === true ? 'owner' : undefined,
-        safeU?.isAdmin === true || safeA?.isAdmin === true ? 'admin' : undefined,
-        safeStr(matchingBackend?.role)
-      );
-      const bestPhoto = safeStr(safeU?.photoURL || safeAuthU?.photoURL || fbPhotoUrlRef.current) || undefined;
+      const bestRole = resolveAuthoritativeUserRole({
+        accDocs: allAccDocs,
+        adminRoleDocs: [adminRoleRaw, authAdminRoleRaw, emailAdminRoleRaw],
+        email: bestEmail || expectedEmailLower,
+      });
+      const bestPhoto =
+        safeStr(safeU?.photoURL || safeAuthU?.photoURL || fbPhotoUrlRef.current) || undefined;
 
-      const referredBy = safeStr(safeU?.referredBy || safeA?.referredBy || safeW?.referredBy) || undefined;
+      const referredBy =
+        safeStr(safeU?.referredBy || safeA?.referredBy || safeW?.referredBy || safeUsrU?.referredBy) ||
+        undefined;
       const referredByUid =
-        safeStr(safeU?.referredByUid || safeA?.referredByUid || safeW?.referredByUid) || undefined;
+        safeStr(
+          safeU?.referredByUid || safeA?.referredByUid || safeW?.referredByUid || safeUsrU?.referredByUid
+        ) || undefined;
       const referrerUid =
-        safeStr(safeU?.referrerUid || safeA?.referrerUid || safeW?.referrerUid) || undefined;
+        safeStr(safeU?.referrerUid || safeA?.referrerUid || safeW?.referrerUid || safeUsrU?.referrerUid) ||
+        undefined;
       const referrerCode =
-        safeStr(safeU?.referrerCode || safeA?.referrerCode || safeW?.referrerCode) || undefined;
+        safeStr(
+          safeU?.referrerCode || safeA?.referrerCode || safeW?.referrerCode || safeUsrU?.referrerCode
+        ) || undefined;
       const referralCode =
-        safeStr(safeU?.referralCode || safeA?.referralCode || safeW?.referralCode) ||
+        safeStr(safeU?.referralCode || safeA?.referralCode || safeW?.referralCode || safeUsrU?.referralCode) ||
         `BOSS-${targetUid.slice(-6).toUpperCase()}`;
+
+      const isBlockedOrForcedOut = blockResolution.isBlocked || isForceLogoutTriggered;
 
       setCanonicalUser(() => ({
         uid: targetUid,
@@ -858,9 +935,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         email: bestEmail,
         walletBalance: maxBal,
         balancePKR: maxBal,
-        isVerified: !blockResolution.isBlocked,
+        isVerified: !isBlockedOrForcedOut,
         isBlocked: blockResolution.isBlocked,
         isSuspended: blockResolution.isBlocked,
+        forceLogoutTriggered: isForceLogoutTriggered,
         role: bestRole,
         photoURL: bestPhoto,
         referredBy,
@@ -877,7 +955,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (cancelled || !auth.currentUser) return;
 
-      const authUid = auth.currentUser?.uid;
+      const authUid = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
+      const usrAuthUid = authUid ? `usr_${authUid}` : '';
       const authEmailLower = (
         firebaseUser?.email ||
         auth.currentUser?.email ||
@@ -888,10 +967,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       )
         .trim()
         .toLowerCase();
+      const canQueryOrReadEmail = Boolean(
+        authEmailLower &&
+          (auth.currentUser?.emailVerified ||
+            auth.currentUser?.providerData?.some((p) => p?.providerId === 'google.com'))
+      );
+
       expectedBalSourcesCount =
         4 +
         (authUid && authUid !== targetUid ? 4 : 0) +
-        (authEmailLower && authEmailLower !== targetUid && authEmailLower !== authUid ? 1 : 0);
+        (usrAuthUid && usrAuthUid !== targetUid && usrAuthUid !== authUid ? 4 : 0) +
+        (canQueryOrReadEmail && authEmailLower !== targetUid && authEmailLower !== authUid ? 2 : 0);
 
       unsubs.push(
         subscribeSharedDoc(
@@ -1053,27 +1139,147 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           )
         );
       }
-      if (authEmailLower && authEmailLower !== targetUid && authEmailLower !== authUid) {
+      if (usrAuthUid && usrAuthUid !== targetUid && usrAuthUid !== authUid) {
         unsubs.push(
           subscribeSharedDoc(
-            'wallets',
-            authEmailLower,
+            'users',
+            usrAuthUid,
             (snap) => {
               hasAnySnapshot = true;
-              receivedBalSources.add('email_lw');
-              emailLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              receivedBalSources.add('usr_u');
+              usrUFromCache = snap.metadata.fromCache;
+              if (!snap.metadata.fromCache) {
+                serverBlockRefreshDone = false;
+              }
+              usrURaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
               emitCanonical();
             },
             () => {
-              receivedBalSources.add('email_lw');
+              receivedBalSources.add('usr_u');
+              usrUFromCache = false;
               emitCanonical();
             }
           ),
+          subscribeSharedDoc(
+            'userAccounts',
+            usrAuthUid,
+            (snap) => {
+              hasAnySnapshot = true;
+              receivedBalSources.add('usr_a');
+              usrAFromCache = snap.metadata.fromCache;
+              if (!snap.metadata.fromCache) {
+                serverBlockRefreshDone = false;
+              }
+              usrARaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              emitCanonical();
+            },
+            () => {
+              receivedBalSources.add('usr_a');
+              usrAFromCache = false;
+              emitCanonical();
+            }
+          ),
+          subscribeSharedDoc(
+            'userWallets',
+            usrAuthUid,
+            (snap) => {
+              hasAnySnapshot = true;
+              receivedBalSources.add('usr_w');
+              usrWRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              emitCanonical();
+            },
+            () => {
+              receivedBalSources.add('usr_w');
+              emitCanonical();
+            }
+          ),
+          subscribeSharedDoc(
+            'wallets',
+            usrAuthUid,
+            (snap) => {
+              hasAnySnapshot = true;
+              receivedBalSources.add('usr_lw');
+              usrLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              emitCanonical();
+            },
+            () => {
+              receivedBalSources.add('usr_lw');
+              emitCanonical();
+            }
+          )
+        );
+      }
+      if (authEmailLower && authEmailLower !== targetUid && authEmailLower !== authUid) {
+        if (canQueryOrReadEmail) {
+          unsubs.push(
+            subscribeSharedDoc(
+              'userWallets',
+              authEmailLower,
+              (snap) => {
+                hasAnySnapshot = true;
+                receivedBalSources.add('email_w');
+                emailWRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+                emitCanonical();
+              },
+              () => {
+                receivedBalSources.add('email_w');
+                emitCanonical();
+              }
+            ),
+            subscribeSharedDoc(
+              'wallets',
+              authEmailLower,
+              (snap) => {
+                hasAnySnapshot = true;
+                receivedBalSources.add('email_lw');
+                emailLwRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+                emitCanonical();
+              },
+              () => {
+                receivedBalSources.add('email_lw');
+                emitCanonical();
+              }
+            )
+          );
+        }
+        unsubs.push(
           subscribeSharedDoc(
             'adminRoles',
             authEmailLower,
             (snap) => {
               emailAdminRoleRaw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+              emitCanonical();
+            },
+            () => {}
+          )
+        );
+      }
+      if (canQueryOrReadEmail) {
+        unsubs.push(
+          subscribeSharedEmailQuery(
+            'users',
+            'email',
+            authEmailLower,
+            (qSnap) => {
+              hasAnySnapshot = true;
+              emailQueryUsersRaw = qSnap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Record<string, unknown>),
+              }));
+              emitCanonical();
+            },
+            () => {}
+          ),
+          subscribeSharedEmailQuery(
+            'userAccounts',
+            'email',
+            authEmailLower,
+            (qSnap) => {
+              hasAnySnapshot = true;
+              emailQueryAccsRaw = qSnap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Record<string, unknown>),
+              }));
               emitCanonical();
             },
             () => {}

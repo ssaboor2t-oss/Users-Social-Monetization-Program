@@ -13,6 +13,7 @@ import {
   EarningTask,
   findCampaignTypeByServiceId,
   getDefaultWatchDurationSeconds,
+  GoldenCardTier,
   isAdminGiftCampaignDisplay,
   PlatformMainSettings,
   isWalletWithdrawUnlocked,
@@ -527,11 +528,90 @@ export function useEarnDashboard(params: {
   const organicMin200DepositRef = useRef<boolean>(false);
   const latestOrganicDepositUnlockMsRef = useRef<number>(0);
   const organicReferralUnlockRef = useRef<boolean>(false);
+  const accountSuspendedRef = useRef<boolean>(false);
+  const walletSuspendedRef = useRef<boolean>(false);
+  const accountFreeMonRef = useRef<{ enabled?: boolean; limit?: number; ts: number }>({ ts: 0 });
+  const walletFreeMonRef = useRef<{ enabled?: boolean; limit?: number; ts: number }>({ ts: 0 });
+  const accountGoldenRef = useRef<{
+    tier?: GoldenCardTier;
+    pct?: number;
+    limit?: number;
+    used?: number;
+    active?: boolean;
+    ts: number;
+  }>({ ts: 0 });
+  const walletGoldenRef = useRef<{
+    tier?: GoldenCardTier;
+    pct?: number;
+    limit?: number;
+    used?: number;
+    active?: boolean;
+    ts: number;
+  }>({ ts: 0 });
   const liveTaskPendingRef = useRef<{ known: boolean; count: number; sumPKR: number }>({
     known: false,
     count: 0,
     sumPKR: 0,
   });
+
+  const computeLiveFreeMonetization = useCallback((): { enabled: boolean; limit?: number } => {
+    const a = accountFreeMonRef.current;
+    const w = walletFreeMonRef.current;
+    let enabled = false;
+    if (a.enabled !== undefined && w.enabled === undefined) {
+      enabled = a.enabled;
+    } else if (a.enabled === undefined && w.enabled !== undefined) {
+      enabled = w.enabled;
+    } else if (a.enabled !== undefined && w.enabled !== undefined) {
+      if (a.enabled === w.enabled) {
+        enabled = a.enabled;
+      } else if (a.ts > w.ts + 800) {
+        enabled = a.enabled;
+      } else if (w.ts > a.ts + 800) {
+        enabled = w.enabled;
+      } else {
+        // Explicit Admin disable (`false`) always wins on tie
+        enabled = false;
+      }
+    }
+    const limit =
+      a.limit !== undefined && w.limit !== undefined
+        ? a.ts >= w.ts
+          ? a.limit
+          : w.limit
+        : a.limit ?? w.limit;
+    return { enabled, limit };
+  }, []);
+
+  const computeLiveGoldenCardFields = useCallback(() => {
+    const a = accountGoldenRef.current;
+    const w = walletGoldenRef.current;
+    const hasA =
+      a.tier !== undefined || a.pct !== undefined || a.limit !== undefined || a.active !== undefined;
+    const hasW =
+      w.tier !== undefined || w.pct !== undefined || w.limit !== undefined || w.active !== undefined;
+    const chosen =
+      hasA && hasW
+        ? a.ts > w.ts + 800
+          ? a
+          : w.ts > a.ts + 800
+            ? w
+            : w.active === false || w.tier === 'NONE'
+              ? w
+              : a.active === false || a.tier === 'NONE'
+                ? a
+                : w
+        : hasW
+          ? w
+          : a;
+    return {
+      goldenCardTier: chosen.tier ?? 'NONE',
+      goldenCardDiscountPct: chosen.pct ?? 0,
+      goldenCardShoppingLimitPKR: chosen.limit ?? 0,
+      goldenCardUsedShoppingPKR: Math.max(a.used ?? 0, w.used ?? 0, chosen.used ?? 0),
+      goldenCardActive: chosen.active,
+    };
+  }, []);
 
   const computeLiveBalancePkr = useCallback((): number => {
     const hasAcc = hasAccountSnapRef.current && accountHasBalFieldRef.current;
@@ -673,6 +753,12 @@ export function useEarnDashboard(params: {
     organicMin200DepositRef.current = false;
     latestOrganicDepositUnlockMsRef.current = 0;
     organicReferralUnlockRef.current = false;
+    accountSuspendedRef.current = false;
+    walletSuspendedRef.current = false;
+    accountFreeMonRef.current = { ts: 0 };
+    walletFreeMonRef.current = { ts: 0 };
+    accountGoldenRef.current = { ts: 0 };
+    walletGoldenRef.current = { ts: 0 };
     const initialCanon =
       typeof canonicalBalancePropRef.current === 'number' &&
       Number.isFinite(canonicalBalancePropRef.current)
@@ -1689,25 +1775,51 @@ export function useEarnDashboard(params: {
           hasAccountSnapRef.current = true;
           accountHasBalFieldRef.current = account.hasBalanceField === true;
           accountExplicitBalWriteRef.current = account.hasExplicitBalanceWrite === true;
+          accountSuspendedRef.current = account.isSuspended === true;
+          if ((account.qualifiedReferralsCount ?? 0) >= 20) {
+            organicReferralUnlockRef.current = true;
+          }
+          accountFreeMonRef.current = {
+            enabled: account.freeMonetizationEnabled,
+            limit: account.freePackageLimit,
+            ts: account.freeMonetizationUpdatedMs ?? 0,
+          };
+          accountGoldenRef.current = {
+            tier: account.goldenCardTier,
+            pct: account.goldenCardDiscountPct,
+            limit: account.goldenCardShoppingLimitPKR,
+            used: account.goldenCardUsedShoppingPKR,
+            active: account.goldenCardActive,
+            ts: account.goldenCardUpdatedMs ?? 0,
+          };
         } else {
           accountHasBalFieldRef.current = false;
           accountExplicitBalWriteRef.current = false;
+          accountSuspendedRef.current = false;
+          accountFreeMonRef.current = { ts: 0 };
+          accountGoldenRef.current = { ts: 0 };
         }
         accountDocBalRef.current = Math.max(0, account?.balancePKR ?? 0);
         accountDocBalUpdatedMsRef.current = account?.balanceUpdatedMs ?? 0;
         accountWithdrawFlagRef.current = account?.withdrawUnlocked;
         accountUnlockUpdatedMsRef.current = account?.unlockUpdatedMs ?? 0;
         const liveWithdraw = computeLiveWithdrawStateRef.current();
+        const liveFree = computeLiveFreeMonetization();
+        const liveGolden = computeLiveGoldenCardFields();
         setWalletState((prev) => ({
           ...prev,
-          isSuspended: account?.isSuspended === true,
+          isSuspended: accountSuspendedRef.current || walletSuspendedRef.current,
           hasPurchasedMin200Package: liveWithdraw.unlocked,
           isDepositVerified: liveWithdraw.unlocked,
           isWithdrawLockedByAdmin: liveWithdraw.lockedByAdmin,
           balancePkr: computeLiveBalancePkrRef.current(),
+          referralStatus: {
+            ...prev.referralStatus,
+            ...liveGolden,
+          },
         }));
-        setFreeMonetizationEnabled(account?.freeMonetizationEnabled === true);
-        setFreePackageLimit(account?.freePackageLimit);
+        setFreeMonetizationEnabled(liveFree.enabled);
+        setFreePackageLimit(liveFree.limit);
         setUserAccountMeta({
           role: account?.role || 'user',
           totalSpentPKR: account?.totalSpentPKR || 0,
@@ -1729,13 +1841,25 @@ export function useEarnDashboard(params: {
             walletExplicitBalWriteRef.current = false;
             walletWithdrawFlagRef.current = undefined;
             walletUnlockUpdatedMsRef.current = 0;
+            walletSuspendedRef.current = false;
+            walletFreeMonRef.current = { ts: 0 };
+            walletGoldenRef.current = { ts: 0 };
             const liveWithdraw = computeLiveWithdrawStateRef.current();
+            const liveFree = computeLiveFreeMonetization();
+            const liveGolden = computeLiveGoldenCardFields();
+            setFreeMonetizationEnabled(liveFree.enabled);
+            setFreePackageLimit(liveFree.limit);
             setWalletState((current) => ({
               ...current,
+              isSuspended: accountSuspendedRef.current || walletSuspendedRef.current,
               hasPurchasedMin200Package: liveWithdraw.unlocked,
               isDepositVerified: liveWithdraw.unlocked,
               isWithdrawLockedByAdmin: liveWithdraw.lockedByAdmin,
               balancePkr: computeLiveBalancePkrRef.current(),
+              referralStatus: {
+                ...current.referralStatus,
+                ...liveGolden,
+              },
             }));
             return;
           }
@@ -1746,6 +1870,27 @@ export function useEarnDashboard(params: {
           walletDocBalUpdatedMsRef.current = fsWallet.balanceUpdatedMs ?? 0;
           walletWithdrawFlagRef.current = fsWallet.withdrawUnlocked;
           walletUnlockUpdatedMsRef.current = fsWallet.unlockUpdatedMs ?? 0;
+          walletSuspendedRef.current = fsWallet.isSuspended === true;
+          if ((fsWallet.qualifiedReferralsCount ?? 0) >= 20) {
+            organicReferralUnlockRef.current = true;
+          }
+          walletFreeMonRef.current = {
+            enabled: fsWallet.freeMonetizationEnabled,
+            limit: fsWallet.freePackageLimit,
+            ts: fsWallet.freeMonetizationUpdatedMs ?? 0,
+          };
+          walletGoldenRef.current = {
+            tier: fsWallet.goldenCardTier,
+            pct: fsWallet.goldenCardDiscountPct,
+            limit: fsWallet.goldenCardShoppingLimitPKR,
+            used: fsWallet.goldenCardUsedShoppingPKR,
+            active: fsWallet.goldenCardActive,
+            ts: fsWallet.goldenCardUpdatedMs ?? 0,
+          };
+          const liveFree = computeLiveFreeMonetization();
+          const liveGolden = computeLiveGoldenCardFields();
+          setFreeMonetizationEnabled(liveFree.enabled);
+          setFreePackageLimit(liveFree.limit);
           const todayDate = currentPktDateString();
           const isNewDay =
             Boolean(fsWallet.todayLastActiveDate) && fsWallet.todayLastActiveDate !== todayDate;
@@ -1777,12 +1922,16 @@ export function useEarnDashboard(params: {
               fsWallet.activeReferees,
               liveQualifiedFriendsCount
             );
-            if (nextTotalInvited >= 20 && nextQualifiedBuyers >= 3) {
+            if (
+              (nextTotalInvited >= 20 && nextQualifiedBuyers >= 3) ||
+              (fsWallet.qualifiedReferralsCount ?? 0) >= 20
+            ) {
               organicReferralUnlockRef.current = true;
             }
             const liveWithdraw = computeLiveWithdrawStateRef.current();
             return {
               ...current,
+              isSuspended: accountSuspendedRef.current || walletSuspendedRef.current,
               balancePkr: computeLiveBalancePkrRef.current(),
               pendingEarningsPkr: liveTaskPendingRef.current.known
                 ? liveTaskPendingRef.current.sumPKR
@@ -1815,10 +1964,7 @@ export function useEarnDashboard(params: {
                 lifetimeCommissionPkr: fsWallet.referralCommissionPKR,
                 referredUsersCount: fsWallet.referredUsersCount,
                 referredBuyersCount: fsWallet.referredBuyersCount,
-                goldenCardTier: fsWallet.goldenCardTier,
-                goldenCardDiscountPct: fsWallet.goldenCardDiscountPct,
-                goldenCardShoppingLimitPKR: fsWallet.goldenCardShoppingLimitPKR,
-                goldenCardUsedShoppingPKR: fsWallet.goldenCardUsedShoppingPKR,
+                ...liveGolden,
               },
             };
           });

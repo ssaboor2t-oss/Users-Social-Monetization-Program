@@ -928,10 +928,11 @@ export function computeGoldenCardStatus(input?: {
   goldenCardDiscountPct?: number;
   goldenCardShoppingLimitPKR?: number;
   goldenCardUsedShoppingPKR?: number;
+  goldenCardActive?: boolean;
   config?: GoldenCardConfig | null;
 } | null, configOverride?: GoldenCardConfig | null): GoldenCardStatus {
   const cfg = configOverride ?? input?.config ?? DEFAULT_GOLDEN_CARD_CONFIG;
-  const isEnabled = cfg.enabled !== false;
+  const isEnabled = cfg.enabled !== false && input?.goldenCardActive !== false;
   const users = Math.max(0, Math.floor(Number(input?.referredUsersCount ?? 0) || 0));
   const buyers = Math.max(0, Math.floor(Number(input?.referredBuyersCount ?? 0) || 0));
   const used = Math.max(0, Number(input?.goldenCardUsedShoppingPKR ?? 0) || 0);
@@ -944,15 +945,31 @@ export function computeGoldenCardStatus(input?: {
   }
 
   const rawTier = String(input?.goldenCardTier ?? '').trim().toUpperCase();
+  const explicitDeactivated =
+    input?.goldenCardActive === false || rawTier === 'NONE';
+  const rawPctInput = Number(input?.goldenCardDiscountPct ?? 0);
+  const inferredTierFromPct: GoldenCardTier =
+    !explicitDeactivated && Number.isFinite(rawPctInput) && rawPctInput >= 8
+      ? 'VIP_GOLD_8'
+      : !explicitDeactivated && Number.isFinite(rawPctInput) && rawPctInput >= 5
+        ? 'GOLD_5'
+        : 'NONE';
+
   const serverTier: GoldenCardTier =
     rawTier === 'VIP_GOLD_8' || rawTier === 'TIER_8'
       ? 'VIP_GOLD_8'
       : rawTier === 'GOLD_5' || rawTier === 'TIER_5'
         ? 'GOLD_5'
-        : 'NONE';
+        : rawTier === 'NONE'
+          ? 'NONE'
+          : inferredTierFromPct;
 
   const rank = (t: GoldenCardTier) => (t === 'VIP_GOLD_8' ? 2 : t === 'GOLD_5' ? 1 : 0);
-  const tier: GoldenCardTier = rank(serverTier) >= rank(autoTier) ? serverTier : autoTier;
+  const tier: GoldenCardTier = explicitDeactivated
+    ? 'NONE'
+    : rank(serverTier) >= rank(autoTier)
+      ? serverTier
+      : autoTier;
 
   const configPct =
     tier === 'VIP_GOLD_8'
@@ -960,7 +977,12 @@ export function computeGoldenCardStatus(input?: {
       : tier === 'GOLD_5'
         ? Math.max(0, cfg.tier5DiscountPercent)
         : 0;
-  const discountPct = tier === 'NONE' || !isEnabled ? 0 : Math.round(configPct * 100) / 100;
+  const effectivePct =
+    Number.isFinite(rawPctInput) && rawPctInput > 0 && serverTier === tier
+      ? Math.min(100, rawPctInput)
+      : configPct;
+  const discountPct =
+    tier === 'NONE' || !isEnabled ? 0 : Math.round(effectivePct * 100) / 100;
 
   const configLimit =
     tier === 'VIP_GOLD_8'
@@ -970,12 +992,12 @@ export function computeGoldenCardStatus(input?: {
         : 0;
   const serverLimit = Number(input?.goldenCardShoppingLimitPKR ?? 0);
   const shoppingLimitPKR =
-    tier === 'NONE'
+    tier === 'NONE' || !isEnabled
       ? 0
-      : configLimit > 0
-        ? Math.round(configLimit)
-        : Number.isFinite(serverLimit) && serverLimit > 0
-          ? Math.round(serverLimit)
+      : Number.isFinite(serverLimit) && serverLimit > 0
+        ? Math.round(serverLimit)
+        : configLimit > 0
+          ? Math.round(configLimit)
           : 0;
 
   const clampedUsed = Math.min(shoppingLimitPKR, Math.round(used * 100) / 100);
@@ -1062,6 +1084,7 @@ export interface ReferralStatus {
   goldenCardDiscountPct?: number;
   goldenCardShoppingLimitPKR?: number;
   goldenCardUsedShoppingPKR?: number;
+  goldenCardActive?: boolean;
 }
 
 export interface UserWalletState {

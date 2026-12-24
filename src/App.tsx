@@ -28,7 +28,7 @@ import { APP_VERSION } from './version';
 import { checkForOtaUpdate, initOtaAutoUpdater } from './services/otaService';
 import { formatPkr } from './utils/crypto';
 import { normalizeExternalUrl } from './utils/videoLinks';
-import { computeUserRoleBadge, isStaffRole, pickHighestAuthorityRole } from './utils/userRoleBadge';
+import { computeUserRoleBadge, isStaffRole } from './utils/userRoleBadge';
 import * as storage from './utils/storage';
 import * as adminApi from './services/adminApi';
 import * as fsService from './services/firestoreService';
@@ -649,10 +649,15 @@ export const App: React.FC = () => {
     return earn.platformSettings.ownerEmails.includes(normalizedSessionEmail);
   }, [normalizedSessionEmail, earn.platformSettings.ownerEmails]);
 
+  const authoritativeRole = isOwner
+    ? 'owner'
+    : canonicalUser
+      ? canonicalUser.role || 'user'
+      : earn.userAccountMeta.role || 'user';
+
   const isAdmin =
     !isOwner &&
-    (isStaffRole(earn.userAccountMeta.role, activeSession?.email, earn.platformSettings.ownerEmails) ||
-      isStaffRole(canonicalUser?.role, activeSession?.email, earn.platformSettings.ownerEmails));
+    isStaffRole(authoritativeRole, activeSession?.email, earn.platformSettings.ownerEmails);
 
   const isStaffOrPartner = isOwner || isAdmin;
 
@@ -685,6 +690,7 @@ export const App: React.FC = () => {
           goldenCardDiscountPct: earn.walletState.referralStatus.goldenCardDiscountPct,
           goldenCardShoppingLimitPKR: earn.walletState.referralStatus.goldenCardShoppingLimitPKR,
           goldenCardUsedShoppingPKR: earn.walletState.referralStatus.goldenCardUsedShoppingPKR,
+          goldenCardActive: earn.walletState.referralStatus.goldenCardActive,
         },
         earn.platformSettings.goldenCardConfig
       ),
@@ -745,10 +751,7 @@ export const App: React.FC = () => {
     [promote.campaigns]
   );
 
-  const effectiveRoleForBadge =
-    earn.userAccountMeta.role && earn.userAccountMeta.role !== 'user'
-      ? earn.userAccountMeta.role
-      : canonicalUser?.role;
+  const effectiveRoleForBadge = authoritativeRole;
 
   const currentUserRoleBadge = useMemo(
     () =>
@@ -875,31 +878,11 @@ export const App: React.FC = () => {
       setHasVisitedEscrow(false);
       fsService.clearCanonicalSessionMapping();
       adminApi.setApiBearerToken(null);
-      try {
-        const keysToRemove: string[] = [];
-        for (let i = 0; i < window.sessionStorage.length; i += 1) {
-          const k = window.sessionStorage.key(i);
-          if (
-            k &&
-            (k.startsWith('boss_wallet_init_v1_') ||
-              k.startsWith('boss_session_account_synced_v1_') ||
-              k.startsWith('boss_backend_canon_loaded_v1_') ||
-              k === 'boss_social_synced_canon_v1' ||
-              k === 'boss_social_session_canon_verified_v1' ||
-              k === 'boss_social_presence_synced_v1')
-          ) {
-            keysToRemove.push(k);
-          }
-        }
-        keysToRemove.forEach((k) => window.sessionStorage.removeItem(k));
-        window.localStorage.removeItem('boss_social_synced_canon_v1');
-      } catch {
-        // ignore storage errors
-      }
-      storage.clearBackendAuthSession(deleteAccount);
+      storage.clearAllClientSessionCaches({ preserveBlockedLock: blockedLock });
+      storage.clearBackendAuthSession(deleteAccount || blockedLock);
       storage.clearUser();
       storage.setSessionLocked(blockedLock);
-      if (deleteAccount) {
+      if (deleteAccount || blockedLock) {
         storage.clearLastSavedGoogleAccount();
       }
       setCanonicalUser(null);
@@ -1039,7 +1022,7 @@ export const App: React.FC = () => {
     handleSignOut,
   ]);
 
-  // Real-time Admin Block / Suspend auto-logout (<1s)
+  // Real-time Admin Block / Suspend / forceLogoutAt auto-logout (<1s)
   const isAccountBlocked = Boolean(
     activeSession &&
       !activeSession.isDemoGuest &&
@@ -1047,6 +1030,11 @@ export const App: React.FC = () => {
         canonicalUser?.isSuspended ||
         fsService.isCurrentAccountBlocked(activeSession.uid, activeSession.email) ||
         (isSessionUnlocked && (earn.walletState.isSuspended || promote.isSuspended)))
+  );
+  const isForceLoggedOut = Boolean(
+    activeSession &&
+      !activeSession.isDemoGuest &&
+      canonicalUser?.forceLogoutTriggered === true
   );
   useEffect(() => {
     if (isAccountBlocked && activeSession) {
@@ -1059,8 +1047,11 @@ export const App: React.FC = () => {
         reason: msg,
       });
       setAdminBlockedNotice(msg);
-      setUiToast('Account blocked by Admin — Logging out immediately.');
+      setUiToast('Account Blocked by Admin — Logging out immediately.');
       void handleSignOut({ hardDisconnect: true, blockedLock: true });
+    } else if (isForceLoggedOut && activeSession) {
+      setUiToast('Session reset by Admin — Dobara login karein.');
+      void handleSignOut({ hardDisconnect: true, blockedLock: false });
     } else if (
       isSessionUnlocked &&
       activeSession &&
@@ -1075,6 +1066,7 @@ export const App: React.FC = () => {
     }
   }, [
     isAccountBlocked,
+    isForceLoggedOut,
     isSessionUnlocked,
     activeSession,
     canonicalUser,
@@ -1106,6 +1098,7 @@ export const App: React.FC = () => {
             });
             setAdminBlockedNotice(null);
             storage.setSessionLocked(false);
+            storage.setLastSessionLoginMs(Date.now());
             if (email) storage.mapEmailToUid(email, uid);
             storage.saveLastSavedGoogleAccount({ uid, name, email, photoUrl });
             fsService.setCanonicalSessionMapping(
@@ -1128,7 +1121,7 @@ export const App: React.FC = () => {
                 walletBalance: mergedBal,
                 balancePKR: mergedBal,
                 isVerified: true,
-                role: pickHighestAuthorityRole(prevMatches ? prev.role : undefined, role),
+                role: role || 'user',
                 referralCode: `BOSS-${uid.slice(-6).toUpperCase()}`,
               };
             });
