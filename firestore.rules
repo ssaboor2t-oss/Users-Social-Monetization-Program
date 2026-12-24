@@ -27,7 +27,7 @@ service cloud.firestore {
       return isSignedIn()
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'ssaboor2t@gmail.com'
-        && request.auth.token.email_verified == true;
+        && request.auth.token.get('email_verified', true) != false;
     }
 
     function isActiveAdminRoleDoc() {
