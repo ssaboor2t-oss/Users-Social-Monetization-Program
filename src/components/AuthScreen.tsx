@@ -188,6 +188,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const canonicalUid = mergeRes.uid || fbUser.uid;
       const finalName = mergeRes.name || hintName;
       const finalEmail = mergeRes.email || resolvedEmail;
+      setClientBlockedState({
+        uid: canonicalUid,
+        email: finalEmail,
+        linkedUids: mergeRes.linkedUids || [canonicalUid, fbUser.uid],
+        blocked: false,
+        persist: true,
+      });
       setCanonicalSessionMapping(
         canonicalUid,
         mergeRes.linkedUids || [canonicalUid, fbUser.uid],

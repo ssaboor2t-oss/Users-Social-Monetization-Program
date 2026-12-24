@@ -845,8 +845,7 @@ export function setClientBlockedState(params: {
     if (
       existing &&
       ((!cleanUid && !cleanEmail) ||
-        (cleanUid && existing.uid === cleanUid) ||
-        (authUid && existing.uid === authUid) ||
+        (existing.uid && allUids.includes(existing.uid)) ||
         (cleanEmail && existing.email === cleanEmail) ||
         (!existing.uid && !existing.email))
     ) {
@@ -3418,41 +3417,46 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
     unblockEventMs
   );
   const unblockedMoreRecently = unblockEventMs > 0 && unblockEventMs >= blockEventMs;
-  const hasBlockNewerThanUnblock = blockEventMs > 0 && blockEventMs > unblockEventMs;
+  const anyActiveBlockFlag = isBlockedTrue || isBlockedStatus || isBannedTrue || isSuspendedTrue;
+  // Treat blockedAt/suspendedAt as stale if Admin explicitly cleared ALL block flags and updated the doc later
+  const clearedByNewerAdminWrite =
+    !anyActiveBlockFlag &&
+    (isActiveStatus || isBlockedFalse) &&
+    updatedMs > blockEventMs + 1000;
+  const hasBlockNewerThanUnblock =
+    blockEventMs > 0 &&
+    blockEventMs > unblockEventMs &&
+    !clearedByNewerAdminWrite &&
+    !(isActiveStatus && isBlockedFalse && !anyActiveBlockFlag);
 
   // Genuine Admin unblock: unblockedAt >= blockedAt/suspendedAt while doc is set to active & not isBlocked: true
   const explicitTimestampUnblock =
     unblockedMoreRecently &&
     isActiveStatus &&
     raw.isBlocked !== true &&
-    !isBlockedStatus;
+    !isBlockedStatus &&
+    !isSuspendedTrue &&
+    raw.isDisabled !== true &&
+    raw.disabled !== true;
 
-  // Legacy Admin unblock (when unblockedAt wasn't written): status='active' + isBlocked=false with no active block/suspend flag
+  // Legacy Admin unblock (when unblockedAt wasn't written or old blockedAt stayed on doc):
+  // status='active' + isBlocked=false with NO active block/suspend/ban/disable flags
   const strongUnblock =
     explicitTimestampUnblock ||
     (isActiveStatus &&
       isBlockedFalse &&
-      !isBlockedStatus &&
-      !isSuspendedTrue &&
-      raw.isDisabled !== true &&
-      raw.disabled !== true &&
-      !hasBlockNewerThanUnblock);
+      !anyActiveBlockFlag);
 
   const explicitUnblocked =
     strongUnblock ||
     (isActiveStatus &&
-      !isBlockedTrue &&
-      !isBannedTrue &&
-      !isSuspendedTrue &&
-      !isBlockedStatus &&
+      !anyActiveBlockFlag &&
       !hasBlockNewerThanUnblock);
 
-  const anyBlockFlagPresent = isBlockedTrue || isBlockedStatus || isBannedTrue || isSuspendedTrue;
-
-  // NEVER let status:'active' silence isBlocked:true, isSuspended:true, status:'blocked'|'suspended', or a newer block timestamp
+  // NEVER let status:'active' silence an active isBlocked:true, isSuspended:true, status:'blocked'|'suspended', etc.
   const explicitBlocked =
     !explicitTimestampUnblock &&
-    anyBlockFlagPresent &&
+    anyActiveBlockFlag &&
     (raw.isBlocked === true ||
       isBlockedStatus ||
       isSuspendedTrue ||
@@ -3470,7 +3474,7 @@ function getDocBlockSignal(raw?: Record<string, unknown> | null): DocBlockSignal
     legacySuspendedOnly,
     explicitIsBlockedFalse: strongUnblock && !explicitBlocked && !legacySuspendedOnly,
     hasExplicitUnblockTimestamp: explicitTimestampUnblock,
-    blockEventMs: Math.max(blockEventMs, blockedAtMs),
+    blockEventMs: anyActiveBlockFlag ? Math.max(blockEventMs, blockedAtMs) : 0,
     unblockEventMs,
     adminUpdatedMs,
     updatedMs: Math.max(updatedMs, unblockEventMs, blockEventMs),
@@ -3550,29 +3554,28 @@ export function resolveAccountSuspensionState(params: {
         ...blockingPrimary.map((s) => Math.max(s.blockEventMs, s.adminUpdatedMs))
       );
 
-      // Default signup `{ status: 'active', isBlocked: false }` without an explicit Admin `unblockedAt`
-      // MUST NEVER override an active block on another primary doc (users vs userAccounts vs authUid doc).
+      // Default signup `{ status: 'active', isBlocked: false }` (older timestamp)
+      // MUST NEVER override a newer active block on another primary doc.
       const hasNewerTimestampedUnblock = primarySignals.some(
         (s) =>
           s.hasExplicitUnblockTimestamp &&
-          s.unblockEventMs >= maxBlockEventMs &&
-          (maxBlockAdminMs === 0 || s.unblockEventMs >= maxBlockAdminMs || !u.explicitBlocked)
+          s.unblockEventMs >= maxBlockEventMs
       );
       if (hasNewerTimestampedUnblock) {
         return { isBlocked: false, primaryExplicitlyUnblocked: true };
       }
 
-      // Legacy fallback: ONLY allow `users/{uid}` explicit unblock without `unblockedAt` to override
-      // an older un-timestamped `userAccounts` block when `users` has strictly newer Admin updatedAt
-      // and NO blocking doc carries a block timestamp (`blockedAt` / `suspendedAt`).
-      if (
-        u.exists &&
-        u.explicitUnblocked &&
-        !u.explicitBlocked &&
-        !u.legacySuspendedOnly &&
-        maxBlockEventMs === 0 &&
-        u.adminUpdatedMs > maxBlockAdminMs + 1500
-      ) {
+      // Admin unblock without `unblockedAt`: allow an explicitly unblocked primary doc
+      // (`status: 'active'` + `isBlocked: false` + zero active block flags) to override
+      // an older blocking mirror doc ONLY when its `updatedAt` is strictly newer than the block.
+      const hasNewerExplicitUnblockWrite = primarySignals.some(
+        (s) =>
+          s.explicitIsBlockedFalse &&
+          !s.explicitBlocked &&
+          !s.legacySuspendedOnly &&
+          s.adminUpdatedMs > maxBlockAdminMs + 1000
+      );
+      if (hasNewerExplicitUnblockWrite) {
         return { isBlocked: false, primaryExplicitlyUnblocked: true };
       }
 
@@ -4259,13 +4262,21 @@ export async function resolveHighestValueCanonicalAccount(params: {
   const anyPrimaryCached = Boolean(
     winnerUserSnap?.metadata.fromCache || winnerAccSnap?.metadata.fromCache
   );
+  const extraPrimaryIds = matchedExistingUids.filter(
+    (id) => id !== canonicalUid && !id.startsWith('usr_')
+  );
   if ((blockRes.isBlocked || anyPrimaryCached) && canonicalUid) {
-    const [sUserRes, sAccRes, sWalletRes, sLegacyWalletRes] = await Promise.allSettled([
-      getDocFromServer(doc(db, 'users', canonicalUid)),
-      getDocFromServer(doc(db, 'userAccounts', canonicalUid)),
-      getDocFromServer(doc(db, 'userWallets', canonicalUid)),
-      getDocFromServer(doc(db, 'wallets', canonicalUid)),
-    ]);
+    const [sUserRes, sAccRes, sWalletRes, sLegacyWalletRes, ...extraPrimaryServerReads] =
+      await Promise.allSettled([
+        getDocFromServer(doc(db, 'users', canonicalUid)),
+        getDocFromServer(doc(db, 'userAccounts', canonicalUid)),
+        getDocFromServer(doc(db, 'userWallets', canonicalUid)),
+        getDocFromServer(doc(db, 'wallets', canonicalUid)),
+        ...extraPrimaryIds.flatMap((id) => [
+          getDocFromServer(doc(db, 'users', id)),
+          getDocFromServer(doc(db, 'userAccounts', id)),
+        ]),
+      ]);
     if (sUserRes.status === 'fulfilled' && sUserRes.value.exists()) {
       refreshedServerUserDoc = sUserRes.value.data() as Record<string, unknown>;
     }
@@ -4278,11 +4289,37 @@ export async function resolveHighestValueCanonicalAccount(params: {
     if (sLegacyWalletRes.status === 'fulfilled' && sLegacyWalletRes.value.exists()) {
       refreshedServerLegacyWalletDoc = sLegacyWalletRes.value.data() as Record<string, unknown>;
     }
-    if (sUserRes.status === 'fulfilled' || sAccRes.status === 'fulfilled') {
+    if (
+      sUserRes.status === 'fulfilled' ||
+      sAccRes.status === 'fulfilled' ||
+      extraPrimaryServerReads.some((r) => r.status === 'fulfilled')
+    ) {
+      const refreshedExtraPrimaryDocs: Array<Record<string, unknown> | null> = [];
+      for (const r of extraPrimaryServerReads) {
+        if (r.status === 'fulfilled' && r.value.exists()) {
+          const data = r.value.data() as Record<string, unknown>;
+          if (docMatchesExpectedEmail(data, cleanEmail)) {
+            refreshedExtraPrimaryDocs.push(data);
+          }
+        }
+      }
       blockRes = resolveAccountSuspensionState({
-        userDoc: refreshedServerUserDoc ?? (winnerUserSnap?.exists() ? (winnerUserSnap.data() as Record<string, unknown>) : null),
-        accountDoc: refreshedServerAccDoc ?? (winnerAccSnap?.exists() ? (winnerAccSnap.data() as Record<string, unknown>) : null),
-        extraPrimaryDocs: extraPrimaryMatchedDocs,
+        userDoc:
+          sUserRes.status === 'fulfilled'
+            ? refreshedServerUserDoc
+            : winnerUserSnap?.exists()
+              ? (winnerUserSnap.data() as Record<string, unknown>)
+              : null,
+        accountDoc:
+          sAccRes.status === 'fulfilled'
+            ? refreshedServerAccDoc
+            : winnerAccSnap?.exists()
+              ? (winnerAccSnap.data() as Record<string, unknown>)
+              : null,
+        extraPrimaryDocs:
+          extraPrimaryServerReads.some((r) => r.status === 'fulfilled')
+            ? refreshedExtraPrimaryDocs
+            : extraPrimaryMatchedDocs,
       });
     }
   }
@@ -4647,23 +4684,37 @@ export async function syncAndMergeCanonicalUserAccount(
     shadowDocs: shadowAccountDocs,
   });
 
+  let didServerBlockRefresh = false;
   if (blockResolution.isBlocked || resolution.isBlocked) {
-    const [serverUserRes, serverAccRes, serverWalletRes, ...serverShadowReads] = await Promise.allSettled([
+    const extraPrimaryIds = resolution.matchedUids.filter(
+      (id) => id !== uid && !id.startsWith('usr_')
+    );
+    const [serverUserRes, serverAccRes, serverWalletRes, ...serverExtraReads] = await Promise.allSettled([
       getDocFromServer(userRef),
       getDocFromServer(accRef),
       getDocFromServer(walletRef),
+      ...extraPrimaryIds.flatMap((pId) => [
+        getDocFromServer(doc(db, 'users', pId)),
+        getDocFromServer(doc(db, 'userAccounts', pId)),
+      ]),
       ...firestoreShadowIds.flatMap((sId) => [
         getDocFromServer(doc(db, 'users', sId)),
         getDocFromServer(doc(db, 'userAccounts', sId)),
       ]),
     ]);
 
+    const extraPrimaryCount = extraPrimaryIds.length * 2;
+    const serverExtraPrimaryReads = serverExtraReads.slice(0, extraPrimaryCount);
+    const serverShadowReads = serverExtraReads.slice(extraPrimaryCount);
+
     if (
       serverUserRes.status === 'fulfilled' ||
       serverAccRes.status === 'fulfilled' ||
       serverWalletRes.status === 'fulfilled' ||
-      serverShadowReads.some((r) => r.status === 'fulfilled')
+      serverExtraReads.some((r) => r.status === 'fulfilled')
     ) {
+      didServerBlockRefresh =
+        serverUserRes.status === 'fulfilled' || serverAccRes.status === 'fulfilled';
       const sUser =
         serverUserRes.status === 'fulfilled' && serverUserRes.value.exists()
           ? (serverUserRes.value.data() as Record<string, unknown>)
@@ -4688,22 +4739,37 @@ export async function syncAndMergeCanonicalUserAccount(
         canonWalletSnap = serverWalletRes.value.exists() ? serverWalletRes.value : null;
         canonWallet = sWallet;
       }
+      const sExtraPrimaryDocs: Array<Record<string, unknown>> = [];
+      for (const r of serverExtraPrimaryReads) {
+        if (r.status === 'fulfilled' && r.value && r.value.exists()) {
+          const data = r.value.data() as Record<string, unknown>;
+          if (docMatchesExpectedEmail(data, cleanEmail)) {
+            sExtraPrimaryDocs.push(data);
+          }
+        }
+      }
       const sShadowDocs: Array<Record<string, unknown>> = [];
       for (const r of serverShadowReads) {
         if (r.status === 'fulfilled' && r.value && r.value.exists()) {
-          sShadowDocs.push(r.value.data() as Record<string, unknown>);
+          const data = r.value.data() as Record<string, unknown>;
+          if (docMatchesExpectedEmail(data, cleanEmail)) {
+            sShadowDocs.push(data);
+          }
         }
       }
       blockResolution = resolveAccountSuspensionState({
         userDoc: sUser,
         accountDoc: sAcc,
+        extraPrimaryDocs: sExtraPrimaryDocs,
         shadowDocs: sShadowDocs,
       });
     }
   }
 
   const resolvedEmailForBlock = (cleanEmail || params.fbUser.email || '').trim().toLowerCase();
-  const isEffectiveBlocked = blockResolution.isBlocked || resolution.isBlocked;
+  const isEffectiveBlocked = didServerBlockRefresh
+    ? blockResolution.isBlocked
+    : blockResolution.isBlocked || resolution.isBlocked;
   setClientBlockedState({
     uid,
     email: resolvedEmailForBlock,
