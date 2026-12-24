@@ -646,6 +646,9 @@ export function useEarnDashboard(params: {
     }
     return base;
   });
+  const [isLiveWalletLoading, setIsLiveWalletLoading] = useState<boolean>(
+    () => Boolean(userId) && isFirebaseUser && fsService.isNetworkOnline()
+  );
 
   const canonicalBalancePropRef = useRef<number | undefined>(canonicalBalancePkr);
   canonicalBalancePropRef.current = canonicalBalancePkr;
@@ -1633,9 +1636,22 @@ export function useEarnDashboard(params: {
   // - Single stable onSnapshot lifecycle keyed only on userId + auth readiness (0 visibility/focus restarts)
   useEffect(() => {
     liveTaskPendingRef.current = { known: false, count: 0, sumPKR: 0 };
-    if (!userId || !fsService.isCloudUserVerified(userId)) {
+    if (!userId || !isFirebaseUser || !fsService.isCloudUserVerified(userId)) {
+      setIsLiveWalletLoading(false);
       return;
     }
+    if (fsService.isNetworkOnline()) {
+      setIsLiveWalletLoading(true);
+    } else {
+      setIsLiveWalletLoading(false);
+    }
+    const loadingSafetyTimer = window.setTimeout(() => {
+      setIsLiveWalletLoading(false);
+    }, 4000);
+    const markLiveWalletLoaded = () => {
+      window.clearTimeout(loadingSafetyTimer);
+      setIsLiveWalletLoading(false);
+    };
     const unsubs: (() => void)[] = [];
     const currentEmail = userEmailRef.current;
 
@@ -1668,6 +1684,7 @@ export function useEarnDashboard(params: {
 
     unsubs.push(
       fsService.observeUserAccount(userId, (account) => {
+        markLiveWalletLoaded();
         if (account) {
           hasAccountSnapRef.current = true;
           accountHasBalFieldRef.current = account.hasBalanceField === true;
@@ -1703,6 +1720,7 @@ export function useEarnDashboard(params: {
       fsService.observeUserWallet(
         userId,
         (fsWallet) => {
+          markLiveWalletLoaded();
           if (!fsWallet) {
             hasWalletSnapRef.current = false;
             walletDocBalRef.current = 0;
@@ -1842,6 +1860,7 @@ export function useEarnDashboard(params: {
     }
 
     return () => {
+      window.clearTimeout(loadingSafetyTimer);
       unsubs.forEach((u) => u());
     };
   }, [userId, isFirebaseUser, authReadyUid]);
@@ -3125,10 +3144,35 @@ export function useEarnDashboard(params: {
     [userId, userName, userEmail, isFirebaseUser, supportInfo, refreshUserPayouts]
   );
 
+  const refreshAllLiveData = useCallback(async () => {
+    await Promise.allSettled([
+      refreshEarnFeedAndSubmissions(true),
+      refreshUserReferrals(true),
+      refreshUserPayouts(true),
+    ]);
+  }, [refreshEarnFeedAndSubmissions, refreshUserReferrals, refreshUserPayouts]);
+
+  // On reconnect after offline mode, immediately fetch fresh live Firestore data and overwrite caches
+  useEffect(() => {
+    if (typeof window === 'undefined' || !userId || !isFirebaseUser) return;
+    const handleOnlineReconnect = () => {
+      void Promise.allSettled([
+        fsService.fetchPricingCatalogOnce(true),
+        fsService.fetchPlatformReleaseLinksOnce(true),
+        refreshAllLiveData(),
+      ]);
+    };
+    window.addEventListener('online', handleOnlineReconnect);
+    return () => {
+      window.removeEventListener('online', handleOnlineReconnect);
+    };
+  }, [userId, isFirebaseUser, refreshAllLiveData]);
+
   return {
     tasks: availableTasks,
     allTasks: tasks,
     completedTaskIds,
+    isLiveWalletLoading,
     activeBannerAds,
     selectedCategory,
     setSelectedCategory,
@@ -3166,13 +3210,7 @@ export function useEarnDashboard(params: {
     openWithdrawalSheet,
     initiateWithdrawal,
     syncWithClientCampaigns,
-    refreshAllLiveData: useCallback(async () => {
-      await Promise.allSettled([
-        refreshEarnFeedAndSubmissions(true),
-        refreshUserReferrals(true),
-        refreshUserPayouts(true),
-      ]);
-    }, [refreshEarnFeedAndSubmissions, refreshUserReferrals, refreshUserPayouts]),
+    refreshAllLiveData,
     makeFallbackProfile: useCallback(
       (name: string, email: string): UserProfile => ({
         userId: userId || 'user_12345',

@@ -1168,6 +1168,16 @@ export const App: React.FC = () => {
     );
   }
 
+  if (
+    !activeSession.isDemoGuest &&
+    activeSession.isFirebaseUser &&
+    effectiveUserId &&
+    earn.isLiveWalletLoading &&
+    fsService.isNetworkOnline()
+  ) {
+    return <LazyScreenFallback fullScreen />;
+  }
+
   const savedKyc = storage.getUserKycProfile(activeSession.uid);
   const isSuspended = earn.walletState.isSuspended || promote.isSuspended;
   const userInitial = (activeSession.displayName || activeSession.email || 'B')

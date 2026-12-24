@@ -24,6 +24,7 @@ import {
   checkAccountBlockStatusForAuth,
   clearCanonicalSessionMapping,
   isCurrentAccountBlocked,
+  isNetworkOnline,
   resetUserAccountsPermissionCache,
   resolveAccountSuspensionState,
   resolveActiveCanonicalUid,
@@ -671,13 +672,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         void Promise.allSettled([
           getDocFromServer(doc(db, 'users', targetUid)),
           getDocFromServer(doc(db, 'userAccounts', targetUid)),
+          getDocFromServer(doc(db, 'userWallets', targetUid)),
           ...(authUidNow && authUidNow !== targetUid
             ? [
                 getDocFromServer(doc(db, 'users', authUidNow)),
                 getDocFromServer(doc(db, 'userAccounts', authUidNow)),
               ]
             : []),
-        ]).then(([sU, sA, sAU, sAA]) => {
+        ]).then(([sU, sA, sW, sAU, sAA]) => {
           serverBlockRefreshInFlight = false;
           serverBlockRefreshDone = true;
           if (cancelled) return;
@@ -688,6 +690,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (sA.status === 'fulfilled') {
             aFromCache = false;
             aRaw = sA.value.exists() ? (sA.value.data() as Record<string, unknown>) : null;
+          }
+          if (sW.status === 'fulfilled') {
+            wFromCache = false;
+            wRaw = sW.value.exists() ? (sW.value.data() as Record<string, unknown>) : null;
           }
           if (sAU && sAU.status === 'fulfilled') {
             authUFromCache = false;
@@ -701,15 +707,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       };
 
-      if (!blockResolution.isBlocked && allAccDocsFromCache && !serverBlockRefreshDone) {
-        if (!serverBlockTimer && !serverBlockRefreshInFlight) {
-          serverBlockTimer = setTimeout(() => {
-            serverBlockTimer = null;
-            if (!cancelled && !serverBlockRefreshDone) {
-              triggerCanonicalServerBlockVerify();
-            }
-          }, 1000);
+      // Network-first when online: never emit stale cached canonical user before server confirms
+      if (isNetworkOnline() && allAccDocsFromCache && !serverBlockRefreshDone) {
+        if (serverBlockTimer) {
+          clearTimeout(serverBlockTimer);
+          serverBlockTimer = null;
         }
+        triggerCanonicalServerBlockVerify();
+        return;
       } else if (!allAccDocsFromCache && serverBlockTimer) {
         clearTimeout(serverBlockTimer);
         serverBlockTimer = null;

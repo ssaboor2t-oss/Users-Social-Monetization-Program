@@ -22,11 +22,15 @@ import {
   where,
 } from 'firebase/firestore';
 
+export function isNetworkOnline(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine !== false;
+}
+
 async function getDocServerFirst(
   ref: ReturnType<typeof doc>,
   preferServer = true
 ): Promise<DocumentSnapshot<DocumentData>> {
-  if (!preferServer) {
+  if (!preferServer || !isNetworkOnline()) {
     return getDoc(ref);
   }
   try {
@@ -40,7 +44,7 @@ async function getDocsServerFirst<T = DocumentData>(
   q: Query<T>,
   preferServer = true
 ): Promise<QuerySnapshot<T>> {
-  if (!preferServer) {
+  if (!preferServer || !isNetworkOnline()) {
     return getDocs(q);
   }
   try {
@@ -1236,7 +1240,9 @@ export function savePricingCacheToStorage(plans: FsPricingPlan[]): void {
 }
 
 export async function fetchPricingCatalogOnce(forceRefresh = false): Promise<FsPricingPlan[]> {
-  if (!forceRefresh) {
+  const online = isNetworkOnline();
+  // Online startup is strictly live Firestore first; only read localStorage cache when offline
+  if (!online && !forceRefresh) {
     const cached = getPricingCacheFromStorage();
     if (cached) return cached.plans;
   }
@@ -1249,9 +1255,9 @@ export async function fetchPricingCatalogOnce(forceRefresh = false): Promise<FsP
   pricingInFlightPromise = (async () => {
     try {
       const [catalogRes, liveRatesRes, mainSettingsRes] = await Promise.allSettled([
-        getDocs(query(collection(db, path), limit(25))),
-        getDoc(doc(db, 'platformSettings', 'live_rates')),
-        getDoc(doc(db, 'platformSettings', 'main')),
+        getDocsServerFirst(query(collection(db, path), limit(25)), true),
+        getDocServerFirst(doc(db, 'platformSettings', 'live_rates'), true),
+        getDocServerFirst(doc(db, 'platformSettings', 'main'), true),
       ]);
 
       const prevCache = new Map(liveRateSnapshotCache);
@@ -1292,7 +1298,9 @@ export async function fetchPricingCatalogOnce(forceRefresh = false): Promise<FsP
       if (plans.length > 0) {
         savePricingCacheToStorage(plans);
       }
-      return plans.length > 0 ? plans : (getPricingCacheFromStorage()?.plans ?? []);
+      if (plans.length > 0) return plans;
+      // Offline/unreachable fallback only
+      return !isNetworkOnline() ? (getPricingCacheFromStorage()?.plans ?? []) : [];
     } catch (error) {
       if (!isPermissionDeniedError(error)) {
         handleFirestoreError(error, OperationType.LIST, path, false);
@@ -1392,11 +1400,60 @@ function startSharedRateListeners(): void {
     }
   };
 
+  let serverRateRefreshInFlight = false;
+  let serverRateRefreshDone = false;
+
+  const refreshRatesFromServer = () => {
+    if (serverRateRefreshInFlight || serverRateRefreshDone || !isNetworkOnline()) return;
+    serverRateRefreshInFlight = true;
+    void Promise.allSettled([
+      getDocsFromServer(query(collection(db, 'pricingCatalog'), limit(25))),
+      getDocFromServer(doc(db, 'platformSettings', 'main')),
+      getDocFromServer(doc(db, 'platformSettings', 'live_rates')),
+    ]).then(([catRes, mainRes, liveRes]) => {
+      serverRateRefreshInFlight = false;
+      serverRateRefreshDone = true;
+      let changed = false;
+      if (catRes.status === 'fulfilled') {
+        const extracted = extractPlansFromCollectionSnapshot(catRes.value.docs);
+        if (extracted.length > 0) {
+          liveRateSnapshotCache.set('pricingCatalog', extracted);
+          changed = true;
+        }
+      }
+      if (mainRes.status === 'fulfilled') {
+        mainSettingsDoc = mainRes.value.exists()
+          ? { id: mainRes.value.id, data: () => (mainRes.value.data() || {}) as Record<string, unknown> }
+          : null;
+        changed = true;
+      }
+      if (liveRes.status === 'fulfilled') {
+        liveRatesSettingsDoc = liveRes.value.exists()
+          ? { id: liveRes.value.id, data: () => (liveRes.value.data() || {}) as Record<string, unknown> }
+          : null;
+        changed = true;
+      }
+      if (changed) {
+        emitPlatformSettingRates();
+        notifyRateUpdate();
+      } else if (!isNetworkOnline()) {
+        const cached = getPricingCacheFromStorage();
+        if (cached?.plans.length) {
+          liveRateSubscribers.forEach((cb) => cb(cached.plans, { source: 'cache' }));
+        }
+      }
+    });
+  };
+
   liveRateUnsubs = [
     onSnapshot(
       query(collection(db, 'pricingCatalog'), limit(25)),
       { includeMetadataChanges: false },
       (snapshot) => {
+        if (snapshot.metadata.fromCache && isNetworkOnline() && !serverRateRefreshDone) {
+          refreshRatesFromServer();
+          return;
+        }
         const extracted = extractPlansFromCollectionSnapshot(snapshot.docs);
         if (extracted.length > 0) {
           liveRateSnapshotCache.set('pricingCatalog', extracted);
@@ -1410,12 +1467,20 @@ function startSharedRateListeners(): void {
       }
     ),
     subscribeSharedDoc('platformSettings', 'main', (snap) => {
+      if (snap.metadata.fromCache && isNetworkOnline() && !serverRateRefreshDone) {
+        refreshRatesFromServer();
+        return;
+      }
       mainSettingsDoc = snap.exists()
         ? { id: snap.id, data: () => (snap.data() || {}) as Record<string, unknown> }
         : null;
       emitPlatformSettingRates();
     }),
     subscribeSharedDoc('platformSettings', 'live_rates', (snap) => {
+      if (snap.metadata.fromCache && isNetworkOnline() && !serverRateRefreshDone) {
+        refreshRatesFromServer();
+        return;
+      }
       liveRatesSettingsDoc = snap.exists()
         ? { id: snap.id, data: () => (snap.data() || {}) as Record<string, unknown> }
         : null;
@@ -1439,9 +1504,12 @@ function stopSharedRateListeners(): void {
 
 export function observePricingCatalog(onData: PricingCatalogListener): Unsubscribe {
   liveRateSubscribers.add(onData);
-  const cached = getPricingCacheFromStorage();
-  if (cached?.plans.length) {
-    onData(cached.plans, { source: 'cache' });
+  // Offline fallback only: when online, always wait for live Firestore pricing
+  if (!isNetworkOnline()) {
+    const cached = getPricingCacheFromStorage();
+    if (cached?.plans.length) {
+      onData(cached.plans, { source: 'cache' });
+    }
   }
   startSharedRateListeners();
 
@@ -1516,7 +1584,7 @@ function filterAndSortActiveFeedCampaigns(
 }
 
 export async function fetchActiveFeedCampaignsOnce(
-  preferServer = false
+  preferServer = true
 ): Promise<FsActiveFeedCampaign[]> {
   if (!auth.currentUser) {
     await ensureFirebaseAuth().catch(() => null);
@@ -1543,8 +1611,7 @@ export async function fetchActiveFeedCampaignsOnce(
 
 /**
  * Real-time onSnapshot observer for `activeFeedCampaigns`.
- * Automatically waits for Firebase Auth readiness so Earner tasks hydrate immediately and
- * stay synchronized whenever Admin launches, approves, boosts, pauses, or updates campaigns.
+ * Online startup is network-first (suppresses stale cached snapshots until server responds).
  */
 export function observeActiveFeedCampaigns(
   onData: (campaigns: FsActiveFeedCampaign[]) => void
@@ -1552,7 +1619,8 @@ export function observeActiveFeedCampaigns(
   let disposed = false;
   let snapUnsub: Unsubscribe | null = null;
   let authUnsub: Unsubscribe | null = null;
-  let serverEmptyFallbackAttempted = false;
+  let serverFeedVerified = false;
+  let serverFeedInFlight = false;
 
   const attachFeed = () => {
     if (disposed || snapUnsub || !auth.currentUser || isCurrentAccountBlocked()) return;
@@ -1568,20 +1636,33 @@ export function observeActiveFeedCampaigns(
         const items = filterAndSortActiveFeedCampaigns(
           snapshot.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
         );
-        if (snapshot.empty && snapshot.metadata.fromCache && !serverEmptyFallbackAttempted) {
-          serverEmptyFallbackAttempted = true;
-          void getDocsFromServer(q)
-            .then((serverSnap) => {
-              if (disposed) return;
-              const serverItems = filterAndSortActiveFeedCampaigns(
-                serverSnap.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
-              );
-              if (serverItems.length > 0) {
+        // When online, never flash stale cached campaigns before server confirms
+        if (snapshot.metadata.fromCache && isNetworkOnline() && !serverFeedVerified) {
+          if (!serverFeedInFlight) {
+            serverFeedInFlight = true;
+            void getDocsFromServer(q)
+              .then((serverSnap) => {
+                serverFeedInFlight = false;
+                serverFeedVerified = true;
+                if (disposed) return;
+                const serverItems = filterAndSortActiveFeedCampaigns(
+                  serverSnap.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
+                );
                 onData(serverItems);
-              }
-            })
-            .catch(() => {});
+              })
+              .catch(() => {
+                serverFeedInFlight = false;
+                serverFeedVerified = true;
+                if (!disposed) {
+                  // Offline / unreachable fallback
+                  onData(items);
+                }
+              });
+          }
           return;
+        }
+        if (!snapshot.metadata.fromCache) {
+          serverFeedVerified = true;
         }
         onData(items);
       },
@@ -1639,8 +1720,8 @@ export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampai
   try {
     const snaps = await Promise.allSettled(
       queryUids.flatMap((uidKey) => [
-        getDocs(query(collection(db, path), where('ownerUid', '==', uidKey), limit(25))),
-        getDocs(query(collection(db, path), where('userId', '==', uidKey), limit(25))),
+        getDocsServerFirst(query(collection(db, path), where('ownerUid', '==', uidKey), limit(25)), true),
+        getDocsServerFirst(query(collection(db, path), where('userId', '==', uidKey), limit(25)), true),
       ])
     );
     const byId = new Map<string, FsCampaign>();
@@ -2640,9 +2721,10 @@ export async function submitTaskProofAtomic(params: {
   const safeServiceId = (params.serviceId || '').trim().slice(0, 80) || 'yt-views-60s';
   const safeTaskId = (params.taskId || `campaign_${safeCampaignId}`).trim().slice(0, 128);
 
-  // Always prefer the latest live Admin catalog earner rate synced via onSnapshot/cache
+  // Always prefer the latest live Admin catalog earner rate synced via onSnapshot; offline cache only when offline
   const livePlans = mergeLiveRateCollections();
-  const catalogPlans = livePlans.length > 0 ? livePlans : (getPricingCacheFromStorage()?.plans ?? []);
+  const catalogPlans =
+    livePlans.length > 0 ? livePlans : (!isNetworkOnline() ? (getPricingCacheFromStorage()?.plans ?? []) : []);
   const svcLower = safeServiceId.toLowerCase();
   const isComboId = (id: string) =>
     id === 'yt-combo' || id === 'tt-combo' || id === 'ig-combo' || id === 'fb-combo';
@@ -3015,6 +3097,55 @@ export function observeUserWallet(
       (emailLower && emailLower !== ownerUid ? 1 : 0) +
       (authUid && authUid !== ownerUid ? 2 : 0);
 
+    const refreshWalletsFromServer = () => {
+      if (serverEmptyWalletInFlight || walletObserverDisposed) return;
+      serverEmptyWalletInFlight = true;
+      void Promise.allSettled([
+        getDocFromServer(doc(db, 'userWallets', ownerUid)),
+        getDocFromServer(doc(db, 'wallets', ownerUid)),
+        ...(emailLower && emailLower !== ownerUid
+          ? [getDocFromServer(doc(db, 'wallets', emailLower))]
+          : []),
+        ...(authUid && authUid !== ownerUid
+          ? [
+              getDocFromServer(doc(db, 'userWallets', authUid)),
+              getDocFromServer(doc(db, 'wallets', authUid)),
+            ]
+          : []),
+      ]).then((results) => {
+        serverEmptyWalletInFlight = false;
+        serverEmptyWalletVerified = true;
+        if (walletObserverDisposed) return;
+        let idx = 0;
+        const pRes = results[idx++];
+        const lRes = results[idx++];
+        const elRes = emailLower && emailLower !== ownerUid ? results[idx++] : null;
+        const apRes = authUid && authUid !== ownerUid ? results[idx++] : null;
+        const alRes = authUid && authUid !== ownerUid ? results[idx++] : null;
+        if (pRes && pRes.status === 'fulfilled') {
+          primaryFromCache = false;
+          primaryRaw = pRes.value.exists() ? (pRes.value.data() as Record<string, unknown>) : null;
+        }
+        if (lRes && lRes.status === 'fulfilled') {
+          legacyFromCache = false;
+          legacyRaw = lRes.value.exists() ? (lRes.value.data() as Record<string, unknown>) : null;
+        }
+        if (elRes && elRes.status === 'fulfilled') {
+          emailLegacyFromCache = false;
+          emailLegacyRaw = elRes.value.exists() ? (elRes.value.data() as Record<string, unknown>) : null;
+        }
+        if (apRes && apRes.status === 'fulfilled') {
+          authPrimaryFromCache = false;
+          authPrimaryRaw = apRes.value.exists() ? (apRes.value.data() as Record<string, unknown>) : null;
+        }
+        if (alRes && alRes.status === 'fulfilled') {
+          authLegacyFromCache = false;
+          authLegacyRaw = alRes.value.exists() ? (alRes.value.data() as Record<string, unknown>) : null;
+        }
+        emitMerged();
+      });
+    };
+
     const emitMerged = () => {
       if (walletObserverDisposed) return;
       const safePrimary = docMatchesExpectedEmail(primaryRaw, emailLower) ? primaryRaw : null;
@@ -3022,6 +3153,22 @@ export function observeUserWallet(
       const safeLegacy = docMatchesExpectedEmail(legacyRaw, emailLower) ? legacyRaw : null;
       const safeAuthLegacy = docMatchesExpectedEmail(authLegacyRaw, emailLower) ? authLegacyRaw : null;
       const safeEmailLegacy = docMatchesExpectedEmail(emailLegacyRaw, emailLower) ? emailLegacyRaw : null;
+
+      const walletCacheFlags = [
+        { has: Boolean(safePrimary), fromCache: primaryFromCache },
+        { has: Boolean(safeAuthPrimary), fromCache: authPrimaryFromCache },
+        { has: Boolean(safeLegacy), fromCache: legacyFromCache },
+        { has: Boolean(safeAuthLegacy), fromCache: authLegacyFromCache },
+        { has: Boolean(safeEmailLegacy), fromCache: emailLegacyFromCache },
+      ].filter((x) => x.has);
+      const allWalletSourcesFromCache =
+        walletCacheFlags.length > 0 && walletCacheFlags.every((x) => x.fromCache);
+
+      // Network-first on online startup: never flash stale cached balance/lock/voucher before live server responds
+      if (allWalletSourcesFromCache && isNetworkOnline() && !serverEmptyWalletVerified) {
+        refreshWalletsFromServer();
+        return;
+      }
 
       const baseRaw = safePrimary || safeAuthPrimary || safeLegacy || safeAuthLegacy || safeEmailLegacy;
       if (!baseRaw) {
@@ -3032,41 +3179,8 @@ export function observeUserWallet(
             emailLegacyFromCache ||
             authPrimaryFromCache ||
             authLegacyFromCache;
-          if (anyFromCache && !serverEmptyWalletVerified) {
-            if (!serverEmptyWalletInFlight) {
-              serverEmptyWalletInFlight = true;
-              void Promise.allSettled([
-                getDocFromServer(doc(db, 'userWallets', ownerUid)),
-                getDocFromServer(doc(db, 'wallets', ownerUid)),
-                ...(authUid && authUid !== ownerUid
-                  ? [
-                      getDocFromServer(doc(db, 'userWallets', authUid)),
-                      getDocFromServer(doc(db, 'wallets', authUid)),
-                    ]
-                  : []),
-              ]).then(([pRes, lRes, apRes, alRes]) => {
-                serverEmptyWalletInFlight = false;
-                serverEmptyWalletVerified = true;
-                if (walletObserverDisposed) return;
-                if (pRes.status === 'fulfilled') {
-                  primaryFromCache = false;
-                  primaryRaw = pRes.value.exists() ? (pRes.value.data() as Record<string, unknown>) : null;
-                }
-                if (lRes.status === 'fulfilled') {
-                  legacyFromCache = false;
-                  legacyRaw = lRes.value.exists() ? (lRes.value.data() as Record<string, unknown>) : null;
-                }
-                if (apRes && apRes.status === 'fulfilled') {
-                  authPrimaryFromCache = false;
-                  authPrimaryRaw = apRes.value.exists() ? (apRes.value.data() as Record<string, unknown>) : null;
-                }
-                if (alRes && alRes.status === 'fulfilled') {
-                  authLegacyFromCache = false;
-                  authLegacyRaw = alRes.value.exists() ? (alRes.value.data() as Record<string, unknown>) : null;
-                }
-                emitMerged();
-              });
-            }
+          if (anyFromCache && isNetworkOnline() && !serverEmptyWalletVerified) {
+            refreshWalletsFromServer();
             return;
           }
           onData(null);
@@ -5439,7 +5553,6 @@ export function observeUserAccount(
     let authUserFromCache = false;
     let serverBlockVerifyInFlight = false;
     let serverBlockVerifyDone = false;
-    let serverUnblockVerifyTimer: ReturnType<typeof setTimeout> | null = null;
     let accountObserverDisposed = false;
     let adminRoleRaw: Record<string, unknown> | null = null;
     let authAdminRoleRaw: Record<string, unknown> | null = null;
@@ -5521,39 +5634,12 @@ export function observeUserAccount(
         { doc: safeAuthAcc, fromCache: authAccFromCache },
       ].filter((p) => Boolean(p.doc));
 
-      const hasServerBlockingDoc = docPairs.some((p) => {
-        if (p.fromCache) return false;
-        const sig = getDocBlockSignal(p.doc);
-        return sig.explicitBlocked || sig.legacySuspendedOnly;
-      });
       const allSourcesFromCache = docPairs.length > 0 && docPairs.every((p) => p.fromCache);
 
-      // Prevent stale persistent cache (`fromCache: true`) from falsely kicking out an Admin-unblocked user,
-      // but NEVER delay if any live server doc already reports blocked!
-      if (
-        blockResolution.isBlocked &&
-        !hasServerBlockingDoc &&
-        allSourcesFromCache &&
-        !serverBlockVerifyDone
-      ) {
+      // Network-first when online: never flash stale cached account balance/lock/block/settings before server confirms
+      if (allSourcesFromCache && isNetworkOnline() && !serverBlockVerifyDone) {
         refreshAllPrimaryFromServer();
         return;
-      }
-
-      // Conversely, if cache says NOT blocked on resume and no server snapshot has arrived within 1.2s,
-      // do one server verification so an offline/cached Android APK cannot bypass a fresh Admin block.
-      if (!blockResolution.isBlocked && allSourcesFromCache && !serverBlockVerifyDone) {
-        if (!serverUnblockVerifyTimer && !serverBlockVerifyInFlight) {
-          serverUnblockVerifyTimer = setTimeout(() => {
-            serverUnblockVerifyTimer = null;
-            if (!accountObserverDisposed && !serverBlockVerifyDone) {
-              refreshAllPrimaryFromServer();
-            }
-          }, 1200);
-        }
-      } else if (!allSourcesFromCache && serverUnblockVerifyTimer) {
-        clearTimeout(serverUnblockVerifyTimer);
-        serverUnblockVerifyTimer = null;
       }
 
       const resolvedEmail = safeStr(
@@ -5795,10 +5881,6 @@ export function observeUserAccount(
 
     return () => {
       accountObserverDisposed = true;
-      if (serverUnblockVerifyTimer) {
-        clearTimeout(serverUnblockVerifyTimer);
-        serverUnblockVerifyTimer = null;
-      }
       unsubs.forEach((u) => u());
     };
   });
@@ -7217,7 +7299,7 @@ function saveReleaseLinksCacheToStorage(data: ReleaseLinksConfig) {
 export async function fetchPlatformReleaseLinksOnce(
   forceRefresh = false
 ): Promise<ReleaseLinksConfig> {
-  if (!forceRefresh) {
+  if (!isNetworkOnline() && !forceRefresh) {
     const cached = getReleaseLinksCacheFromStorage();
     if (cached) return cached;
   }
@@ -7229,7 +7311,7 @@ export async function fetchPlatformReleaseLinksOnce(
   releaseLinksInFlightPromise = (async () => {
     try {
       const docRef = doc(db, 'platformConfig', 'release_links');
-      const snap = await getDoc(docRef);
+      const snap = await getDocServerFirst(docRef, true);
       if (!snap.exists()) {
         saveReleaseLinksCacheToStorage(DEFAULT_RELEASE_LINKS);
         return DEFAULT_RELEASE_LINKS;
@@ -7290,11 +7372,22 @@ export function observePlatformReleaseLinks(
   onData: (links: ReleaseLinksConfig) => void
 ): Unsubscribe {
   let active = true;
+  let serverReleaseVerified = false;
   const unsub = subscribeSharedDoc(
     'platformConfig',
     'release_links',
     (snap) => {
       if (!active) return;
+      if (snap.metadata.fromCache && isNetworkOnline() && !serverReleaseVerified) {
+        serverReleaseVerified = true;
+        void fetchPlatformReleaseLinksOnce(true).then((fresh) => {
+          if (active) onData(fresh);
+        });
+        return;
+      }
+      if (!snap.metadata.fromCache) {
+        serverReleaseVerified = true;
+      }
       if (!snap.exists()) {
         onData(DEFAULT_RELEASE_LINKS);
         return;
@@ -7426,7 +7519,40 @@ function normalizeStringList(raw: unknown): string[] {
   return [];
 }
 
+const PLATFORM_SETTINGS_CACHE_KEY = 'boss_social_platform_settings_cache_v1';
+
 let cachedPlatformMainSettings: PlatformMainSettings = DEFAULT_PLATFORM_MAIN_SETTINGS;
+
+function getOfflinePlatformMainSettingsCache(): PlatformMainSettings | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(PLATFORM_SETTINGS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { data?: PlatformMainSettings } | PlatformMainSettings;
+    const candidate =
+      parsed && typeof parsed === 'object' && 'data' in parsed && parsed.data
+        ? parsed.data
+        : (parsed as PlatformMainSettings);
+    if (!candidate || typeof candidate !== 'object' || !candidate.featureFlags) {
+      return null;
+    }
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+
+function savePlatformMainSettingsCache(settings: PlatformMainSettings): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(
+      PLATFORM_SETTINGS_CACHE_KEY,
+      JSON.stringify({ data: settings, timestamp: Date.now() })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function getCachedPlatformMainSettings(): PlatformMainSettings {
   return cachedPlatformMainSettings;
@@ -7972,23 +8098,77 @@ export function observePlatformMainSettings(
     };
 
     cachedPlatformMainSettings = mergedSettings;
+    savePlatformMainSettingsCache(mergedSettings);
     onData(mergedSettings);
   };
 
   let hasEmitted = false;
+  let serverSettingsVerified = false;
+  let serverSettingsInFlight = false;
+  let disposed = false;
+
+  const refreshSettingsFromServer = () => {
+    if (serverSettingsInFlight || serverSettingsVerified || disposed) return;
+    serverSettingsInFlight = true;
+    void Promise.allSettled([
+      getDocFromServer(doc(db, 'platformSettings', 'main')),
+      getDocFromServer(doc(db, 'platformSettings', 'live_rates')),
+    ]).then(([mainRes, liveRes]) => {
+      serverSettingsInFlight = false;
+      serverSettingsVerified = true;
+      if (disposed) return;
+      const anyFulfilled = mainRes.status === 'fulfilled' || liveRes.status === 'fulfilled';
+      if (mainRes.status === 'fulfilled') {
+        mainData = mainRes.value.exists() ? (mainRes.value.data() as Record<string, unknown>) : {};
+      }
+      if (liveRes.status === 'fulfilled') {
+        liveRatesData = liveRes.value.exists() ? (liveRes.value.data() as Record<string, unknown>) : {};
+      }
+      if (anyFulfilled) {
+        hasEmitted = true;
+        emitMerged();
+      } else if (!hasEmitted) {
+        hasEmitted = true;
+        const offlineCached = getOfflinePlatformMainSettingsCache();
+        if (offlineCached) {
+          cachedPlatformMainSettings = offlineCached;
+          onData(offlineCached);
+        } else {
+          onData(DEFAULT_PLATFORM_MAIN_SETTINGS);
+        }
+      }
+    });
+  };
+
+  // Offline fallback only
+  if (!isNetworkOnline()) {
+    const offlineCached = getOfflinePlatformMainSettingsCache();
+    if (offlineCached) {
+      hasEmitted = true;
+      cachedPlatformMainSettings = offlineCached;
+      onData(offlineCached);
+    }
+  }
+
   const unsubMain = subscribeSharedDoc(
     'platformSettings',
     'main',
     (snap) => {
+      if (disposed) return;
+      if (snap.metadata.fromCache && isNetworkOnline() && !serverSettingsVerified) {
+        refreshSettingsFromServer();
+        return;
+      }
+      if (!snap.metadata.fromCache) serverSettingsVerified = true;
       mainData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
       hasEmitted = true;
       emitMerged();
     },
     () => {
-      if (!hasEmitted) {
-        hasEmitted = true;
-        onData(DEFAULT_PLATFORM_MAIN_SETTINGS);
-      }
+      if (disposed || hasEmitted) return;
+      hasEmitted = true;
+      const offlineCached = !isNetworkOnline() ? getOfflinePlatformMainSettingsCache() : null;
+      onData(offlineCached ?? DEFAULT_PLATFORM_MAIN_SETTINGS);
     }
   );
 
@@ -7996,6 +8176,12 @@ export function observePlatformMainSettings(
     'platformSettings',
     'live_rates',
     (snap) => {
+      if (disposed) return;
+      if (snap.metadata.fromCache && isNetworkOnline() && !serverSettingsVerified) {
+        refreshSettingsFromServer();
+        return;
+      }
+      if (!snap.metadata.fromCache) serverSettingsVerified = true;
       liveRatesData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
       emitMerged();
     },
@@ -8005,6 +8191,7 @@ export function observePlatformMainSettings(
   );
 
   return () => {
+    disposed = true;
     unsubMain();
     unsubRates();
   };
