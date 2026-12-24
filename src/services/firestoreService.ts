@@ -239,6 +239,36 @@ export function getWithdrawUnlockUpdateMs(raw?: Record<string, unknown> | null):
   return getTrustedBalanceUpdateMs(raw) || parseDocUpdatedMs(raw);
 }
 
+function getAdminSyncDocMs(raw?: Record<string, unknown> | null): number {
+  if (!raw) return 0;
+  return Math.max(
+    0,
+    parseAnyTimestampMs(
+      raw.adminUpdatedAt ?? raw.lastAdminActionAt ?? raw.adminAdjustedAt
+    ),
+    parseDocUpdatedMs(raw)
+  );
+}
+
+function pickNewestDocWithField(
+  docs: Array<Record<string, unknown> | null | undefined>,
+  fieldNames: string[]
+): Record<string, unknown> | null {
+  let bestDoc: Record<string, unknown> | null = null;
+  let bestMs = -1;
+  for (const d of docs) {
+    if (!d) continue;
+    const hasField = fieldNames.some((k) => d[k] !== undefined && d[k] !== null);
+    if (!hasField) continue;
+    const ms = getAdminSyncDocMs(d);
+    if (bestDoc === null || ms > bestMs) {
+      bestDoc = d;
+      bestMs = ms;
+    }
+  }
+  return bestDoc;
+}
+
 /**
  * Returns a reliable balance/unlock modification timestamp for a user/wallet doc.
  * Filters out profile-only docs (no balance fields), freshly auto-created 0-balance docs,
@@ -3187,21 +3217,28 @@ export function observeUserWallet(
         }
         return;
       }
+      const walletDocsList = [safePrimary, safeAuthPrimary, safeLegacy, safeEmailLegacy, safeAuthLegacy];
       const raw = safePrimary || safeAuthPrimary || baseRaw;
-      const countsRaw = (raw.dailyTaskCounts || {}) as Record<string, unknown>;
+      const dailySource =
+        pickNewestDocWithField(walletDocsList, ['todayCompletedTasks', 'dailyTaskCounts', 'todayLastActiveDate']) || raw;
+      const countsRaw = (dailySource.dailyTaskCounts || {}) as Record<string, unknown>;
       const dailyTaskCounts: Record<string, number> = {};
       Object.entries(countsRaw).forEach(([k, v]) => {
         dailyTaskCounts[k] = safeNum(v, 0);
       });
       let todayCompletedTotal = 0;
-      if (raw.todayCompletedTasks && typeof raw.todayCompletedTasks === 'object' && !Array.isArray(raw.todayCompletedTasks)) {
-        Object.entries(raw.todayCompletedTasks as Record<string, unknown>).forEach(([k, v]) => {
+      if (
+        dailySource.todayCompletedTasks &&
+        typeof dailySource.todayCompletedTasks === 'object' &&
+        !Array.isArray(dailySource.todayCompletedTasks)
+      ) {
+        Object.entries(dailySource.todayCompletedTasks as Record<string, unknown>).forEach(([k, v]) => {
           const n = Math.max(0, Math.floor(safeNum(v, 0)));
           dailyTaskCounts[k] = n;
           todayCompletedTotal += n;
         });
       } else {
-        todayCompletedTotal = safeNum(raw.todayCompletedTasks, 0);
+        todayCompletedTotal = safeNum(dailySource.todayCompletedTasks, 0);
       }
 
       const {
@@ -3217,7 +3254,7 @@ export function observeUserWallet(
         safeEmailLegacy,
       ]);
 
-      const walletFlagCandidates = [safePrimary, safeAuthPrimary, safeLegacy, safeEmailLegacy, safeAuthLegacy]
+      const walletFlagCandidates = walletDocsList
         .map((d) => ({
           flag: evaluateWithdrawUnlockFromDoc(d),
           ts: getWithdrawUnlockUpdateMs(d),
@@ -3238,6 +3275,45 @@ export function observeUserWallet(
           else if (walletFlagCandidates.some((x) => x.flag === true)) resolvedUnlock = true;
         }
       }
+
+      const goldenSource =
+        pickNewestDocWithField(walletDocsList, [
+          'goldenCardTier',
+          'goldenCardDiscountPct',
+          'goldenCardDiscountPercent',
+          'goldenCardShoppingLimitPKR',
+          'goldenCardUsedShoppingPKR',
+        ]) || raw;
+      const refSource =
+        pickNewestDocWithField(walletDocsList, [
+          'referredUsersCount',
+          'referredBuyersCount',
+          'totalReferralsCount',
+          'activeReferees',
+          'activeReferralsCount',
+          'qualifiedReferralsCount',
+        ]) || raw;
+      const penaltySource =
+        pickNewestDocWithField(walletDocsList, [
+          'unfollowPenaltyCount',
+          'penaltyFinesPKR',
+          'totalFinesDeductedPKR',
+        ]) || raw;
+      const statsSource =
+        pickNewestDocWithField(walletDocsList, [
+          'totalEarnedPKR',
+          'approvedTasksCount',
+          'rejectedTasksCount',
+          'promo10kBonusClaimed',
+        ]) || raw;
+      const voucherSource =
+        pickNewestDocWithField(walletDocsList, ['returnVoucherBalancePKR']) || raw;
+      const depositSource =
+        pickNewestDocWithField(walletDocsList, [
+          'depositedBalancePKR',
+          'depositBalancePKR',
+          'verifiedDepositBalancePKR',
+        ]) || raw;
 
       onData({
         id: ownerUid,
@@ -3268,47 +3344,47 @@ export function observeUserWallet(
               );
           return Math.max(0, primaryOrFallback);
         })(),
-        totalEarnedPKR: Math.max(
-          0,
-          safeNum(safePrimary?.totalEarnedPKR, 0),
-          safeNum(safeLegacy?.totalEarnedPKR, 0),
-          safeNum(safeEmailLegacy?.totalEarnedPKR, 0)
-        ),
-        approvedTasksCount: Math.max(
-          0,
-          safeNum(primaryRaw?.approvedTasksCount, 0),
-          safeNum(legacyRaw?.approvedTasksCount, 0)
-        ),
+        totalEarnedPKR: Math.max(0, safeNum(statsSource.totalEarnedPKR, 0)),
+        approvedTasksCount: Math.max(0, safeNum(statsSource.approvedTasksCount, 0)),
         pendingTasksCount: safeNum(primaryRaw ? primaryRaw.pendingTasksCount : raw.pendingTasksCount, 0),
-        rejectedTasksCount: safeNum(raw.rejectedTasksCount, 0),
+        rejectedTasksCount: safeNum(statsSource.rejectedTasksCount, 0),
         todayCompletedTasks: todayCompletedTotal,
-        todayLastActiveDate: safeStr(raw.todayLastActiveDate),
-        totalReferralsCount: safeNum(raw.totalReferralsCount, 0),
-        activeReferees: safeNum(raw.activeReferees ?? raw.activeReferralsCount, 0),
+        todayLastActiveDate: safeStr(dailySource.todayLastActiveDate),
+        totalReferralsCount: safeNum(refSource.totalReferralsCount, 0),
+        activeReferees: safeNum(refSource.activeReferees ?? refSource.activeReferralsCount, 0),
         referralBonusEarnedPKR: safeNum(raw.referralBonusEarnedPKR, 0),
         referralCommissionPKR: safeNum(raw.referralCommissionPKR ?? raw.referralCommissionEarnedPKR, 0),
         dailyTaskCounts,
-        unfollowPenaltyCount: safeNum(raw.unfollowPenaltyCount, 0),
-        penaltyFinesPKR: safeNum(raw.penaltyFinesPKR, 0),
-        totalFinesDeductedPKR: safeNum(raw.totalFinesDeductedPKR, 0),
+        unfollowPenaltyCount: safeNum(penaltySource.unfollowPenaltyCount, 0),
+        penaltyFinesPKR: safeNum(penaltySource.penaltyFinesPKR, 0),
+        totalFinesDeductedPKR: safeNum(penaltySource.totalFinesDeductedPKR, 0),
         hasPurchasedMin200Package: resolvedUnlock === true,
         withdrawUnlocked: resolvedUnlock,
         unlockUpdatedMs,
         depositedBalancePKR:
-          safeNum(
-            raw.depositedBalancePKR ?? raw.depositBalancePKR ?? raw.verifiedDepositBalancePKR,
-            0
-          ) || undefined,
+          depositSource.depositedBalancePKR !== undefined ||
+          depositSource.depositBalancePKR !== undefined ||
+          depositSource.verifiedDepositBalancePKR !== undefined
+            ? Math.max(
+                0,
+                safeNum(
+                  depositSource.depositedBalancePKR ??
+                    depositSource.depositBalancePKR ??
+                    depositSource.verifiedDepositBalancePKR,
+                  0
+                )
+              )
+            : undefined,
         referredUsersCount: Math.max(
           0,
-          Math.floor(safeNum(raw.referredUsersCount, safeNum(raw.totalReferralsCount, 0)))
+          Math.floor(safeNum(refSource.referredUsersCount, safeNum(refSource.totalReferralsCount, 0)))
         ),
         referredBuyersCount: Math.max(
           0,
-          Math.floor(safeNum(raw.referredBuyersCount, safeNum(raw.qualifiedReferralsCount, 0)))
+          Math.floor(safeNum(refSource.referredBuyersCount, safeNum(refSource.qualifiedReferralsCount, 0)))
         ),
         goldenCardTier: (() => {
-          const t = safeStr(raw.goldenCardTier).toUpperCase();
+          const t = safeStr(goldenSource.goldenCardTier).toUpperCase();
           return t === 'VIP_GOLD_8' || t === 'TIER_8'
             ? 'VIP_GOLD_8'
             : t === 'GOLD_5' || t === 'TIER_5'
@@ -3317,17 +3393,15 @@ export function observeUserWallet(
         })(),
         goldenCardDiscountPct: Math.max(
           0,
-          Math.min(100, safeNum(raw.goldenCardDiscountPct ?? raw.goldenCardDiscountPercent, 0))
+          Math.min(
+            100,
+            safeNum(goldenSource.goldenCardDiscountPct ?? goldenSource.goldenCardDiscountPercent, 0)
+          )
         ),
-        goldenCardShoppingLimitPKR: Math.max(0, safeNum(raw.goldenCardShoppingLimitPKR, 0)),
-        goldenCardUsedShoppingPKR: Math.max(0, safeNum(raw.goldenCardUsedShoppingPKR, 0)),
-        returnVoucherBalancePKR: Math.max(
-          0,
-          safeNum(safePrimary?.returnVoucherBalancePKR, 0),
-          safeNum(safeLegacy?.returnVoucherBalancePKR, 0),
-          safeNum(safeEmailLegacy?.returnVoucherBalancePKR, 0)
-        ),
-        promo10kBonusClaimed: Boolean(raw.promo10kBonusClaimed),
+        goldenCardShoppingLimitPKR: Math.max(0, safeNum(goldenSource.goldenCardShoppingLimitPKR, 0)),
+        goldenCardUsedShoppingPKR: Math.max(0, safeNum(goldenSource.goldenCardUsedShoppingPKR, 0)),
+        returnVoucherBalancePKR: Math.max(0, safeNum(voucherSource.returnVoucherBalancePKR, 0)),
+        promo10kBonusClaimed: Boolean(statsSource.promo10kBonusClaimed),
       });
     };
 
@@ -5670,32 +5744,39 @@ export function observeUserAccount(
         [primary.name, secondary.name, auth.currentUser?.displayName],
         resolvedEmail
       );
-      const freeEnabled =
-        Boolean(safeUser?.freeMonetizationEnabled) ||
-        Boolean(safeAcc?.freeMonetizationEnabled) ||
-        Boolean(safeAuthUser?.freeMonetizationEnabled) ||
-        Boolean(safeAuthAcc?.freeMonetizationEnabled);
+      const accDocsList = [safeUser, safeAcc, safeAuthUser, safeAuthAcc];
+      const freeCandidates = accDocsList
+        .filter((d): d is Record<string, unknown> => Boolean(d) && typeof d?.freeMonetizationEnabled === 'boolean')
+        .map((d) => ({ val: Boolean(d.freeMonetizationEnabled), ts: getAdminSyncDocMs(d) }));
+      let freeEnabled = false;
+      if (freeCandidates.length > 0) {
+        const maxFreeTs = Math.max(...freeCandidates.map((c) => c.ts));
+        const newestFreeCohort =
+          maxFreeTs > 0 ? freeCandidates.filter((c) => c.ts >= maxFreeTs - 800) : freeCandidates;
+        // On tie, honor explicit Admin disable (`false`) so unchecking always takes effect
+        freeEnabled = newestFreeCohort.some((c) => c.val === false)
+          ? false
+          : newestFreeCohort.some((c) => c.val === true);
+      }
+      const freeLimitDoc = pickNewestDocWithField(accDocsList, ['freePackageLimit']);
       const rawLimit =
-        typeof safeUser?.freePackageLimit === 'number'
-          ? safeUser.freePackageLimit
-          : typeof safeAcc?.freePackageLimit === 'number'
-            ? safeAcc.freePackageLimit
-            : typeof safeAuthUser?.freePackageLimit === 'number'
-              ? safeAuthUser.freePackageLimit
-              : typeof safeAuthAcc?.freePackageLimit === 'number'
-                ? safeAuthAcc.freePackageLimit
-                : undefined;
-      const resolvedRole = pickHighestAuthorityRole(
+        freeLimitDoc && typeof freeLimitDoc.freePackageLimit === 'number'
+          ? freeLimitDoc.freePackageLimit
+          : undefined;
+      const roleDoc = pickNewestDocWithField(accDocsList, ['role']);
+      const activeAdminRole = pickHighestAuthorityRole(
         readActiveAdminRoleDoc(adminRoleRaw),
         readActiveAdminRoleDoc(authAdminRoleRaw),
-        readActiveAdminRoleDoc(emailAdminRoleRaw),
-        safeStr(safeUser?.role),
-        safeStr(safeAcc?.role),
-        safeStr(safeAuthUser?.role),
-        safeStr(safeAuthAcc?.role),
-        safeUser?.isOwner === true || safeAcc?.isOwner === true ? 'owner' : undefined,
-        safeUser?.isAdmin === true || safeAcc?.isAdmin === true ? 'admin' : undefined
+        readActiveAdminRoleDoc(emailAdminRoleRaw)
       );
+      const resolvedRole =
+        activeAdminRole !== 'user'
+          ? activeAdminRole
+          : pickHighestAuthorityRole(
+              safeStr(roleDoc?.role),
+              safeUser?.isOwner === true || safeAcc?.isOwner === true ? 'owner' : undefined,
+              safeUser?.isAdmin === true || safeAcc?.isAdmin === true ? 'admin' : undefined
+            );
       const {
         balancePKR: resolvedBalancePKR,
         updatedMs: balanceUpdatedMs,

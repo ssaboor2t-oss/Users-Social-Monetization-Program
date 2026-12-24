@@ -469,6 +469,8 @@ service cloud.firestore {
         && noSelfFieldIncrease('returnVoucherBalancePKR')
         && noSelfFieldIncrease('pendingBalancePKR')
         && noSelfFieldIncrease('depositedBalancePKR')
+        && noSelfFieldIncrease('depositBalancePKR')
+        && noSelfFieldIncrease('verifiedDepositBalancePKR')
         && noSelfFieldChange('totalEarnedPKR')
         && noSelfFieldChange('referralBonusEarnedPKR')
         && noSelfFieldChange('referralCommissionPKR')
@@ -509,16 +511,44 @@ service cloud.firestore {
         'blockReason',
         'suspendReason',
         'banReason',
+        'freeMonetizationEnabled',
+        'freePackageLimit',
+        'withdrawUnlocked',
+        'isWithdrawUnlocked',
+        'trackAUnlocked',
         'goldenCardTier',
         'goldenCardDiscountPct',
+        'goldenCardDiscountPercent',
         'goldenCardShoppingLimitPKR',
         'goldenCardUsedShoppingPKR',
         'hasPurchasedMin200Package',
+        'depositBalancePKR',
+        'verifiedDepositBalancePKR',
+        'penaltyFinesPKR',
+        'totalFinesDeductedPKR',
+        'unfollowPenaltyCount',
+        'approvedTasksCount',
+        'rejectedTasksCount',
+        'totalReferralsCount',
+        'qualifiedReferralsCount',
+        'activeReferees',
+        'activeReferralsCount',
         'referredUsersCount',
         'referredBuyersCount',
         'referralEarningsPKR',
         'totalEarnedPKR',
-        'bonusUnlocked'
+        'promo10kBonusClaimed',
+        'bonusUnlocked',
+        'adminUpdatedAt',
+        'adminAdjustedAt',
+        'lastAdminActionAt',
+        'lastBalanceUpdateAt',
+        'balanceUpdatedAt',
+        'walletUpdatedAt',
+        'unlockUpdatedAt',
+        'unlockUpdatedMs',
+        'withdrawLockedAt',
+        'withdrawUnlockedAt'
       ])
       && emailFieldUnchangedOrInitial('email')
       && emailFieldUnchangedOrInitial('userEmail')
@@ -532,6 +562,8 @@ service cloud.firestore {
         && request.resource.data.get('balancePkr', 0) == 0
         && request.resource.data.get('availableBalance', 0) == 0
         && request.resource.data.get('currentBalance', 0) == 0
+        && request.resource.data.get('depositBalancePKR', 0) == 0
+        && request.resource.data.get('verifiedDepositBalancePKR', 0) == 0
         && request.resource.data.get('referralBonusEarnedPKR', 0) == 0
         && request.resource.data.get('referralCommissionPKR', 0) == 0
         && request.resource.data.get('referralCommissionEarnedPKR', 0) == 0;
@@ -546,11 +578,28 @@ service cloud.firestore {
         && request.resource.data.get('isSuperAdmin', false) == false
         && request.resource.data.get('superAdmin', false) == false
         && request.resource.data.get('isVerifiedAdmin', false) == false
+        && request.resource.data.get('freeMonetizationEnabled', false) == false
+        && request.resource.data.get('withdrawUnlocked', false) == false
+        && request.resource.data.get('isWithdrawUnlocked', false) == false
+        && request.resource.data.get('trackAUnlocked', false) == false
         && request.resource.data.get('goldenCardTier', 'NONE') in ['NONE', '']
         && request.resource.data.get('goldenCardDiscountPct', 0) == 0
+        && request.resource.data.get('goldenCardDiscountPercent', 0) == 0
         && request.resource.data.get('goldenCardShoppingLimitPKR', 0) == 0
         && request.resource.data.get('goldenCardUsedShoppingPKR', 0) == 0
-        && request.resource.data.get('hasPurchasedMin200Package', false) == false;
+        && request.resource.data.get('hasPurchasedMin200Package', false) == false
+        && request.resource.data.get('approvedTasksCount', 0) == 0
+        && request.resource.data.get('rejectedTasksCount', 0) == 0
+        && request.resource.data.get('totalReferralsCount', 0) == 0
+        && request.resource.data.get('qualifiedReferralsCount', 0) == 0
+        && request.resource.data.get('activeReferees', 0) == 0
+        && request.resource.data.get('activeReferralsCount', 0) == 0
+        && request.resource.data.get('referredUsersCount', 0) == 0
+        && request.resource.data.get('referredBuyersCount', 0) == 0
+        && request.resource.data.get('penaltyFinesPKR', 0) == 0
+        && request.resource.data.get('totalFinesDeductedPKR', 0) == 0
+        && request.resource.data.get('unfollowPenaltyCount', 0) == 0
+        && request.resource.data.get('promo10kBonusClaimed', false) == false;
     }
 
     function withinAutoDelta(newVal, oldVal, maxDelta) {

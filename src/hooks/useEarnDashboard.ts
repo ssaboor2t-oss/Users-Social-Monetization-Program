@@ -1763,12 +1763,19 @@ export function useEarnDashboard(params: {
           // NOTE: Never trigger Firestore writes inside an onSnapshot callback (UI handles day rollover
           // locally and actual task completion persists daily counts in verifyAndCompleteTask).
           setWalletState((current) => {
-            const nextTotalInvited = Math.max(fsWallet.totalReferralsCount, current.referralStatus.totalInvited);
+            const liveInvitedFriendsCount = current.referralStatus.invitedFriends.length;
+            const liveQualifiedFriendsCount = current.referralStatus.invitedFriends.filter(
+              (f) => f.status === 'qualified'
+            ).length;
+            const nextTotalInvited = Math.max(
+              fsWallet.totalReferralsCount,
+              fsWallet.referredUsersCount,
+              liveInvitedFriendsCount
+            );
             const nextQualifiedBuyers = Math.max(
               fsWallet.referredBuyersCount,
               fsWallet.activeReferees,
-              current.referralStatus.qualifiedReferees,
-              current.referralStatus.invitedFriends.filter((f) => f.status === 'qualified').length
+              liveQualifiedFriendsCount
             );
             if (nextTotalInvited >= 20 && nextQualifiedBuyers >= 3) {
               organicReferralUnlockRef.current = true;
@@ -1790,11 +1797,8 @@ export function useEarnDashboard(params: {
               depositedBalancePKR: fsWallet.depositedBalancePKR,
               todayCompletedTasks: isNewDay ? 0 : fsWallet.todayCompletedTasks,
               todayLastActiveDate: fsWallet.todayLastActiveDate || todayDate,
-              dailyTaskCounts: isNewDay
-                ? {}
-                : Object.keys(mappedCounts).length > 0
-                  ? mappedCounts
-                  : current.dailyTaskCounts,
+              dailyTaskCounts:
+                isNewDay || fsWallet.todayCompletedTasks === 0 ? {} : mappedCounts,
               unfollowPenaltyCount: fsWallet.unfollowPenaltyCount,
               totalFinesDeductedPkr: fsWallet.totalFinesDeductedPKR,
               returnVoucherBalancePKR: fsWallet.returnVoucherBalancePKR,
@@ -1806,7 +1810,7 @@ export function useEarnDashboard(params: {
                   current.referralStatus.referralCode ||
                   (userId ? `BOSS-${userId.slice(-6).toUpperCase()}` : 'BOSS-EARNER'),
                 totalInvited: nextTotalInvited,
-                qualifiedReferees: Math.max(fsWallet.activeReferees, current.referralStatus.qualifiedReferees),
+                qualifiedReferees: Math.max(fsWallet.activeReferees, liveQualifiedFriendsCount),
                 joiningBonusUnlockedPkr: fsWallet.referralBonusEarnedPKR,
                 lifetimeCommissionPkr: fsWallet.referralCommissionPKR,
                 referredUsersCount: fsWallet.referredUsersCount,
