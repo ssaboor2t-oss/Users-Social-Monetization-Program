@@ -15,8 +15,18 @@ declare global {
 const APP_START_TIME = Date.now();
 const LAST_RELOAD_KEY = 'boss_social_last_ota_reload_at';
 const LAST_RELOADED_VERSION_KEY = 'boss_social_last_ota_reloaded_version';
+const LAST_VERSION_CHECK_KEY = 'boss_social_last_version_check_at';
 const BUILD_TS_KEY = 'app_build_ts';
+const VERSION_CHECK_COOLDOWN_MS = 5 * 60 * 1000;
+const MANUAL_VERSION_CHECK_COOLDOWN_MS = 10 * 1000;
 const VERCEL_LIVE_URL = 'https://users-social-monetization-program-ebon.vercel.app';
+
+let lastVersionCheckAtMem = 0;
+let inFlightOtaCheck: Promise<{
+  hasUpdate: boolean;
+  message: string;
+  remoteVersion?: string;
+}> | null = null;
 
 interface VersionJsonResponse {
   version: string;
@@ -100,6 +110,25 @@ function writeStoredBuildTs(value: string): void {
   if (!value) return;
   try {
     localStorage.setItem(BUILD_TS_KEY, value);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readLastVersionCheckAt(): number {
+  let stored = 0;
+  try {
+    stored = Number(localStorage.getItem(LAST_VERSION_CHECK_KEY) || 0) || 0;
+  } catch {
+    stored = 0;
+  }
+  return Math.max(lastVersionCheckAtMem, stored);
+}
+
+function writeLastVersionCheckAt(ts: number): void {
+  lastVersionCheckAtMem = ts;
+  try {
+    localStorage.setItem(LAST_VERSION_CHECK_KEY, String(ts));
   } catch {
     // Ignore storage errors
   }
@@ -202,60 +231,90 @@ export async function checkForOtaUpdate(
     };
   }
 
-  let firestoreReachable = false;
-  let vercelReachable = false;
-  let freshLinks: ReleaseLinksConfig | null = null;
-
-  // 1. Only hit Firestore getDoc for release links on explicit manual refresh
-  // (Background real-time updates already stream through observePlatformReleaseLinks)
-  if (manual) {
-    try {
-      freshLinks = await fetchPlatformReleaseLinksOnce(true);
-      if (freshLinks) {
-        firestoreReachable = true;
-        onLinksUpdated?.(freshLinks);
-        const forceTag =
-          typeof freshLinks.forceOtaRefreshAt === 'number' ? String(freshLinks.forceOtaRefreshAt) : '';
-        if (
-          typeof freshLinks.forceOtaRefreshAt === 'number' &&
-          freshLinks.forceOtaRefreshAt > APP_START_TIME &&
-          getLastReloadedVersion() !== forceTag
-        ) {
-          void clearCachesAndReload('Admin instant live update triggered', forceTag);
-          return {
-            hasUpdate: true,
-            message: 'New Over-The-Air update deployed! Reloading...',
-            remoteVersion: freshLinks.version,
-          };
-        }
-      }
-    } catch (err) {
-      console.warn('[OTA Update] Firestore release links check:', err);
-    }
+  if (inFlightOtaCheck) {
+    return inFlightOtaCheck;
   }
 
-  // 2. Verify connectivity & check version.json for newer deployment
-  try {
-    const isNative = Capacitor.isNativePlatform();
-    const isLocalWebView =
-      typeof window !== 'undefined' &&
-      (isNative ||
-        window.location.hostname === 'appassets.androidplatform.net' ||
-        window.location.protocol === 'capacitor:' ||
-        window.location.protocol === 'ionic:' ||
-        window.location.protocol === 'file:');
+  const now = Date.now();
+  const lastCheckAt = readLastVersionCheckAt();
+  if (!manual && now - lastCheckAt < VERSION_CHECK_COOLDOWN_MS) {
+    return {
+      hasUpdate: false,
+      message: '',
+      remoteVersion: APP_VERSION,
+    };
+  }
 
-    const targetUrl = isLocalWebView
-      ? `${VERCEL_LIVE_URL}/version.json?t=${Date.now()}`
-      : `/version.json?t=${Date.now()}`;
+  const runCheck = async (): Promise<{
+    hasUpdate: boolean;
+    message: string;
+    remoteVersion?: string;
+  }> => {
+    let firestoreReachable = false;
+    let vercelReachable = false;
+    let freshLinks: ReleaseLinksConfig | null = null;
 
-    const res = await fetch(targetUrl, {
-      cache: 'no-store',
-      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
-    });
+    // 1. Only hit Firestore getDoc for release links on explicit manual refresh
+    // (Background real-time updates already stream through observePlatformReleaseLinks)
+    if (manual) {
+      try {
+        freshLinks = await fetchPlatformReleaseLinksOnce(true);
+        if (freshLinks) {
+          firestoreReachable = true;
+          onLinksUpdated?.(freshLinks);
+          const forceTag =
+            typeof freshLinks.forceOtaRefreshAt === 'number' ? String(freshLinks.forceOtaRefreshAt) : '';
+          if (
+            typeof freshLinks.forceOtaRefreshAt === 'number' &&
+            freshLinks.forceOtaRefreshAt > APP_START_TIME &&
+            getLastReloadedVersion() !== forceTag
+          ) {
+            void clearCachesAndReload('Admin instant live update triggered', forceTag);
+            return {
+              hasUpdate: true,
+              message: 'New Over-The-Air update deployed! Reloading...',
+              remoteVersion: freshLinks.version,
+            };
+          }
+        }
+      } catch (err) {
+        console.warn('[OTA Update] Firestore release links check:', err);
+      }
+    }
 
-    if (res.ok) {
-      vercelReachable = true;
+    // 2. Verify connectivity & check version.json for newer deployment (with cooldown)
+    const shouldSkipVersionFetch =
+      manual && Date.now() - lastVersionCheckAtMem < MANUAL_VERSION_CHECK_COOLDOWN_MS;
+    if (shouldSkipVersionFetch) {
+      return {
+        hasUpdate: false,
+        message: 'App is up to date & synced!',
+        remoteVersion: freshLinks?.version || APP_VERSION,
+      };
+    }
+
+    writeLastVersionCheckAt(Date.now());
+    try {
+      const isNative = Capacitor.isNativePlatform();
+      const isLocalWebView =
+        typeof window !== 'undefined' &&
+        (isNative ||
+          window.location.hostname === 'appassets.androidplatform.net' ||
+          window.location.protocol === 'capacitor:' ||
+          window.location.protocol === 'ionic:' ||
+          window.location.protocol === 'file:');
+
+      const targetUrl = isLocalWebView
+        ? `${VERCEL_LIVE_URL}/version.json?t=${Date.now()}`
+        : `/version.json?t=${Date.now()}`;
+
+      const res = await fetch(targetUrl, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+      });
+
+      if (res.ok) {
+        vercelReachable = true;
       const remote: VersionJsonResponse = await res.json();
       const remoteTimestamp = typeof remote.timestamp === 'number' ? remote.timestamp : 0;
       const remoteVersion = (remote.version || '').trim();
@@ -329,11 +388,17 @@ export async function checkForOtaUpdate(
     };
   }
 
-  // 4. Completely offline (both Firestore and Vercel failed)
-  return {
-    hasUpdate: false,
-    message: manual ? 'Update check failed. Check your internet connection.' : '',
+    // 4. Completely offline (both Firestore and Vercel failed)
+    return {
+      hasUpdate: false,
+      message: manual ? 'Update check failed. Check your internet connection.' : '',
+    };
   };
+
+  inFlightOtaCheck = runCheck().finally(() => {
+    inFlightOtaCheck = null;
+  });
+  return inFlightOtaCheck;
 }
 
 /**
