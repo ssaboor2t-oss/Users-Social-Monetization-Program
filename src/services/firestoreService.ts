@@ -2248,9 +2248,28 @@ export async function createCampaignInFirestore(
   campaign: Omit<FsCampaign, 'id' | 'ownerUid' | 'createdAt' | 'updatedAt'>,
   documentId?: string
 ): Promise<string> {
+  const readyUser = await ensureFirebaseAuth().catch(() => auth.currentUser);
+  if (!readyUser) {
+    const authErr = new Error(
+      'Auth session ready nahi hai. Barah-e-karam Google Sign-In karein aur dubara submit karein.'
+    ) as Error & { code?: string };
+    authErr.code = 'unauthenticated';
+    console.error('[CampaignCreate] Blocked before write: auth.currentUser is null after ensureFirebaseAuth()');
+    throw authErr;
+  }
+  if (readyUser.isAnonymous) {
+    const anonErr = new Error(
+      'Campaign create karne ke liye verified Google account se sign-in zaroori hai (anonymous session allowed nahi).'
+    ) as Error & { code?: string };
+    anonErr.code = 'permission-denied';
+    console.error('[CampaignCreate] Blocked before write: anonymous Firebase user', {
+      uid: readyUser.uid,
+    });
+    throw anonErr;
+  }
   const uid = requireVerifiedUid();
   assertNotBlockedAccount(uid, campaign.userEmail || campaign.clientEmail);
-  const authUid = auth.currentUser?.uid || uid;
+  const authUid = readyUser.uid;
   const safeDocId =
     documentId && /^[a-zA-Z0-9_-]+$/.test(documentId)
       ? documentId
@@ -2677,7 +2696,37 @@ export async function createCampaignInFirestore(
     await setDoc(docRef, payload);
     return safeDocId;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `campaigns/${safeDocId}`, false);
+    const errCode =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    const errMsg = error instanceof Error ? error.message : String(error || 'Unknown error');
+    const path = `campaigns/${safeDocId}`;
+    handleFirestoreError(error, OperationType.CREATE, path, false);
+    console.error('[CampaignCreate] Firestore write diagnostic:', {
+      code: errCode || 'unknown',
+      message: errMsg,
+      path,
+      authUid: auth.currentUser?.uid ?? null,
+      authEmail: auth.currentUser?.email ?? null,
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
+      payloadOwnerUid: payload.ownerUid,
+      payloadUserId: payload.userId,
+      status: payload.status,
+      paymentMethod: payload.paymentMethod,
+      isFreeCampaign,
+      isWalletPayment,
+      totalPayablePKR: payload.totalPayablePKR,
+      amountPaidPKR: payload.amountPaidPKR,
+    });
+    if (isPermissionDeniedError(error)) {
+      const diagErr = new Error(
+        `Permission denied (${path}): Auth uid=${auth.currentUser?.uid ?? 'none'}, email=${auth.currentUser?.email ?? 'none'}, mode=${isFreeCampaign ? 'FREE' : isWalletPayment ? 'WALLET' : 'BANK'}. Session refresh/re-login kar ke dubara try karein.`
+      ) as Error & { code?: string };
+      diagErr.code = 'permission-denied';
+      throw diagErr;
+    }
     throw error;
   }
 }

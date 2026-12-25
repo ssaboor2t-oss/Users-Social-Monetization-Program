@@ -332,6 +332,64 @@ function mapDocToDeal(id: string, raw: Record<string, unknown>): EscrowDeal {
   };
 }
 
+function isOfflineFirestoreError(err: unknown): boolean {
+  if (!err) return false;
+  const code =
+    typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    code.includes('unavailable') ||
+    msg.includes('the client is offline') ||
+    msg.includes('client is offline') ||
+    msg.includes('network-request-failed') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('offline')
+  );
+}
+
+function isPermissionDeniedFirestoreError(err: unknown): boolean {
+  if (!err) return false;
+  const code =
+    typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    code.includes('permission-denied') ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('permission_denied')
+  );
+}
+
+function formatEscrowFirestoreError(err: unknown, contextLabel: string): Error {
+  const rawCode =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const rawMsg = err instanceof Error ? err.message : String(err || 'Unknown error');
+  if (isOfflineFirestoreError(err)) {
+    const wrapped = new Error(
+      `Network / Offline (${contextLabel}): Internet ya Firestore server reachable nahi hai. Connection check kar ke dubara try karein.`
+    ) as Error & { code?: string };
+    wrapped.code = rawCode || 'unavailable';
+    return wrapped;
+  }
+  if (isPermissionDeniedFirestoreError(err)) {
+    const wrapped = new Error(
+      `Permission denied (${contextLabel}): Auth session ya access verify nahi hui. Dubara sign-in karein ya Support se rabta karein.`
+    ) as Error & { code?: string };
+    wrapped.code = rawCode || 'permission-denied';
+    return wrapped;
+  }
+  const wrapped = new Error(`${rawCode ? `[${rawCode}] ` : ''}${rawMsg}`) as Error & {
+    code?: string;
+  };
+  if (rawCode) wrapped.code = rawCode;
+  return wrapped;
+}
+
 function requireAuthUid(): string {
   const authUid = auth.currentUser?.uid;
   if (!authUid) {
@@ -617,17 +675,37 @@ export async function createMarketplaceListing(params: {
 
 async function resolveListingDocRef(listingId: string) {
   const escrowRef = doc(db, 'escrowListings', listingId);
+  let escrowReadErr: unknown = null;
   try {
     const escrowSnap = await getDoc(escrowRef);
     if (escrowSnap.exists()) {
-      return { ref: escrowRef, snap: escrowSnap, col: 'escrowListings' as const };
+      return { ref: escrowRef, snap: escrowSnap, col: 'escrowListings' as const, readError: null };
     }
-  } catch {
-    // fallback to legacy marketplaceListings
+  } catch (err) {
+    escrowReadErr = err;
+    console.warn('[Escrow] escrowListings lookup failed (will try fallback):', err);
   }
   const legacyRef = doc(db, 'marketplaceListings', listingId);
-  const legacySnap = await getDoc(legacyRef);
-  return { ref: legacyRef, snap: legacySnap, col: 'marketplaceListings' as const };
+  try {
+    const legacySnap = await getDoc(legacyRef);
+    if (legacySnap.exists()) {
+      return { ref: legacyRef, snap: legacySnap, col: 'marketplaceListings' as const, readError: null };
+    }
+    return {
+      ref: escrowReadErr ? escrowRef : legacyRef,
+      snap: escrowReadErr ? null : legacySnap,
+      col: (escrowReadErr ? 'escrowListings' : 'marketplaceListings') as 'escrowListings' | 'marketplaceListings',
+      readError: escrowReadErr,
+    };
+  } catch (legacyErr) {
+    console.warn('[Escrow] marketplaceListings lookup failed (uncached/offline):', legacyErr);
+    return {
+      ref: escrowRef,
+      snap: null,
+      col: 'escrowListings' as const,
+      readError: escrowReadErr || legacyErr,
+    };
+  }
 }
 
 /**
@@ -642,7 +720,10 @@ export async function updateMarketplaceListingStock(
   if (!Number.isFinite(clampedStock) || clampedStock < 0 || clampedStock > 10000) {
     throw new Error('Stock quantity 0 se 10,000 ke darmiyan honi chahiye.');
   }
-  const { ref, snap, col } = await resolveListingDocRef(listingId);
+  const { ref, snap, col, readError } = await resolveListingDocRef(listingId);
+  if (!snap) {
+    throw formatEscrowFirestoreError(readError, `${col}/${listingId}`);
+  }
   if (!snap.exists()) {
     throw new Error('Yeh ad database mein maujood nahi hai.');
   }
@@ -694,7 +775,10 @@ export async function deleteMarketplaceListing(
       'Is ad par abhi aik active Escrow deal lock hai — deal complete ya resolve hone ke baad hi delete ho sakti hai.'
     );
   }
-  const { ref, snap, col } = await resolveListingDocRef(listingId);
+  const { ref, snap, col, readError } = await resolveListingDocRef(listingId);
+  if (!snap) {
+    throw formatEscrowFirestoreError(readError, `${col}/${listingId}`);
+  }
   if (!snap.exists()) return;
   const raw = snap.data();
   if (!isActorUid(safeStr(raw.sellerUid || raw.sellerId), uid)) {
@@ -828,6 +912,7 @@ export async function createEscrowDeal(params: {
   goldenCardDiscountAppliedPKR?: number;
   goldenCardTierUsed?: GoldenCardTierKey;
 }): Promise<string> {
+  await ensureFirebaseAuth().catch(() => auth.currentUser);
   const buyerUid = requireAuthUid();
   const buyerCanonicalUid = requireSignedInUid();
   const authEmail = (auth.currentUser?.email || '').trim().toLowerCase();
@@ -857,42 +942,49 @@ export async function createEscrowDeal(params: {
   let resolvedDeliveryLabel = params.deliveryTimeLabel;
 
   // Extra server-side listing ownership & live stock check across escrowListings + marketplaceListings
+  // Do NOT block payment submit if listing doc read fails due to offline/uncached state.
   if (params.listingId && params.listingId.trim()) {
     const cleanListingId = params.listingId.trim();
-    const { ref: listingRef, snap: listingSnap } = await resolveListingDocRef(cleanListingId);
-    if (!listingSnap.exists()) {
+    const { ref: listingRef, snap: listingSnap, readError } = await resolveListingDocRef(cleanListingId);
+    if (!listingSnap) {
+      console.warn(
+        '[Escrow] Proceeding without pre-submit listing stock read (offline/uncached):',
+        readError
+      );
+    } else if (!listingSnap.exists()) {
       throw new Error('Yeh listing ab available nahi hai.');
-    }
-    const lData = listingSnap.data();
-    const lSellerUid = safeStr(lData.sellerUid || lData.sellerId).trim();
-    const lSellerEmail = safeStr(lData.sellerEmail).trim().toLowerCase();
-    if (
-      isActorUid(lSellerUid, buyerUid) ||
-      (cleanBuyerEmail && lSellerEmail === cleanBuyerEmail) ||
-      (authEmail && lSellerEmail === authEmail)
-    ) {
-      throw new Error('Self-dealing blocked: You cannot purchase your own marketplace listing.');
-    }
-    const lStatus = normalizeListingStatus(lData.status);
-    if (lStatus !== 'ACTIVE') {
-      throw new Error('Yeh listing abhi active nahi hai.');
-    }
-    const currentStock =
-      typeof lData.stockQuantity === 'number' && Number.isFinite(lData.stockQuantity)
-        ? Math.max(0, Math.floor(lData.stockQuantity))
-        : 1;
-    if (currentStock <= 0) {
-      throw new Error('Yeh item Out of Stock ho chuka hai.');
-    }
-    listingStockUpdate = {
-      ref: listingRef,
-      nextStock: currentStock - 1,
-    };
-    if (typeof lData.deliveryTimeHours === 'number' && lData.deliveryTimeHours >= 1) {
-      resolvedDeliveryHours = lData.deliveryTimeHours;
-    }
-    if (typeof lData.deliveryTimeLabel === 'string' && lData.deliveryTimeLabel.trim()) {
-      resolvedDeliveryLabel = lData.deliveryTimeLabel.trim();
+    } else {
+      const lData = listingSnap.data();
+      const lSellerUid = safeStr(lData.sellerUid || lData.sellerId).trim();
+      const lSellerEmail = safeStr(lData.sellerEmail).trim().toLowerCase();
+      if (
+        isActorUid(lSellerUid, buyerUid) ||
+        (cleanBuyerEmail && lSellerEmail === cleanBuyerEmail) ||
+        (authEmail && lSellerEmail === authEmail)
+      ) {
+        throw new Error('Self-dealing blocked: You cannot purchase your own marketplace listing.');
+      }
+      const lStatus = normalizeListingStatus(lData.status);
+      if (lStatus !== 'ACTIVE') {
+        throw new Error('Yeh listing abhi active nahi hai.');
+      }
+      const currentStock =
+        typeof lData.stockQuantity === 'number' && Number.isFinite(lData.stockQuantity)
+          ? Math.max(0, Math.floor(lData.stockQuantity))
+          : 1;
+      if (currentStock <= 0) {
+        throw new Error('Yeh item Out of Stock ho chuka hai.');
+      }
+      listingStockUpdate = {
+        ref: listingRef,
+        nextStock: currentStock - 1,
+      };
+      if (typeof lData.deliveryTimeHours === 'number' && lData.deliveryTimeHours >= 1) {
+        resolvedDeliveryHours = lData.deliveryTimeHours;
+      }
+      if (typeof lData.deliveryTimeLabel === 'string' && lData.deliveryTimeLabel.trim()) {
+        resolvedDeliveryLabel = lData.deliveryTimeLabel.trim();
+      }
     }
   }
 
@@ -944,11 +1036,19 @@ export async function createEscrowDeal(params: {
     if (normalizedTid.length < 4) {
       throw new Error('Please enter a valid Bank / JazzCash / EasyPaisa Transaction ID (min 4 characters).');
     }
-    const existingTidSnap = await getDoc(doc(db, 'usedTransactionIds', normalizedTid));
-    if (existingTidSnap.exists()) {
-      throw new Error(
-        `Duplicate Transaction ID (${params.transactionId.trim()}): This TID has already been used on another escrow deal or campaign.`
-      );
+    try {
+      const existingTidSnap = await getDoc(doc(db, 'usedTransactionIds', normalizedTid));
+      if (existingTidSnap.exists()) {
+        throw new Error(
+          `Duplicate Transaction ID (${params.transactionId.trim()}): This TID has already been used on another escrow deal or campaign.`
+        );
+      }
+    } catch (tidCheckErr) {
+      if (tidCheckErr instanceof Error && tidCheckErr.message.startsWith('Duplicate Transaction ID')) {
+        throw tidCheckErr;
+      }
+      // Do not block submit on uncached/offline/permission read failure; server create rule enforces !exists()
+      console.warn('[Escrow] Skipping pre-submit TID cache lookup (non-blocking):', tidCheckErr);
     }
   }
 
@@ -1004,6 +1104,14 @@ export async function createEscrowDeal(params: {
 
     const maxBal = resolveAuthoritativeBalanceFromDocs(existingDocsData).balancePKR;
 
+    if (existingDocsData.length === 0) {
+      const firstRejected = snaps.find(
+        (s): s is PromiseRejectedResult => s.status === 'rejected'
+      );
+      if (firstRejected && (isOfflineFirestoreError(firstRejected.reason) || isPermissionDeniedFirestoreError(firstRejected.reason))) {
+        throw formatEscrowFirestoreError(firstRejected.reason, 'Wallet Balance Verify');
+      }
+    }
     if (existingDocsData.length === 0 || maxBal + 0.01 < effectiveTotalBuyerPaidPKR) {
       throw new Error(
         `Insufficient wallet balance. Need Rs. ${effectiveTotalBuyerPaidPKR.toFixed(2)}.`
@@ -1170,8 +1278,7 @@ export async function createEscrowDeal(params: {
   } catch (err) {
     console.error('Escrow deal creation failed:', err);
     handleFirestoreError(err, OperationType.CREATE, `escrowDeals/${dealId}`, false);
-    const e = err as { code?: string; message?: string } | null;
-    throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
+    throw formatEscrowFirestoreError(err, `escrowDeals/${dealId}`);
   }
 }
 
@@ -1381,11 +1488,19 @@ export async function payAwaitingEscrowDeal(params: {
     if (normalizedTid.length < 4) {
       throw new Error('Please enter a valid Bank / JazzCash / EasyPaisa Transaction ID (min 4 characters).');
     }
-    const existingTidSnap = await getDoc(doc(db, 'usedTransactionIds', normalizedTid));
-    if (existingTidSnap.exists()) {
-      throw new Error(
-        `Duplicate Transaction ID (${params.transactionId.trim()}): This TID has already been used on another escrow deal or campaign.`
-      );
+    try {
+      const existingTidSnap = await getDoc(doc(db, 'usedTransactionIds', normalizedTid));
+      if (existingTidSnap.exists()) {
+        throw new Error(
+          `Duplicate Transaction ID (${params.transactionId.trim()}): This TID has already been used on another escrow deal or campaign.`
+        );
+      }
+    } catch (tidCheckErr) {
+      if (tidCheckErr instanceof Error && tidCheckErr.message.startsWith('Duplicate Transaction ID')) {
+        throw tidCheckErr;
+      }
+      // Do not block submit on uncached/offline/permission read failure; server create rule enforces !exists()
+      console.warn('[Escrow] Skipping pre-submit TID cache lookup (non-blocking):', tidCheckErr);
     }
   }
 
@@ -1441,6 +1556,14 @@ export async function payAwaitingEscrowDeal(params: {
 
     const maxBal = resolveAuthoritativeBalanceFromDocs(existingDocsData).balancePKR;
 
+    if (existingDocsData.length === 0) {
+      const firstRejected = snaps.find(
+        (s): s is PromiseRejectedResult => s.status === 'rejected'
+      );
+      if (firstRejected && (isOfflineFirestoreError(firstRejected.reason) || isPermissionDeniedFirestoreError(firstRejected.reason))) {
+        throw formatEscrowFirestoreError(firstRejected.reason, 'Wallet Balance Verify');
+      }
+    }
     if (existingDocsData.length === 0 || maxBal + 0.01 < totalPayable) {
       throw new Error(
         `Insufficient wallet balance. Need Rs. ${totalPayable.toFixed(2)}.`
@@ -1556,8 +1679,7 @@ export async function payAwaitingEscrowDeal(params: {
   } catch (err) {
     console.error('Buyer pay awaiting escrow deal failed:', err);
     handleFirestoreError(err, OperationType.UPDATE, `escrowDeals/${params.deal.id}`, false);
-    const e = err as { code?: string; message?: string } | null;
-    throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
+    throw formatEscrowFirestoreError(err, `escrowDeals/${params.deal.id}`);
   }
 }
 
@@ -2634,6 +2756,7 @@ export function observeListingInquiryMessages(
             text: safeStr(raw.text),
             attachmentUrl: safeStr(raw.attachmentUrl) || undefined,
             createdAtMillis: tsToMillis(raw.createdAt),
+            isPending: Boolean(d.metadata?.hasPendingWrites),
           };
         })
         .reverse();
@@ -2667,11 +2790,14 @@ export async function sendListingInquiryMessage(params: {
   text: string;
   attachmentUrl?: string;
   knownExists?: boolean;
-}): Promise<void> {
+}): Promise<string> {
+  await ensureFirebaseAuth().catch(() => auth.currentUser);
   const uid = requireAuthUid();
   const canonicalUid = requireSignedInUid();
   const cleanText = params.text.trim().slice(0, 1000);
-  if (!cleanText && !params.attachmentUrl) return;
+  if (!cleanText && !params.attachmentUrl) {
+    throw new Error('Message khali nahi ho sakta.');
+  }
   const resolvedBuyerUid =
     params.senderRole === 'buyer'
       ? uid
@@ -2693,7 +2819,10 @@ export async function sendListingInquiryMessage(params: {
     try {
       const existingSnap = await getDoc(inqRef);
       threadExists = existingSnap.exists();
-    } catch {
+    } catch (lookupErr) {
+      if (isOfflineFirestoreError(lookupErr) || isPermissionDeniedFirestoreError(lookupErr)) {
+        throw formatEscrowFirestoreError(lookupErr, `listingInquiries/${params.inquiryId}`);
+      }
       threadExists = false;
     }
   }
@@ -2767,10 +2896,10 @@ export async function sendListingInquiryMessage(params: {
 
   try {
     await batch.commit();
+    return msgId;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `listingInquiries/${params.inquiryId}`, false);
-    const e = err as { code?: string; message?: string } | null;
-    throw new Error(`${e?.code ? `[${e.code}] ` : ''}${e?.message || String(err)}`);
+    throw formatEscrowFirestoreError(err, `listingInquiries/${params.inquiryId}`);
   }
 }
 

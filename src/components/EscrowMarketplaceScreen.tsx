@@ -4834,6 +4834,8 @@ const PrePurchaseInquiryModal: React.FC<{
   const savedInqDraft = useMemo(() => loadSessionDraft<InquiryDraft>(inqDraftKey), [inqDraftKey]);
 
   const [messages, setMessages] = useState<ListingInquiryMessage[]>([]);
+  const [pendingLocalMsgs, setPendingLocalMsgs] = useState<ListingInquiryMessage[]>([]);
+  const [ackedMsgIds, setAckedMsgIds] = useState<Record<string, true>>({});
   const [threadCreatedLocally, setThreadCreatedLocally] = useState(false);
   const [text, setText] = useState(() => savedInqDraft?.text ?? '');
   const [attachment, setAttachment] = useState(() => savedInqDraft?.attachment ?? '');
@@ -4908,11 +4910,13 @@ const PrePurchaseInquiryModal: React.FC<{
   );
 
   const visibleMessages = useMemo(() => {
-    if (isAdminObserver || (isAdminStaff && adminShowFullLog) || myClearedAt <= 0) {
-      return messages;
-    }
-    return messages.filter((m) => m.createdAtMillis > myClearedAt);
-  }, [messages, isAdminObserver, isAdminStaff, adminShowFullLog, myClearedAt]);
+    const base =
+      isAdminObserver || (isAdminStaff && adminShowFullLog) || myClearedAt <= 0
+        ? messages
+        : messages.filter((m) => m.createdAtMillis > myClearedAt);
+    if (pendingLocalMsgs.length === 0) return base;
+    return [...base, ...pendingLocalMsgs];
+  }, [messages, pendingLocalMsgs, isAdminObserver, isAdminStaff, adminShowFullLog, myClearedAt]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -4938,10 +4942,34 @@ const PrePurchaseInquiryModal: React.FC<{
 
   const handleSend = async () => {
     if (!inquiryId || (!text.trim() && !attachment)) return;
+    const draftText = text;
+    const draftAttachment = attachment;
+    const draftAttachmentName = attachmentName;
+    const tempId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const senderRole: 'buyer' | 'seller' | 'admin' = isSeller
+      ? 'seller'
+      : isAdminObserver
+        ? 'admin'
+        : 'buyer';
+    const optimisticMsg: ListingInquiryMessage = {
+      id: tempId,
+      inquiryId,
+      listingId,
+      senderUid: authUid || currentUid,
+      senderName: currentUserName,
+      senderEmail: currentUserEmail,
+      senderRole,
+      text: draftText.trim() || '📷 Photo attached',
+      attachmentUrl: draftAttachment || undefined,
+      createdAtMillis: Date.now(),
+      isPending: true,
+    };
+    const wasThreadActive = threadActive;
     setSending(true);
     setErr(null);
+    setPendingLocalMsgs((prev) => [...prev, optimisticMsg]);
     try {
-      await sendListingInquiryMessage({
+      const committedMsgId = await sendListingInquiryMessage({
         inquiryId,
         listingId,
         listingTitle,
@@ -4957,18 +4985,30 @@ const PrePurchaseInquiryModal: React.FC<{
         sellerUid,
         sellerName,
         sellerEmail,
-        senderRole: isSeller ? 'seller' : isAdminObserver ? 'admin' : 'buyer',
+        senderRole,
         senderName: currentUserName,
         senderEmail: currentUserEmail,
-        text,
-        attachmentUrl: attachment || undefined,
-        knownExists: threadActive,
+        text: draftText,
+        attachmentUrl: draftAttachment || undefined,
+        knownExists: wasThreadActive,
       });
+      setAckedMsgIds((prev) => ({ ...prev, [committedMsgId]: true }));
+      setPendingLocalMsgs((prev) => prev.filter((m) => m.id !== tempId));
       setThreadCreatedLocally(true);
       setText('');
       setAttachment('');
       setAttachmentName('');
     } catch (e) {
+      // Revert local optimistic state on failed write and preserve user's draft
+      setPendingLocalMsgs((prev) => prev.filter((m) => m.id !== tempId));
+      if (!wasThreadActive) {
+        setThreadCreatedLocally(false);
+      }
+      setText((cur) => (cur.trim() ? cur : draftText));
+      if (draftAttachment) {
+        setAttachment((cur) => cur || draftAttachment);
+        setAttachmentName((cur) => cur || draftAttachmentName);
+      }
       const msg = e instanceof Error ? e.message : 'Message send nahi ho saka.';
       setErr(msg);
       onNotify(msg);
@@ -5143,6 +5183,9 @@ const PrePurchaseInquiryModal: React.FC<{
             visibleMessages.map((m) => {
               const isMine =
                 m.senderUid === currentUid || (Boolean(authUid) && m.senderUid === authUid);
+              const isConfirmedSent =
+                isMine && !m.isPending && (!m.id.startsWith('tmp_') || Boolean(ackedMsgIds[m.id]));
+              const isWaitingAck = isMine && (Boolean(m.isPending) || m.id.startsWith('tmp_'));
               return (
                 <div
                   key={m.id}
@@ -5153,7 +5196,9 @@ const PrePurchaseInquiryModal: React.FC<{
                       m.senderRole === 'admin'
                         ? 'bg-purple-500/20 border border-purple-400/45 text-purple-50'
                         : isMine
-                          ? 'bg-emerald-500/20 border border-emerald-400/40 text-white'
+                          ? isWaitingAck
+                            ? 'bg-amber-500/15 border border-amber-400/35 text-amber-50'
+                            : 'bg-emerald-500/20 border border-emerald-400/40 text-white'
                           : 'bg-[#1E293B] border border-[#334155] text-slate-100'
                     }`}
                   >
@@ -5173,6 +5218,15 @@ const PrePurchaseInquiryModal: React.FC<{
                         alt="Inquiry attachment"
                         className="mt-1.5 max-h-40 rounded-lg border border-white/15 object-contain bg-black"
                       />
+                    )}
+                    {isMine && (
+                      <div className="flex justify-end pt-0.5 text-[9px] font-bold">
+                        {isWaitingAck ? (
+                          <span className="text-amber-300">Sending...</span>
+                        ) : isConfirmedSent ? (
+                          <span className="text-emerald-300">Sent ✓</span>
+                        ) : null}
+                      </div>
                     )}
                   </div>
                 </div>

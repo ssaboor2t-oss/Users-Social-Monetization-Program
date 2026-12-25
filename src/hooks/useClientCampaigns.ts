@@ -36,6 +36,7 @@ import {
 } from '../utils/draftPersistence';
 import * as adminApi from '../services/adminApi';
 import * as fsService from '../services/firestoreService';
+import { ensureFirebaseAuth } from '../firebase';
 
 export interface ResolvedPlanConfig {
   serviceId: string;
@@ -837,6 +838,23 @@ export function useClientCampaigns(params: {
         return false;
       }
 
+      if (isFirebaseUser) {
+        const fbUser = await ensureFirebaseAuth().catch(() => null);
+        if (!fbUser || fbUser.isAnonymous) {
+          console.error('[CampaignSubmit] Auth not ready before submit:', {
+            signedIn: Boolean(fbUser),
+            isAnonymous: fbUser?.isAnonymous ?? null,
+            userId,
+          });
+          setToastMessage(
+            fbUser?.isAnonymous
+              ? 'Permission denied: Verified Google account se sign-in kar ke campaign submit karein.'
+              : 'Auth session abhi ready nahi hui. Dobara Google Sign-In karein aur phr submit karein.'
+          );
+          return false;
+        }
+      }
+
       const isFreeLaunch =
         freeMonetizationEnabled &&
         (Boolean(paramsSubmit.isFreeGrant) ||
@@ -1066,6 +1084,29 @@ export function useClientCampaigns(params: {
             ? (err as { code: string }).code
             : '';
         const fbMsg = err instanceof Error ? err.message : String(err || 'Unknown error');
+        const lowerMsg = fbMsg.toLowerCase();
+        if (
+          fbCode.includes('permission-denied') ||
+          lowerMsg.includes('permission denied') ||
+          lowerMsg.includes('missing or insufficient permissions')
+        ) {
+          return fbMsg.startsWith('Permission denied (')
+            ? fbMsg
+            : `Permission denied (${fbCode || 'permission-denied'}): ${fbMsg}`;
+        }
+        if (
+          fbCode.includes('unauthenticated') ||
+          lowerMsg.includes('auth session')
+        ) {
+          return `Auth not ready (${fbCode || 'unauthenticated'}): ${fbMsg}`;
+        }
+        if (
+          fbCode.includes('unavailable') ||
+          lowerMsg.includes('client is offline') ||
+          lowerMsg.includes('offline')
+        ) {
+          return `Network offline (${fbCode || 'unavailable'}): Internet/Firestore connection check kar ke dubara try karein.`;
+        }
         if (fbCode) {
           return `Campaign submit failed (${fbCode}): ${fbMsg}`;
         }

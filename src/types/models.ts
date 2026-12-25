@@ -2559,6 +2559,7 @@ export interface ListingInquiryMessage {
   text: string;
   attachmentUrl?: string;
   createdAtMillis: number;
+  isPending?: boolean;
 }
 
 
