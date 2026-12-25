@@ -23,6 +23,7 @@ import {
 } from '../types/models';
 import { safeNum, safeStr, sha256String } from '../utils/crypto';
 import * as storage from '../utils/storage';
+import { dedupeInFlight, swrFetch } from '../utils/swrCache';
 import {
   canWriteToTargetUid,
   checkAccountBlockStatusForAuth,
@@ -560,33 +561,35 @@ export async function fetchAuthMe(token: string): Promise<AuthResponse> {
  * Fetches Pricing Plans from Firestore platformSettings/live_rates
  */
 export async function fetchPricingPlans(): Promise<PricingPlanDto[]> {
-  try {
-    const plans = await fetchPricingCatalogOnce(false);
-    if (Array.isArray(plans) && plans.length > 0) {
-      return plans.map((p) => ({
-        id: p.id,
-        platform: p.platform,
-        name: p.name,
-        unit: p.unit,
-        unitMultiplier: p.unitMultiplier,
-        ratePerActionPKR: p.ratePerActionPKR,
-        basePricePKR: p.basePricePKR,
-        totalPricePKR: p.totalClientPricePKR,
-        taxAmountPKR: p.taxAmountPKR,
-        taxPercent: p.taxPercent,
-        totalClientPricePKR: p.totalClientPricePKR,
-        minQuantity: p.minQuantity,
-        maxQuantity: p.maxQuantity,
-        dailyLimit: p.dailyLimit,
-        dailyLimitPerUser: p.dailyLimitPerUser,
-        userSharePKR: p.userSharePKR,
-        isActive: p.isActive,
-      }));
+  return dedupeInFlight('adminApi_pricing_plans', async () => {
+    try {
+      const plans = await fetchPricingCatalogOnce(false);
+      if (Array.isArray(plans) && plans.length > 0) {
+        return plans.map((p) => ({
+          id: p.id,
+          platform: p.platform,
+          name: p.name,
+          unit: p.unit,
+          unitMultiplier: p.unitMultiplier,
+          ratePerActionPKR: p.ratePerActionPKR,
+          basePricePKR: p.basePricePKR,
+          totalPricePKR: p.totalClientPricePKR,
+          taxAmountPKR: p.taxAmountPKR,
+          taxPercent: p.taxPercent,
+          totalClientPricePKR: p.totalClientPricePKR,
+          minQuantity: p.minQuantity,
+          maxQuantity: p.maxQuantity,
+          dailyLimit: p.dailyLimit,
+          dailyLimitPerUser: p.dailyLimitPerUser,
+          userSharePKR: p.userSharePKR,
+          isActive: p.isActive,
+        }));
+      }
+    } catch {
+      // Fallback safely to empty
     }
-  } catch {
-    // Fallback safely to empty
-  }
-  return [];
+    return [];
+  });
 }
 
 /**
@@ -651,30 +654,37 @@ export async function fetchPricingQuote(
  */
 export async function fetchAllCampaigns(): Promise<CampaignDto[]> {
   try {
-    const active = await fetchActiveFeedCampaignsOnce();
-    return active.map((c) => ({
-      id: c.id,
-      title: c.title,
-      channelOrAppName: c.channelOrAppName,
-      targetUrl: c.targetUrl,
-      targetUrls: c.targetUrls,
-      serviceId: c.serviceId,
-      serviceName: c.channelOrAppName,
-      platform: c.platform,
-      targetQuantity: c.targetQuantity,
-      currentProgress: c.currentProgress,
-      basePricePKR: c.userRewardPKR,
-      chargedAmountPKR: c.chargedAmountPKR,
-      userRewardPKR: c.userRewardPKR,
-      status: c.status,
-      autoHidden: c.autoHidden,
-      isBoostedCampaign: c.isBoostedCampaign,
-      isGiftCampaign: c.isGiftCampaign,
-      paymentMethod: c.paymentMethod,
-      ownerUid: c.ownerUid,
-      clientEmail: c.clientEmail,
-      durationSeconds: c.durationSeconds,
-    }));
+    return await swrFetch<CampaignDto[]>({
+      cacheKey: 'adminApi_all_campaigns',
+      freshTtlMs: 60_000,
+      staleTtlMs: 5 * 60 * 1000,
+      fetcher: async () => {
+        const active = await fetchActiveFeedCampaignsOnce(false);
+        return active.map((c) => ({
+          id: c.id,
+          title: c.title,
+          channelOrAppName: c.channelOrAppName,
+          targetUrl: c.targetUrl,
+          targetUrls: c.targetUrls,
+          serviceId: c.serviceId,
+          serviceName: c.channelOrAppName,
+          platform: c.platform,
+          targetQuantity: c.targetQuantity,
+          currentProgress: c.currentProgress,
+          basePricePKR: c.userRewardPKR,
+          chargedAmountPKR: c.chargedAmountPKR,
+          userRewardPKR: c.userRewardPKR,
+          status: c.status,
+          autoHidden: c.autoHidden,
+          isBoostedCampaign: c.isBoostedCampaign,
+          isGiftCampaign: c.isGiftCampaign,
+          paymentMethod: c.paymentMethod,
+          ownerUid: c.ownerUid,
+          clientEmail: c.clientEmail,
+          durationSeconds: c.durationSeconds,
+        }));
+      },
+    });
   } catch {
     return [];
   }

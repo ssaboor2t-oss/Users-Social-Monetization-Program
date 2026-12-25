@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   increment,
   limit,
@@ -152,16 +153,25 @@ export async function submitWalletDeposit(params: {
 
   try {
     const tidRef = doc(db, 'usedTransactionIds', normalizedTid);
+    const dupTidMessage = `Duplicate Transaction ID (${rawTid}): Yeh TID pehle hi kisi deposit, campaign ya escrow deal mein use ho chuki hai.`;
     try {
-      const existingTid = await getDoc(tidRef);
-      if (existingTid.exists()) {
-        throw new Error(
-          `Duplicate Transaction ID (${rawTid}): Yeh TID pehle hi kisi deposit, campaign ya escrow deal mein use ho chuki hai.`
-        );
+      const serverTidSnap = await getDocFromServer(tidRef);
+      if (serverTidSnap.exists()) {
+        throw new Error(dupTidMessage);
       }
     } catch (err) {
-      if (err instanceof Error && err.message.startsWith('Duplicate Transaction ID')) {
+      if (err instanceof Error && err.message === dupTidMessage) {
         throw err;
+      }
+      try {
+        const cachedTid = await getDoc(tidRef);
+        if (cachedTid.exists()) {
+          throw new Error(dupTidMessage);
+        }
+      } catch (cacheErr) {
+        if (cacheErr instanceof Error && cacheErr.message === dupTidMessage) {
+          throw cacheErr;
+        }
       }
     }
 
@@ -225,6 +235,16 @@ export async function submitWalletDeposit(params: {
       await batch.commit();
       return depositId;
     } catch (commitErr) {
+      try {
+        const dupCheck = await getDocFromServer(tidRef);
+        if (dupCheck.exists()) {
+          throw new Error(dupTidMessage);
+        }
+      } catch (dupErr) {
+        if (dupErr instanceof Error && dupErr.message === dupTidMessage) {
+          throw dupErr;
+        }
+      }
       handleFirestoreError(commitErr, OperationType.CREATE, `walletDeposits/${depositId}`, false);
       throw commitErr;
     }

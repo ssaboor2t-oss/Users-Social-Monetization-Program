@@ -51,7 +51,7 @@ interface SharedQueryEntry {
 }
 
 const UNSUB_GRACE_MS = 2500;
-const SERVER_REFRESH_MIN_GAP_MS = 2500;
+const SERVER_REFRESH_MIN_GAP_MS = 120_000;
 const USER_STATE_COLLECTIONS = new Set([
   'users',
   'userAccounts',

@@ -38,6 +38,7 @@ import {
 } from './services/auctionService';
 import {
   clearEscrowObserverCaches,
+  isPresenceWindowActive,
   updateEscrowPresenceHeartbeat,
 } from './services/escrowService';
 import { useEarnDashboard } from './hooks/useEarnDashboard';
@@ -289,12 +290,8 @@ export const App: React.FC = () => {
     return () => unbind();
   }, []);
 
-  const [hasVisitedEscrow, setHasVisitedEscrow] = useState<boolean>(() => currentTab === 'ESCROW');
   useEffect(() => {
     saveSessionString('boss_active_tab_v1', currentTab);
-    if (currentTab === 'ESCROW') {
-      setHasVisitedEscrow(true);
-    }
   }, [currentTab]);
 
   useEffect(() => {
@@ -588,35 +585,63 @@ export const App: React.FC = () => {
     syncUserSessionPresence,
   ]);
 
-  // Keep userPresence/{authUid} + users/userAccounts lastSeenAt synced while user is active
+  // Keep userPresence/{authUid} + users/userAccounts lastSeenAt synced only while tab is visible & focused
   useEffect(() => {
     if (!activeSession || activeSession.isDemoGuest || !activeSession.isFirebaseUser || !isSessionUnlocked) {
       return;
     }
     const canonUid = activeSession.uid;
-    const pingOnline = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void updateEscrowPresenceHeartbeat(true, canonUid);
-    };
-    const markOffline = () => {
-      void updateEscrowPresenceHeartbeat(false, canonUid);
-    };
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        pingOnline();
+    let intervalId: number | null = null;
+    const stopHeartbeatTimer = () => {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
       }
     };
+    const pingOnline = () => {
+      if (!isPresenceWindowActive()) {
+        stopHeartbeatTimer();
+        return;
+      }
+      void updateEscrowPresenceHeartbeat(true, canonUid);
+    };
+    const syncTimerState = (triggerPing: boolean) => {
+      if (!isPresenceWindowActive()) {
+        stopHeartbeatTimer();
+        return;
+      }
+      if (triggerPing) {
+        pingOnline();
+      }
+      if (intervalId === null) {
+        intervalId = window.setInterval(pingOnline, 180_000);
+      }
+    };
+    const handleFocus = () => syncTimerState(true);
+    const handleBlur = () => stopHeartbeatTimer();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncTimerState(true);
+      } else {
+        stopHeartbeatTimer();
+      }
+    };
+    const markOffline = () => {
+      stopHeartbeatTimer();
+      void updateEscrowPresenceHeartbeat(false, canonUid);
+    };
 
-    pingOnline();
-    const intervalId = window.setInterval(pingOnline, 75_000);
-    window.addEventListener('focus', pingOnline);
+    syncTimerState(true);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('blur', handleBlur);
     window.addEventListener('pagehide', markOffline);
     window.addEventListener('beforeunload', markOffline);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener('focus', pingOnline);
+      stopHeartbeatTimer();
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('blur', handleBlur);
       window.removeEventListener('pagehide', markOffline);
       window.removeEventListener('beforeunload', markOffline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -710,7 +735,8 @@ export const App: React.FC = () => {
         isSessionUnlocked &&
         !fsService.isCurrentAccountBlocked(activeSession.uid, activeSession.email)
     ),
-    watchListings: hasVisitedEscrow,
+    isActiveScreen: currentTab === 'ESCROW',
+    watchListings: currentTab === 'ESCROW',
     isAdminView: isStaffOrPartner,
     onAlert: showToast,
   });
@@ -826,13 +852,19 @@ export const App: React.FC = () => {
     ]
   );
 
+  const shouldWatchWalletDeposits =
+    currentTab === 'WALLET' || currentTab === 'PROMOTE' || showDepositModal;
+
   useEffect(() => {
     if (!activeSession?.isFirebaseUser || !effectiveUserId) {
       setUserWalletDeposits([]);
       return;
     }
+    if (!shouldWatchWalletDeposits) {
+      return;
+    }
     return observeUserWalletDeposits(effectiveUserId, setUserWalletDeposits);
-  }, [activeSession?.isFirebaseUser, effectiveUserId]);
+  }, [activeSession?.isFirebaseUser, effectiveUserId, shouldWatchWalletDeposits]);
 
   const {
     syncWithClientCampaigns,
@@ -922,7 +954,6 @@ export const App: React.FC = () => {
       clearSharedDocCache();
       clearAuctionObserverCaches();
       clearEscrowObserverCaches();
-      setHasVisitedEscrow(false);
       fsService.clearCanonicalSessionMapping();
       adminApi.setApiBearerToken(null);
       storage.clearAllClientSessionCaches({ preserveBlockedLock: blockedLock });
@@ -1035,11 +1066,12 @@ export const App: React.FC = () => {
     let cancelled = false;
     const runServerVerify = (force = false) => {
       if (cancelled || !fsService.isNetworkOnline()) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const now = Date.now();
       if (
         !force &&
         lastServerVerifyRef.current.uid === activeSession.uid &&
-        now - lastServerVerifyRef.current.ts < 4000
+        now - lastServerVerifyRef.current.ts < 120_000
       ) {
         return;
       }
@@ -1748,7 +1780,7 @@ export const App: React.FC = () => {
               goldenCardStatus={goldenCardStatus}
               goldenCardConfig={earn.platformSettings.goldenCardConfig}
               sharedListings={
-                activeSession.isFirebaseUser && isSessionUnlocked && hasVisitedEscrow
+                activeSession.isFirebaseUser && isSessionUnlocked
                   ? escrowLive.listings
                   : undefined
               }

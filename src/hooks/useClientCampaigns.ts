@@ -521,7 +521,7 @@ export function useClientCampaigns(params: {
           }))
         );
       }
-      if (!isFirebaseUser && userId) {
+      if (isActiveTab && !isFirebaseUser && userId) {
         const remote = await adminApi.fetchAllCampaigns();
         if (cancelled) return;
         const mine = remote.filter((dto) => {
@@ -589,11 +589,11 @@ export function useClientCampaigns(params: {
     return () => {
       cancelled = true;
     };
-  }, [userId, userEmail, isFirebaseUser, resolvePlanStable]);
+  }, [isActiveTab, userId, userEmail, isFirebaseUser, resolvePlanStable]);
 
-  // Debounced server quote refresh
+  // Debounced server quote refresh (only while PROMOTE tab is active)
   useEffect(() => {
-    if (targetCount <= 0) return;
+    if (!isActiveTab || targetCount <= 0) return;
     const handle = window.setTimeout(() => {
       void adminApi
         .fetchPricingQuote(activePlanConfig.serviceId, targetCount, isBoosted)
@@ -602,7 +602,7 @@ export function useClientCampaigns(params: {
         });
     }, 260);
     return () => window.clearTimeout(handle);
-  }, [activePlanConfig.serviceId, targetCount, isBoosted]);
+  }, [isActiveTab, activePlanConfig.serviceId, targetCount, isBoosted]);
 
   const selectCampaignType = useCallback(
     (type: CampaignTypeConfig) => {

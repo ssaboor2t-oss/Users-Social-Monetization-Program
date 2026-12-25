@@ -103,6 +103,12 @@ import {
   subscribeSharedEmailQuery,
 } from '../utils/sharedDocSnapshot';
 import {
+  dedupeInFlight,
+  readSwrCache,
+  swrFetch,
+  writeSwrCache,
+} from '../utils/swrCache';
+import {
   AuthType,
   calculateEarnerTaskRewardPKR,
   DEFAULT_OWNER_EMAILS,
@@ -1478,8 +1484,8 @@ const LEGACY_PRICING_CACHE_KEYS = [
   'boss_social_pricing_catalog_cache_v1',
   'boss_social_rates_cache_v1',
 ];
-const PRICING_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour localStorage cache
-let pricingInFlightPromise: Promise<FsPricingPlan[]> | null = null;
+const PRICING_FRESH_TTL_MS = 5 * 60 * 1000; // 5 min fresh TTL
+const PRICING_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour SWR window
 
 function mapRawToPricingPlan(id: string, raw: Record<string, unknown>): FsPricingPlan {
   const earnerRewardPKR = safeNum(raw.earnerRewardPKR ?? raw.userSharePKR ?? raw.earnerSharePKR, 0);
@@ -1648,21 +1654,25 @@ function extractPlansFromCollectionSnapshot(
   return Array.from(byId.values());
 }
 
-function getPricingCacheFromStorage(): { plans: FsPricingPlan[]; timestamp: number } | null {
+function getPricingCacheFromStorage(
+  maxAgeMs = PRICING_CACHE_TTL_MS
+): { plans: FsPricingPlan[]; timestamp: number; fresh: boolean } | null {
   try {
-    const raw = localStorage.getItem(PRICING_CACHE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && Array.isArray(parsed.plans) && typeof parsed.timestamp === 'number') {
-      if (Date.now() - parsed.timestamp < PRICING_CACHE_TTL_MS) {
-        return {
-          timestamp: parsed.timestamp,
-          plans: (parsed.plans as FsPricingPlan[]).map((p) => ({
-            ...p,
-            name: sanitizeServiceLabel(p.name || p.id),
-          })),
-        };
-      }
+    const swrHit = readSwrCache<FsPricingPlan[]>(
+      'pricing_catalog',
+      PRICING_CACHE_STORAGE_KEY,
+      PRICING_FRESH_TTL_MS,
+      maxAgeMs
+    );
+    if (swrHit && Array.isArray(swrHit.value) && swrHit.value.length > 0) {
+      return {
+        timestamp: swrHit.timestamp,
+        fresh: swrHit.fresh,
+        plans: swrHit.value.map((p) => ({
+          ...p,
+          name: sanitizeServiceLabel(p.name || p.id),
+        })),
+      };
     }
   } catch {
     // ignore
@@ -1673,10 +1683,11 @@ function getPricingCacheFromStorage(): { plans: FsPricingPlan[]; timestamp: numb
 export function savePricingCacheToStorage(plans: FsPricingPlan[]): void {
   try {
     LEGACY_PRICING_CACHE_KEYS.forEach((k) => localStorage.removeItem(k));
-    localStorage.setItem(
-      PRICING_CACHE_STORAGE_KEY,
-      JSON.stringify({ plans, timestamp: Date.now() })
-    );
+    const sanitized = plans.map((p) => ({
+      ...p,
+      name: sanitizeServiceLabel(p.name || p.id),
+    }));
+    writeSwrCache('pricing_catalog', PRICING_CACHE_STORAGE_KEY, sanitized);
   } catch {
     // ignore
   }
@@ -1684,77 +1695,82 @@ export function savePricingCacheToStorage(plans: FsPricingPlan[]): void {
 
 export async function fetchPricingCatalogOnce(forceRefresh = false): Promise<FsPricingPlan[]> {
   const online = isNetworkOnline();
-  // Online startup is strictly live Firestore first; only read localStorage cache when offline
-  if (!online && !forceRefresh) {
-    const cached = getPricingCacheFromStorage();
-    if (cached) return cached.plans;
-  }
-
-  if (pricingInFlightPromise && !forceRefresh) {
-    return pricingInFlightPromise;
-  }
-
   const path = 'pricingCatalog';
-  pricingInFlightPromise = (async () => {
-    try {
-      const [catalogRes, liveRatesRes, mainSettingsRes] = await Promise.allSettled([
-        getDocsServerFirst(query(collection(db, path), limit(25)), true),
-        getDocServerFirst(doc(db, 'platformSettings', 'live_rates'), true),
-        getDocServerFirst(doc(db, 'platformSettings', 'main'), true),
-      ]);
 
-      const prevCache = new Map(liveRateSnapshotCache);
-      if (catalogRes.status === 'fulfilled') {
-        const extracted = extractPlansFromCollectionSnapshot(catalogRes.value.docs);
-        if (extracted.length > 0) {
-          liveRateSnapshotCache.set('pricingCatalog', extracted);
+  try {
+    const plans = await swrFetch<FsPricingPlan[]>({
+      cacheKey: 'pricing_catalog',
+      storageKey: PRICING_CACHE_STORAGE_KEY,
+      freshTtlMs: PRICING_FRESH_TTL_MS,
+      staleTtlMs: PRICING_CACHE_TTL_MS,
+      forceRefresh,
+      isOnline: online,
+      isCacheable: (items) => Array.isArray(items) && items.length > 0,
+      onBackgroundRevalidate: (freshPlans) => {
+        if (freshPlans.length > 0 && liveRateSubscribers.size > 0) {
+          liveRateSubscribers.forEach((cb) => cb(freshPlans, { source: 'firestore' }));
         }
-      }
+      },
+      fetcher: async () => {
+        const useServerBypass = forceRefresh && online;
+        const [catalogRes, liveRatesRes, mainSettingsRes] = await Promise.allSettled([
+          getDocsServerFirst(query(collection(db, path), limit(25)), useServerBypass),
+          getDocServerFirst(doc(db, 'platformSettings', 'live_rates'), useServerBypass),
+          getDocServerFirst(doc(db, 'platformSettings', 'main'), useServerBypass),
+        ]);
 
-      const platformDocs: { id: string; data: () => Record<string, unknown> }[] = [];
-      if (mainSettingsRes.status === 'fulfilled' && mainSettingsRes.value.exists()) {
-        platformDocs.push({
-          id: 'main',
-          data: () => mainSettingsRes.value.data() as Record<string, unknown>,
-        });
-      }
-      if (liveRatesRes.status === 'fulfilled' && liveRatesRes.value.exists()) {
-        platformDocs.push({
-          id: 'live_rates',
-          data: () => liveRatesRes.value.data() as Record<string, unknown>,
-        });
-      }
-      if (platformDocs.length > 0) {
-        const extractedPlatform = extractPlansFromCollectionSnapshot(platformDocs);
-        if (extractedPlatform.length > 0) {
-          liveRateSnapshotCache.set('platformSettings', extractedPlatform);
+        const prevCache = new Map(liveRateSnapshotCache);
+        if (catalogRes.status === 'fulfilled') {
+          const extracted = extractPlansFromCollectionSnapshot(catalogRes.value.docs);
+          if (extracted.length > 0) {
+            liveRateSnapshotCache.set('pricingCatalog', extracted);
+          }
         }
-      }
 
-      const plans =
-        liveRateSnapshotCache.size > 0
-          ? mergeLiveRateCollections()
-          : prevCache.size > 0
+        const platformDocs: { id: string; data: () => Record<string, unknown> }[] = [];
+        if (mainSettingsRes.status === 'fulfilled' && mainSettingsRes.value.exists()) {
+          platformDocs.push({
+            id: 'main',
+            data: () => mainSettingsRes.value.data() as Record<string, unknown>,
+          });
+        }
+        if (liveRatesRes.status === 'fulfilled' && liveRatesRes.value.exists()) {
+          platformDocs.push({
+            id: 'live_rates',
+            data: () => liveRatesRes.value.data() as Record<string, unknown>,
+          });
+        }
+        if (platformDocs.length > 0) {
+          const extractedPlatform = extractPlansFromCollectionSnapshot(platformDocs);
+          if (extractedPlatform.length > 0) {
+            liveRateSnapshotCache.set('platformSettings', extractedPlatform);
+          }
+        }
+
+        const merged =
+          liveRateSnapshotCache.size > 0
             ? mergeLiveRateCollections()
-            : [];
+            : prevCache.size > 0
+              ? mergeLiveRateCollections()
+              : [];
 
-      if (plans.length > 0) {
-        savePricingCacheToStorage(plans);
-      }
-      if (plans.length > 0) return plans;
-      // Offline/unreachable fallback only
-      return !isNetworkOnline() ? (getPricingCacheFromStorage()?.plans ?? []) : [];
-    } catch (error) {
-      if (!isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.LIST, path, false);
-      }
-      return getPricingCacheFromStorage()?.plans ?? [];
-    } finally {
-      pricingInFlightPromise = null;
+        if (merged.length > 0) {
+          savePricingCacheToStorage(merged);
+          return merged;
+        }
+        return getPricingCacheFromStorage()?.plans ?? [];
+      },
+    });
+    return plans.map((p) => ({
+      ...p,
+      name: sanitizeServiceLabel(p.name || p.id),
+    }));
+  } catch (error) {
+    if (!isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.LIST, path, false);
     }
-  })();
-
-  return pricingInFlightPromise;
+    return getPricingCacheFromStorage()?.plans ?? [];
+  }
 }
 
 type PricingCatalogListener = (
@@ -1820,72 +1836,28 @@ function startSharedRateListeners(): void {
   }
   if (liveRateUnsubs.length > 0) return;
 
-  const notifyRateUpdate = () => {
+  const notifyRateUpdate = (source: 'cache' | 'firestore' = 'firestore') => {
     const merged = mergeLiveRateCollections();
     if (merged.length > 0) {
-      // Immediately overwrite any stale localStorage rate cache on live Admin update
-      savePricingCacheToStorage(merged);
-      liveRateSubscribers.forEach((cb) => cb(merged, { source: 'firestore' }));
+      if (source === 'firestore') {
+        savePricingCacheToStorage(merged);
+      }
+      liveRateSubscribers.forEach((cb) => cb(merged, { source }));
     }
   };
 
   let mainSettingsDoc: { id: string; data: () => Record<string, unknown> } | null = null;
   let liveRatesSettingsDoc: { id: string; data: () => Record<string, unknown> } | null = null;
 
-  const emitPlatformSettingRates = () => {
+  const emitPlatformSettingRates = (source: 'cache' | 'firestore') => {
     const docs = [mainSettingsDoc, liveRatesSettingsDoc].filter(
       (d): d is { id: string; data: () => Record<string, unknown> } => d !== null
     );
     const extracted = extractPlansFromCollectionSnapshot(docs);
     if (extracted.length > 0) {
       liveRateSnapshotCache.set('platformSettings', extracted);
-      notifyRateUpdate();
+      notifyRateUpdate(source);
     }
-  };
-
-  let serverRateRefreshInFlight = false;
-  let serverRateRefreshDone = false;
-
-  const refreshRatesFromServer = () => {
-    if (serverRateRefreshInFlight || serverRateRefreshDone || !isNetworkOnline()) return;
-    serverRateRefreshInFlight = true;
-    void Promise.allSettled([
-      getDocsFromServer(query(collection(db, 'pricingCatalog'), limit(25))),
-      getDocFromServer(doc(db, 'platformSettings', 'main')),
-      getDocFromServer(doc(db, 'platformSettings', 'live_rates')),
-    ]).then(([catRes, mainRes, liveRes]) => {
-      serverRateRefreshInFlight = false;
-      serverRateRefreshDone = true;
-      let changed = false;
-      if (catRes.status === 'fulfilled') {
-        const extracted = extractPlansFromCollectionSnapshot(catRes.value.docs);
-        if (extracted.length > 0) {
-          liveRateSnapshotCache.set('pricingCatalog', extracted);
-          changed = true;
-        }
-      }
-      if (mainRes.status === 'fulfilled') {
-        mainSettingsDoc = mainRes.value.exists()
-          ? { id: mainRes.value.id, data: () => (mainRes.value.data() || {}) as Record<string, unknown> }
-          : null;
-        changed = true;
-      }
-      if (liveRes.status === 'fulfilled') {
-        liveRatesSettingsDoc = liveRes.value.exists()
-          ? { id: liveRes.value.id, data: () => (liveRes.value.data() || {}) as Record<string, unknown> }
-          : null;
-        changed = true;
-      }
-      if (changed) {
-        emitPlatformSettingRates();
-        notifyRateUpdate();
-      } else if (!isNetworkOnline()) {
-        const cached = getPricingCacheFromStorage();
-        if (cached?.plans.length) {
-          liveRateSubscribers.forEach((cb) => cb(cached.plans, { source: 'cache' }));
-        }
-      }
-    });
   };
 
   liveRateUnsubs = [
@@ -1893,14 +1865,10 @@ function startSharedRateListeners(): void {
       query(collection(db, 'pricingCatalog'), limit(25)),
       { includeMetadataChanges: false },
       (snapshot) => {
-        if (snapshot.metadata.fromCache && isNetworkOnline() && !serverRateRefreshDone) {
-          refreshRatesFromServer();
-          return;
-        }
         const extracted = extractPlansFromCollectionSnapshot(snapshot.docs);
         if (extracted.length > 0) {
           liveRateSnapshotCache.set('pricingCatalog', extracted);
-          notifyRateUpdate();
+          notifyRateUpdate(snapshot.metadata.fromCache ? 'cache' : 'firestore');
         }
       },
       (error) => {
@@ -1910,24 +1878,16 @@ function startSharedRateListeners(): void {
       }
     ),
     subscribeSharedDoc('platformSettings', 'main', (snap) => {
-      if (snap.metadata.fromCache && isNetworkOnline() && !serverRateRefreshDone) {
-        refreshRatesFromServer();
-        return;
-      }
       mainSettingsDoc = snap.exists()
         ? { id: snap.id, data: () => (snap.data() || {}) as Record<string, unknown> }
         : null;
-      emitPlatformSettingRates();
+      emitPlatformSettingRates(snap.metadata.fromCache ? 'cache' : 'firestore');
     }),
     subscribeSharedDoc('platformSettings', 'live_rates', (snap) => {
-      if (snap.metadata.fromCache && isNetworkOnline() && !serverRateRefreshDone) {
-        refreshRatesFromServer();
-        return;
-      }
       liveRatesSettingsDoc = snap.exists()
         ? { id: snap.id, data: () => (snap.data() || {}) as Record<string, unknown> }
         : null;
-      emitPlatformSettingRates();
+      emitPlatformSettingRates(snap.metadata.fromCache ? 'cache' : 'firestore');
     }),
   ];
 }
@@ -1947,12 +1907,10 @@ function stopSharedRateListeners(): void {
 
 export function observePricingCatalog(onData: PricingCatalogListener): Unsubscribe {
   liveRateSubscribers.add(onData);
-  // Offline fallback only: when online, always wait for live Firestore pricing
-  if (!isNetworkOnline()) {
-    const cached = getPricingCacheFromStorage();
-    if (cached?.plans.length) {
-      onData(cached.plans, { source: 'cache' });
-    }
+  // Stale-while-revalidate: immediately deliver TTL-cached pricing so UI never stalls or hammers server
+  const cached = getPricingCacheFromStorage();
+  if (cached?.plans.length) {
+    onData(cached.plans, { source: 'cache' });
   }
   startSharedRateListeners();
 
@@ -2027,7 +1985,7 @@ function filterAndSortActiveFeedCampaigns(
 }
 
 export async function fetchActiveFeedCampaignsOnce(
-  preferServer = true
+  forceRefresh = false
 ): Promise<FsActiveFeedCampaign[]> {
   if (!auth.currentUser) {
     await ensureFirebaseAuth().catch(() => null);
@@ -2035,15 +1993,24 @@ export async function fetchActiveFeedCampaignsOnce(
   if (!auth.currentUser) return [];
   const path = 'activeFeedCampaigns';
   try {
-    const q = query(
-      collection(db, path),
-      where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
-      limit(35)
-    );
-    const snapshot = await getDocsServerFirst(q, preferServer);
-    return filterAndSortActiveFeedCampaigns(
-      snapshot.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
-    );
+    return await swrFetch<FsActiveFeedCampaign[]>({
+      cacheKey: 'active_feed_campaigns',
+      freshTtlMs: 60_000,
+      staleTtlMs: 5 * 60 * 1000,
+      forceRefresh,
+      isOnline: isNetworkOnline(),
+      fetcher: async () => {
+        const q = query(
+          collection(db, path),
+          where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
+          limit(35)
+        );
+        const snapshot = await getDocsServerFirst(q, forceRefresh && isNetworkOnline());
+        return filterAndSortActiveFeedCampaigns(
+          snapshot.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
+        );
+      },
+    });
   } catch (error) {
     if (!isPermissionDeniedError(error)) {
       handleFirestoreError(error, OperationType.LIST, path, false);
@@ -2054,7 +2021,7 @@ export async function fetchActiveFeedCampaignsOnce(
 
 /**
  * Real-time onSnapshot observer for `activeFeedCampaigns`.
- * Online startup is network-first (suppresses stale cached snapshots until server responds).
+ * Relies on Firestore persistent SDK cache for instant display and automatic live delta sync.
  */
 export function observeActiveFeedCampaigns(
   onData: (campaigns: FsActiveFeedCampaign[]) => void
@@ -2062,8 +2029,6 @@ export function observeActiveFeedCampaigns(
   let disposed = false;
   let snapUnsub: Unsubscribe | null = null;
   let authUnsub: Unsubscribe | null = null;
-  let serverFeedVerified = false;
-  let serverFeedInFlight = false;
 
   const attachFeed = () => {
     if (disposed || snapUnsub || !auth.currentUser || isCurrentAccountBlocked()) return;
@@ -2079,34 +2044,7 @@ export function observeActiveFeedCampaigns(
         const items = filterAndSortActiveFeedCampaigns(
           snapshot.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
         );
-        // When online, never flash stale cached campaigns before server confirms
-        if (snapshot.metadata.fromCache && isNetworkOnline() && !serverFeedVerified) {
-          if (!serverFeedInFlight) {
-            serverFeedInFlight = true;
-            void getDocsFromServer(q)
-              .then((serverSnap) => {
-                serverFeedInFlight = false;
-                serverFeedVerified = true;
-                if (disposed) return;
-                const serverItems = filterAndSortActiveFeedCampaigns(
-                  serverSnap.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
-                );
-                onData(serverItems);
-              })
-              .catch(() => {
-                serverFeedInFlight = false;
-                serverFeedVerified = true;
-                if (!disposed) {
-                  // Offline / unreachable fallback
-                  onData(items);
-                }
-              });
-          }
-          return;
-        }
-        if (!snapshot.metadata.fromCache) {
-          serverFeedVerified = true;
-        }
+        writeSwrCache('active_feed_campaigns', null, items);
         onData(items);
       },
       (error) => {
@@ -2160,88 +2098,90 @@ export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampai
   const path = 'campaigns';
   const authUid = auth.currentUser?.uid || '';
   const queryUids = Array.from(new Set([ownerUid, authUid].filter((v) => v.length > 0)));
-  try {
-    const snaps = await Promise.allSettled(
-      queryUids.flatMap((uidKey) => [
-        getDocsServerFirst(query(collection(db, path), where('ownerUid', '==', uidKey), limit(25)), true),
-        getDocsServerFirst(query(collection(db, path), where('userId', '==', uidKey), limit(25)), true),
-      ])
-    );
-    const byId = new Map<string, FsCampaign>();
-    for (const res of snaps) {
-      if (res.status !== 'fulfilled') continue;
-      for (const d of res.value.docs) {
-        if (byId.has(d.id)) continue;
-        const raw = d.data();
-        const parsedUrls = Array.isArray(raw.targetUrls)
-          ? raw.targetUrls
-              .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
-              .map((u) => u.trim().slice(0, 1000))
-              .slice(0, 10)
-          : undefined;
-        const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
-        byId.set(d.id, {
-          id: d.id,
-          ownerUid: safeStr(raw.ownerUid),
-          title: sanitizeServiceLabel(safeStr(raw.title)),
-          channelOrAppName: safeStr(raw.channelOrAppName),
-          targetUrl: primaryUrl,
-          targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
-          serviceId: safeStr(raw.serviceId),
-          platform: safeStr(raw.platform, 'youtube'),
-          targetQuantity: safeNum(raw.targetQuantity, 1000),
-          currentProgress: safeNum(raw.currentProgress, 0),
-          basePricePKR: safeNum(raw.basePricePKR, 0),
-          taxPercent: typeof raw.taxPercent === 'number' ? raw.taxPercent : undefined,
-          taxAmountPKR: safeNum(raw.taxAmountPKR, 0),
-          boostingFeePKR: safeNum(raw.boostingFeePKR, 0),
-          totalPayablePKR: safeNum(raw.totalPayablePKR, 0),
-          chargedAmountPKR: typeof raw.chargedAmountPKR === 'number' ? raw.chargedAmountPKR : undefined,
-          clientName: safeStr(raw.clientName),
-          clientEmail: typeof raw.clientEmail === 'string' ? raw.clientEmail : undefined,
-          paymentMethod: safeStr(raw.paymentMethod),
-          transactionId: safeStr(raw.transactionId),
-          senderAccountTitle: safeStr(raw.senderAccountTitle),
-          senderAccountNumber: safeStr(raw.senderAccountNumber),
-          paymentProofImage: typeof raw.paymentProofImage === 'string' ? raw.paymentProofImage : undefined,
-          paymentReceiptUrl: typeof raw.paymentReceiptUrl === 'string' ? raw.paymentReceiptUrl : undefined,
-          isBoostedCampaign: Boolean(raw.isBoostedCampaign),
-          isGiftCampaign: Boolean(raw.isGiftCampaign),
-          status: safeStr(raw.status, 'pending_approval'),
-          rawStatus: safeStr(raw.status, 'pending_approval'),
-          rejectionReason:
-            safeStr(
-              raw.rejectionReason ||
-                raw.rejectReason ||
-                raw.cancelReason ||
-                raw.cancellationReason ||
-                raw.statusReason ||
-                raw.rejectionNote ||
-                raw.reason ||
-                raw.adminNote
-            ).trim() || undefined,
-          paidViaWallet: Boolean(raw.paidViaWallet),
-          paymentSource: typeof raw.paymentSource === 'string' ? raw.paymentSource : undefined,
-          hasPurchasedMin200Package: Boolean(raw.hasPurchasedMin200Package),
-          autoHidden: Boolean(raw.autoHidden),
-          durationSeconds:
-            typeof raw.durationSeconds === 'number' && Number.isFinite(raw.durationSeconds) && raw.durationSeconds > 0
-              ? Math.round(raw.durationSeconds)
-              : undefined,
-          createdAt: (raw.createdAt as Timestamp | null) ?? null,
-          updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
-        });
+  return dedupeInFlight(`user_campaigns_${ownerUid}`, async () => {
+    try {
+      const snaps = await Promise.allSettled(
+        queryUids.flatMap((uidKey) => [
+          getDocsServerFirst(query(collection(db, path), where('ownerUid', '==', uidKey), limit(25)), false),
+          getDocsServerFirst(query(collection(db, path), where('userId', '==', uidKey), limit(25)), false),
+        ])
+      );
+      const byId = new Map<string, FsCampaign>();
+      for (const res of snaps) {
+        if (res.status !== 'fulfilled') continue;
+        for (const d of res.value.docs) {
+          if (byId.has(d.id)) continue;
+          const raw = d.data();
+          const parsedUrls = Array.isArray(raw.targetUrls)
+            ? raw.targetUrls
+                .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+                .map((u) => u.trim().slice(0, 1000))
+                .slice(0, 10)
+            : undefined;
+          const primaryUrl = safeStr(raw.targetUrl) || parsedUrls?.[0] || '';
+          byId.set(d.id, {
+            id: d.id,
+            ownerUid: safeStr(raw.ownerUid),
+            title: sanitizeServiceLabel(safeStr(raw.title)),
+            channelOrAppName: safeStr(raw.channelOrAppName),
+            targetUrl: primaryUrl,
+            targetUrls: parsedUrls && parsedUrls.length > 0 ? parsedUrls : undefined,
+            serviceId: safeStr(raw.serviceId),
+            platform: safeStr(raw.platform, 'youtube'),
+            targetQuantity: safeNum(raw.targetQuantity, 1000),
+            currentProgress: safeNum(raw.currentProgress, 0),
+            basePricePKR: safeNum(raw.basePricePKR, 0),
+            taxPercent: typeof raw.taxPercent === 'number' ? raw.taxPercent : undefined,
+            taxAmountPKR: safeNum(raw.taxAmountPKR, 0),
+            boostingFeePKR: safeNum(raw.boostingFeePKR, 0),
+            totalPayablePKR: safeNum(raw.totalPayablePKR, 0),
+            chargedAmountPKR: typeof raw.chargedAmountPKR === 'number' ? raw.chargedAmountPKR : undefined,
+            clientName: safeStr(raw.clientName),
+            clientEmail: typeof raw.clientEmail === 'string' ? raw.clientEmail : undefined,
+            paymentMethod: safeStr(raw.paymentMethod),
+            transactionId: safeStr(raw.transactionId),
+            senderAccountTitle: safeStr(raw.senderAccountTitle),
+            senderAccountNumber: safeStr(raw.senderAccountNumber),
+            paymentProofImage: typeof raw.paymentProofImage === 'string' ? raw.paymentProofImage : undefined,
+            paymentReceiptUrl: typeof raw.paymentReceiptUrl === 'string' ? raw.paymentReceiptUrl : undefined,
+            isBoostedCampaign: Boolean(raw.isBoostedCampaign),
+            isGiftCampaign: Boolean(raw.isGiftCampaign),
+            status: safeStr(raw.status, 'pending_approval'),
+            rawStatus: safeStr(raw.status, 'pending_approval'),
+            rejectionReason:
+              safeStr(
+                raw.rejectionReason ||
+                  raw.rejectReason ||
+                  raw.cancelReason ||
+                  raw.cancellationReason ||
+                  raw.statusReason ||
+                  raw.rejectionNote ||
+                  raw.reason ||
+                  raw.adminNote
+              ).trim() || undefined,
+            paidViaWallet: Boolean(raw.paidViaWallet),
+            paymentSource: typeof raw.paymentSource === 'string' ? raw.paymentSource : undefined,
+            hasPurchasedMin200Package: Boolean(raw.hasPurchasedMin200Package),
+            autoHidden: Boolean(raw.autoHidden),
+            durationSeconds:
+              typeof raw.durationSeconds === 'number' && Number.isFinite(raw.durationSeconds) && raw.durationSeconds > 0
+                ? Math.round(raw.durationSeconds)
+                : undefined,
+            createdAt: (raw.createdAt as Timestamp | null) ?? null,
+            updatedAt: (raw.updatedAt as Timestamp | null) ?? null,
+          });
+        }
       }
+      return Array.from(byId.values()).sort(
+        (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
+      );
+    } catch (error) {
+      if (isCloudUserVerified(ownerUid) && !isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.LIST, path, false);
+      }
+      return [];
     }
-    return Array.from(byId.values()).sort(
-      (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
-    );
-  } catch (error) {
-    if (isCloudUserVerified(ownerUid) && !isPermissionDeniedError(error)) {
-      handleFirestoreError(error, OperationType.LIST, path, false);
-    }
-    return [];
-  }
+  });
 }
 
 export async function createCampaignInFirestore(
@@ -2267,6 +2207,7 @@ export async function createCampaignInFirestore(
     });
     throw anonErr;
   }
+  await readyUser.getIdToken().catch(() => null);
   const uid = requireVerifiedUid();
   assertNotBlockedAccount(uid, campaign.userEmail || campaign.clientEmail);
   const authUid = readyUser.uid;
@@ -8119,19 +8060,18 @@ export async function createPayoutRequestInFirestore(params: {
 }
 
 const RELEASE_LINKS_CACHE_KEY = 'boss_social_release_links_cache_v2';
-const RELEASE_LINKS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour localStorage cache
-let releaseLinksInFlightPromise: Promise<ReleaseLinksConfig> | null = null;
+const RELEASE_LINKS_FRESH_TTL_MS = 10 * 60 * 1000; // 10 min fresh TTL
+const RELEASE_LINKS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour SWR cache
 
 function getReleaseLinksCacheFromStorage(): ReleaseLinksConfig | null {
   try {
-    const raw = localStorage.getItem(RELEASE_LINKS_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && parsed.data && typeof parsed.timestamp === 'number') {
-      if (Date.now() - parsed.timestamp < RELEASE_LINKS_CACHE_TTL_MS) {
-        return parsed.data as ReleaseLinksConfig;
-      }
-    }
+    const swrHit = readSwrCache<ReleaseLinksConfig>(
+      'platform_release_links',
+      RELEASE_LINKS_CACHE_KEY,
+      RELEASE_LINKS_FRESH_TTL_MS,
+      RELEASE_LINKS_CACHE_TTL_MS
+    );
+    return swrHit?.value ?? null;
   } catch {
     // ignore
   }
@@ -8140,10 +8080,7 @@ function getReleaseLinksCacheFromStorage(): ReleaseLinksConfig | null {
 
 function saveReleaseLinksCacheToStorage(data: ReleaseLinksConfig) {
   try {
-    localStorage.setItem(
-      RELEASE_LINKS_CACHE_KEY,
-      JSON.stringify({ data, timestamp: Date.now() })
-    );
+    writeSwrCache('platform_release_links', RELEASE_LINKS_CACHE_KEY, data);
   } catch {
     // ignore
   }
@@ -8152,95 +8089,84 @@ function saveReleaseLinksCacheToStorage(data: ReleaseLinksConfig) {
 export async function fetchPlatformReleaseLinksOnce(
   forceRefresh = false
 ): Promise<ReleaseLinksConfig> {
-  if (!isNetworkOnline() && !forceRefresh) {
-    const cached = getReleaseLinksCacheFromStorage();
-    if (cached) return cached;
+  const online = isNetworkOnline();
+  try {
+    return await swrFetch<ReleaseLinksConfig>({
+      cacheKey: 'platform_release_links',
+      storageKey: RELEASE_LINKS_CACHE_KEY,
+      freshTtlMs: RELEASE_LINKS_FRESH_TTL_MS,
+      staleTtlMs: RELEASE_LINKS_CACHE_TTL_MS,
+      forceRefresh,
+      isOnline: online,
+      fetcher: async () => {
+        const docRef = doc(db, 'platformConfig', 'release_links');
+        const snap = await getDocServerFirst(docRef, forceRefresh && online);
+        if (!snap.exists()) {
+          saveReleaseLinksCacheToStorage(DEFAULT_RELEASE_LINKS);
+          return DEFAULT_RELEASE_LINKS;
+        }
+        const raw = snap.data();
+        const forceAt =
+          raw.forceOtaRefreshAt instanceof Timestamp
+            ? raw.forceOtaRefreshAt.toMillis()
+            : typeof raw.forceOtaRefreshAt === 'number'
+              ? raw.forceOtaRefreshAt
+              : null;
+
+        const rawApk = safeStr(raw.androidApkUrl).trim();
+        const rawExe = safeStr(raw.windowsExeUrl).trim();
+        const isLegacyPlaceholder = (u: string) =>
+          !u ||
+          u.includes('github.com/bosssocial/') ||
+          u.includes('github.com/ssaboor2t/boss-social/');
+
+        const resolved: ReleaseLinksConfig = {
+          androidApkUrl: isLegacyPlaceholder(rawApk)
+            ? DEFAULT_RELEASE_LINKS.androidApkUrl
+            : rawApk,
+          windowsExeUrl: isLegacyPlaceholder(rawExe)
+            ? DEFAULT_RELEASE_LINKS.windowsExeUrl
+            : rawExe,
+          webAppUrl: safeStr(raw.webAppUrl) || DEFAULT_RELEASE_LINKS.webAppUrl,
+          version: safeStr(raw.latestVersion || raw.version) || DEFAULT_RELEASE_LINKS.version,
+          latestApkVersion: safeStr(raw.latestApkVersion || raw.apkVersion || raw.nativeApkVersion) || undefined,
+          latestExeVersion: safeStr(raw.latestExeVersion || raw.exeVersion || raw.nativeExeVersion) || undefined,
+          minRequiredApkVersion: safeStr(raw.minRequiredApkVersion || raw.minApkVersion) || undefined,
+          minRequiredExeVersion: safeStr(raw.minRequiredExeVersion || raw.minExeVersion) || undefined,
+          forceNativeUpdate: Boolean(raw.forceNativeUpdate || raw.forceUpdate),
+          forceApkUpdate: Boolean(raw.forceApkUpdate),
+          forceExeUpdate: Boolean(raw.forceExeUpdate),
+          buildTime: safeStr(raw.buildTime),
+          forceOtaRefreshAt: forceAt,
+          releaseNotes: safeStr(raw.releaseNotes) || DEFAULT_RELEASE_LINKS.releaseNotes,
+          updatedAtMillis: raw.updatedAt instanceof Timestamp ? raw.updatedAt.toMillis() : Date.now(),
+        };
+        saveReleaseLinksCacheToStorage(resolved);
+        return resolved;
+      },
+    });
+  } catch (err) {
+    console.warn(
+      'fetchPlatformReleaseLinksOnce notice (using defaults):',
+      err instanceof Error ? err.message : String(err)
+    );
+    return getReleaseLinksCacheFromStorage() ?? DEFAULT_RELEASE_LINKS;
   }
-
-  if (releaseLinksInFlightPromise && !forceRefresh) {
-    return releaseLinksInFlightPromise;
-  }
-
-  releaseLinksInFlightPromise = (async () => {
-    try {
-      const docRef = doc(db, 'platformConfig', 'release_links');
-      const snap = await getDocServerFirst(docRef, true);
-      if (!snap.exists()) {
-        saveReleaseLinksCacheToStorage(DEFAULT_RELEASE_LINKS);
-        return DEFAULT_RELEASE_LINKS;
-      }
-      const raw = snap.data();
-      const forceAt =
-        raw.forceOtaRefreshAt instanceof Timestamp
-          ? raw.forceOtaRefreshAt.toMillis()
-          : typeof raw.forceOtaRefreshAt === 'number'
-            ? raw.forceOtaRefreshAt
-            : null;
-
-      const rawApk = safeStr(raw.androidApkUrl).trim();
-      const rawExe = safeStr(raw.windowsExeUrl).trim();
-      const isLegacyPlaceholder = (u: string) =>
-        !u ||
-        u.includes('github.com/bosssocial/') ||
-        u.includes('github.com/ssaboor2t/boss-social/');
-
-      const resolved: ReleaseLinksConfig = {
-        androidApkUrl: isLegacyPlaceholder(rawApk)
-          ? DEFAULT_RELEASE_LINKS.androidApkUrl
-          : rawApk,
-        windowsExeUrl: isLegacyPlaceholder(rawExe)
-          ? DEFAULT_RELEASE_LINKS.windowsExeUrl
-          : rawExe,
-        webAppUrl: safeStr(raw.webAppUrl) || DEFAULT_RELEASE_LINKS.webAppUrl,
-        version: safeStr(raw.latestVersion || raw.version) || DEFAULT_RELEASE_LINKS.version,
-        latestApkVersion: safeStr(raw.latestApkVersion || raw.apkVersion || raw.nativeApkVersion) || undefined,
-        latestExeVersion: safeStr(raw.latestExeVersion || raw.exeVersion || raw.nativeExeVersion) || undefined,
-        minRequiredApkVersion: safeStr(raw.minRequiredApkVersion || raw.minApkVersion) || undefined,
-        minRequiredExeVersion: safeStr(raw.minRequiredExeVersion || raw.minExeVersion) || undefined,
-        forceNativeUpdate: Boolean(raw.forceNativeUpdate || raw.forceUpdate),
-        forceApkUpdate: Boolean(raw.forceApkUpdate),
-        forceExeUpdate: Boolean(raw.forceExeUpdate),
-        buildTime: safeStr(raw.buildTime),
-        forceOtaRefreshAt: forceAt,
-        releaseNotes: safeStr(raw.releaseNotes) || DEFAULT_RELEASE_LINKS.releaseNotes,
-        updatedAtMillis: raw.updatedAt instanceof Timestamp ? raw.updatedAt.toMillis() : Date.now(),
-      };
-      saveReleaseLinksCacheToStorage(resolved);
-      return resolved;
-    } catch (err) {
-      console.warn(
-        'fetchPlatformReleaseLinksOnce notice (using defaults):',
-        err instanceof Error ? err.message : String(err)
-      );
-      return getReleaseLinksCacheFromStorage() ?? DEFAULT_RELEASE_LINKS;
-    } finally {
-      releaseLinksInFlightPromise = null;
-    }
-  })();
-
-  return releaseLinksInFlightPromise;
 }
 
 export function observePlatformReleaseLinks(
   onData: (links: ReleaseLinksConfig) => void
 ): Unsubscribe {
   let active = true;
-  let serverReleaseVerified = false;
+  const cached = getReleaseLinksCacheFromStorage();
+  if (cached) {
+    onData(cached);
+  }
   const unsub = subscribeSharedDoc(
     'platformConfig',
     'release_links',
     (snap) => {
       if (!active) return;
-      if (snap.metadata.fromCache && isNetworkOnline() && !serverReleaseVerified) {
-        serverReleaseVerified = true;
-        void fetchPlatformReleaseLinksOnce(true).then((fresh) => {
-          if (active) onData(fresh);
-        });
-        return;
-      }
-      if (!snap.metadata.fromCache) {
-        serverReleaseVerified = true;
-      }
       if (!snap.exists()) {
         onData(DEFAULT_RELEASE_LINKS);
         return;
@@ -8373,19 +8299,20 @@ function normalizeStringList(raw: unknown): string[] {
 }
 
 const PLATFORM_SETTINGS_CACHE_KEY = 'boss_social_platform_settings_cache_v1';
+const PLATFORM_SETTINGS_FRESH_TTL_MS = 5 * 60 * 1000;
+const PLATFORM_SETTINGS_STALE_TTL_MS = 60 * 60 * 1000;
 
 let cachedPlatformMainSettings: PlatformMainSettings = DEFAULT_PLATFORM_MAIN_SETTINGS;
 
 function getOfflinePlatformMainSettingsCache(): PlatformMainSettings | null {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    const raw = window.localStorage.getItem(PLATFORM_SETTINGS_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { data?: PlatformMainSettings } | PlatformMainSettings;
-    const candidate =
-      parsed && typeof parsed === 'object' && 'data' in parsed && parsed.data
-        ? parsed.data
-        : (parsed as PlatformMainSettings);
+    const swrHit = readSwrCache<PlatformMainSettings>(
+      'platform_main_settings',
+      PLATFORM_SETTINGS_CACHE_KEY,
+      PLATFORM_SETTINGS_FRESH_TTL_MS,
+      PLATFORM_SETTINGS_STALE_TTL_MS
+    );
+    const candidate = swrHit?.value;
     if (!candidate || typeof candidate !== 'object' || !candidate.featureFlags) {
       return null;
     }
@@ -8397,11 +8324,7 @@ function getOfflinePlatformMainSettingsCache(): PlatformMainSettings | null {
 
 function savePlatformMainSettingsCache(settings: PlatformMainSettings): void {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(
-      PLATFORM_SETTINGS_CACHE_KEY,
-      JSON.stringify({ data: settings, timestamp: Date.now() })
-    );
+    writeSwrCache('platform_main_settings', PLATFORM_SETTINGS_CACHE_KEY, settings);
   } catch {
     // ignore storage quota errors
   }
@@ -8956,51 +8879,13 @@ export function observePlatformMainSettings(
   };
 
   let hasEmitted = false;
-  let serverSettingsVerified = false;
-  let serverSettingsInFlight = false;
   let disposed = false;
 
-  const refreshSettingsFromServer = () => {
-    if (serverSettingsInFlight || serverSettingsVerified || disposed) return;
-    serverSettingsInFlight = true;
-    void Promise.allSettled([
-      getDocFromServer(doc(db, 'platformSettings', 'main')),
-      getDocFromServer(doc(db, 'platformSettings', 'live_rates')),
-    ]).then(([mainRes, liveRes]) => {
-      serverSettingsInFlight = false;
-      serverSettingsVerified = true;
-      if (disposed) return;
-      const anyFulfilled = mainRes.status === 'fulfilled' || liveRes.status === 'fulfilled';
-      if (mainRes.status === 'fulfilled') {
-        mainData = mainRes.value.exists() ? (mainRes.value.data() as Record<string, unknown>) : {};
-      }
-      if (liveRes.status === 'fulfilled') {
-        liveRatesData = liveRes.value.exists() ? (liveRes.value.data() as Record<string, unknown>) : {};
-      }
-      if (anyFulfilled) {
-        hasEmitted = true;
-        emitMerged();
-      } else if (!hasEmitted) {
-        hasEmitted = true;
-        const offlineCached = getOfflinePlatformMainSettingsCache();
-        if (offlineCached) {
-          cachedPlatformMainSettings = offlineCached;
-          onData(offlineCached);
-        } else {
-          onData(DEFAULT_PLATFORM_MAIN_SETTINGS);
-        }
-      }
-    });
-  };
-
-  // Offline fallback only
-  if (!isNetworkOnline()) {
-    const offlineCached = getOfflinePlatformMainSettingsCache();
-    if (offlineCached) {
-      hasEmitted = true;
-      cachedPlatformMainSettings = offlineCached;
-      onData(offlineCached);
-    }
+  const initialCached = getOfflinePlatformMainSettingsCache();
+  if (initialCached) {
+    hasEmitted = true;
+    cachedPlatformMainSettings = initialCached;
+    onData(initialCached);
   }
 
   const unsubMain = subscribeSharedDoc(
@@ -9008,11 +8893,6 @@ export function observePlatformMainSettings(
     'main',
     (snap) => {
       if (disposed) return;
-      if (snap.metadata.fromCache && isNetworkOnline() && !serverSettingsVerified) {
-        refreshSettingsFromServer();
-        return;
-      }
-      if (!snap.metadata.fromCache) serverSettingsVerified = true;
       mainData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
       hasEmitted = true;
       emitMerged();
@@ -9020,7 +8900,7 @@ export function observePlatformMainSettings(
     () => {
       if (disposed || hasEmitted) return;
       hasEmitted = true;
-      const offlineCached = !isNetworkOnline() ? getOfflinePlatformMainSettingsCache() : null;
+      const offlineCached = getOfflinePlatformMainSettingsCache();
       onData(offlineCached ?? DEFAULT_PLATFORM_MAIN_SETTINGS);
     }
   );
@@ -9030,11 +8910,6 @@ export function observePlatformMainSettings(
     'live_rates',
     (snap) => {
       if (disposed) return;
-      if (snap.metadata.fromCache && isNetworkOnline() && !serverSettingsVerified) {
-        refreshSettingsFromServer();
-        return;
-      }
-      if (!snap.metadata.fromCache) serverSettingsVerified = true;
       liveRatesData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
       emitMerged();
     },

@@ -14,11 +14,7 @@ import {
   User as FirebaseUser,
   UserCredential,
 } from 'firebase/auth';
-import {
-  doc,
-  getDocFromServer,
-} from 'firebase/firestore';
-import { auth, authPersistenceReady, db, ensureFirebaseAuth, googleProvider } from '../firebase';
+import { auth, authPersistenceReady, ensureFirebaseAuth, googleProvider } from '../firebase';
 import {
   clearSharedDocCache,
   refreshSharedUserDocsFromServer,
@@ -714,6 +710,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const authUidNow = auth.currentUser?.uid && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
       const usrAuthUidNow = authUidNow ? `usr_${authUidNow}` : '';
+
       const accountPairs: Array<{ doc: Record<string, unknown> | null; fromCache: boolean }> = [
         { doc: safeU, fromCache: uFromCache },
         { doc: safeA, fromCache: aFromCache },
@@ -751,98 +748,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const triggerCanonicalServerBlockVerify = () => {
         if (serverBlockRefreshInFlight || cancelled) return;
         serverBlockRefreshInFlight = true;
-        const hasDistinctAuth = Boolean(authUidNow && authUidNow !== targetUid);
-        const hasDistinctUsr = Boolean(
-          usrAuthUidNow && usrAuthUidNow !== targetUid && usrAuthUidNow !== authUidNow
-        );
-        void Promise.allSettled([
-          getDocFromServer(doc(db, 'users', targetUid)),
-          getDocFromServer(doc(db, 'userAccounts', targetUid)),
-          getDocFromServer(doc(db, 'userWallets', targetUid)),
-          getDocFromServer(doc(db, 'wallets', targetUid)),
-          ...(hasDistinctAuth
-            ? [
-                getDocFromServer(doc(db, 'users', authUidNow)),
-                getDocFromServer(doc(db, 'userAccounts', authUidNow)),
-                getDocFromServer(doc(db, 'userWallets', authUidNow)),
-                getDocFromServer(doc(db, 'wallets', authUidNow)),
-              ]
-            : [
-                Promise.resolve(null),
-                Promise.resolve(null),
-                Promise.resolve(null),
-                Promise.resolve(null),
-              ]),
-          ...(hasDistinctUsr
-            ? [
-                getDocFromServer(doc(db, 'users', usrAuthUidNow)),
-                getDocFromServer(doc(db, 'userAccounts', usrAuthUidNow)),
-                getDocFromServer(doc(db, 'userWallets', usrAuthUidNow)),
-                getDocFromServer(doc(db, 'wallets', usrAuthUidNow)),
-              ]
-            : [
-                Promise.resolve(null),
-                Promise.resolve(null),
-                Promise.resolve(null),
-                Promise.resolve(null),
-              ]),
-        ]).then(([sU, sA, sW, sLw, sAU, sAA, sAW, sALw, sUU, sUA, sUW, sULw]) => {
+        void refreshSharedUserDocsFromServer().finally(() => {
           serverBlockRefreshInFlight = false;
           serverBlockRefreshDone = true;
-          if (cancelled) return;
-          if (sU && sU.status === 'fulfilled' && sU.value) {
-            uFromCache = false;
-            uRaw = sU.value.exists() ? (sU.value.data() as Record<string, unknown>) : null;
+          serverZeroRefreshDone = true;
+          if (!cancelled) {
+            emitCanonical();
           }
-          if (sA && sA.status === 'fulfilled' && sA.value) {
-            aFromCache = false;
-            aRaw = sA.value.exists() ? (sA.value.data() as Record<string, unknown>) : null;
-          }
-          if (sW && sW.status === 'fulfilled' && sW.value) {
-            wFromCache = false;
-            wRaw = sW.value.exists() ? (sW.value.data() as Record<string, unknown>) : null;
-          }
-          if (sLw && sLw.status === 'fulfilled' && sLw.value) {
-            lwFromCache = false;
-            lwRaw = sLw.value.exists() ? (sLw.value.data() as Record<string, unknown>) : null;
-          }
-          if (sAU && sAU.status === 'fulfilled' && sAU.value) {
-            authUFromCache = false;
-            authURaw = sAU.value.exists() ? (sAU.value.data() as Record<string, unknown>) : null;
-          }
-          if (sAA && sAA.status === 'fulfilled' && sAA.value) {
-            authAFromCache = false;
-            authARaw = sAA.value.exists() ? (sAA.value.data() as Record<string, unknown>) : null;
-          }
-          if (sAW && sAW.status === 'fulfilled' && sAW.value) {
-            authWFromCache = false;
-            authWRaw = sAW.value.exists() ? (sAW.value.data() as Record<string, unknown>) : null;
-          }
-          if (sALw && sALw.status === 'fulfilled' && sALw.value) {
-            authLwFromCache = false;
-            authLwRaw = sALw.value.exists() ? (sALw.value.data() as Record<string, unknown>) : null;
-          }
-          if (sUU && sUU.status === 'fulfilled' && sUU.value) {
-            usrUFromCache = false;
-            usrURaw = sUU.value.exists() ? (sUU.value.data() as Record<string, unknown>) : null;
-          }
-          if (sUA && sUA.status === 'fulfilled' && sUA.value) {
-            usrAFromCache = false;
-            usrARaw = sUA.value.exists() ? (sUA.value.data() as Record<string, unknown>) : null;
-          }
-          if (sUW && sUW.status === 'fulfilled' && sUW.value) {
-            usrWFromCache = false;
-            usrWRaw = sUW.value.exists() ? (sUW.value.data() as Record<string, unknown>) : null;
-          }
-          if (sULw && sULw.status === 'fulfilled' && sULw.value) {
-            usrLwFromCache = false;
-            usrLwRaw = sULw.value.exists() ? (sULw.value.data() as Record<string, unknown>) : null;
-          }
-          emitCanonical();
         });
       };
 
-      // Network-first when online: never emit stale cached canonical user before server confirms
+      // When online and all snapshots came solely from local cache, wait once for the
+      // single shared throttled server refresh before emitting canonical user state.
       if (isNetworkOnline() && allAccDocsFromCache && !serverBlockRefreshDone) {
         if (serverBlockTimer) {
           clearTimeout(serverBlockTimer);
@@ -860,34 +777,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!blockResolution.isBlocked && !isForceLogoutTriggered && maxBal === 0 && receivedBalSources.size < expectedBalSourcesCount) {
         return;
       }
-      // If all loaded docs are from local cache and still show 0, verify once against server before committing 0
+      // If all loaded docs are from local cache and still show 0, verify once via shared server refresh before committing 0
       if (!blockResolution.isBlocked && !isForceLogoutTriggered && maxBal === 0 && (uFromCache || aFromCache || wFromCache) && !serverZeroRefreshDone) {
-        if (!serverZeroRefreshInFlight) {
+        if (!serverZeroRefreshInFlight && isNetworkOnline()) {
           serverZeroRefreshInFlight = true;
-          void Promise.allSettled([
-            getDocFromServer(doc(db, 'userWallets', targetUid)),
-            getDocFromServer(doc(db, 'users', targetUid)),
-            getDocFromServer(doc(db, 'userAccounts', targetUid)),
-          ]).then(([sW, sU, sA]) => {
+          void refreshSharedUserDocsFromServer().finally(() => {
             serverZeroRefreshInFlight = false;
             serverZeroRefreshDone = true;
-            if (cancelled) return;
-            if (sW.status === 'fulfilled') {
-              wFromCache = false;
-              wRaw = sW.value.exists() ? (sW.value.data() as Record<string, unknown>) : null;
+            if (!cancelled) {
+              emitCanonical();
             }
-            if (sU.status === 'fulfilled') {
-              uFromCache = false;
-              uRaw = sU.value.exists() ? (sU.value.data() as Record<string, unknown>) : null;
-            }
-            if (sA.status === 'fulfilled') {
-              aFromCache = false;
-              aRaw = sA.value.exists() ? (sA.value.data() as Record<string, unknown>) : null;
-            }
-            emitCanonical();
           });
+          return;
         }
-        return;
+        serverZeroRefreshDone = true;
       }
 
       const stored = storage.getUser();
@@ -1413,13 +1316,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
-      // Server-First Verification on App Boot & Page Focus (bypasses offline cache via getDocFromServer / getDocsFromServer)
+      // Throttled Server Verification on App Boot & Page Focus (shared 120s gap via refreshSharedUserDocsFromServer)
       if (isNetworkOnline()) {
-        void refreshSharedUserDocsFromServer({ force: true });
+        void refreshSharedUserDocsFromServer();
       }
       const handleServerRevalidate = () => {
         if (cancelled) return;
-        if (document.visibilityState && document.visibilityState !== 'visible') return;
+        if (typeof document !== 'undefined') {
+          if (document.visibilityState && document.visibilityState !== 'visible') return;
+          if (typeof document.hasFocus === 'function' && !document.hasFocus()) return;
+        }
         if (isNetworkOnline()) {
           void refreshSharedUserDocsFromServer();
         }

@@ -985,18 +985,7 @@ export function useEarnDashboard(params: {
   const activeTaskRef = useRef(activeTask);
   activeTaskRef.current = activeTask;
 
-  const [hasVisitedTeam, setHasVisitedTeam] = useState(() => activeSection === 'TEAM');
-  const [hasVisitedWallet, setHasVisitedWallet] = useState(
-    () => activeSection === 'WALLET' || showWithdrawalDialog
-  );
-  useEffect(() => {
-    if (activeSection === 'TEAM') {
-      setHasVisitedTeam(true);
-    }
-    if (activeSection === 'WALLET' || showWithdrawalDialog) {
-      setHasVisitedWallet(true);
-    }
-  }, [activeSection, showWithdrawalDialog]);
+  const lastOnlineReconnectAtRef = useRef<number>(0);
 
   const isUnsupportedStandaloneLikeTask = useCallback(
     (
@@ -2080,51 +2069,59 @@ export function useEarnDashboard(params: {
       )
     );
 
-    const hasLiveFbAuth =
-      isFirebaseUser || Boolean(auth.currentUser);
-
-    if (hasLiveFbAuth) {
-      unsubs.push(
-        fsService.observeActiveFeedCampaigns((feedItems) => {
-          fetchedFeedUidRef.current = userId;
-          applyActiveFeedCampaignsRef.current(feedItems);
-        })
-      );
-
-      unsubs.push(
-        fsService.observeUserCompletedTaskIds(
-          userId,
-          currentEmail,
-          (ids) => {
-            fetchedSubmissionsUidRef.current = userId;
-            mergeCompletedIdsRef.current(ids);
-          },
-          (pendingSummary) => {
-            const safePendingSum = roundPkr(Math.max(0, pendingSummary.pendingSumPKR));
-            liveTaskPendingRef.current = {
-              known: true,
-              count: pendingSummary.pendingCount,
-              sumPKR: safePendingSum,
-            };
-            setWalletState((current) =>
-              current.pendingEarningsPkr === safePendingSum
-                ? current
-                : { ...current, pendingEarningsPkr: safePendingSum }
-            );
-          }
-        )
-      );
-    }
-
     return () => {
       window.clearTimeout(loadingSafetyTimer);
       unsubs.forEach((u) => u());
     };
   }, [userId, isFirebaseUser, authReadyUid]);
 
-  // Live Referrals & Team listener: immediately attached and latched for the session
+  // Scoped EARN / WALLET listeners: active task feed & user submission/pending-sum watcher
+  // Only attached on EARN or WALLET (needed for pending earnings) and detached on other tabs.
+  const shouldWatchEarnFeed = activeSection === 'EARN' || activeSection === 'WALLET';
   useEffect(() => {
-    if (!isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+    if (!shouldWatchEarnFeed || !userId || !fsService.isCloudUserVerified(userId)) {
+      return;
+    }
+    const hasLiveFbAuth = isFirebaseUser || Boolean(auth.currentUser);
+    if (!hasLiveFbAuth) {
+      return;
+    }
+    const currentEmail = userEmailRef.current;
+    const unsubFeed = fsService.observeActiveFeedCampaigns((feedItems) => {
+      fetchedFeedUidRef.current = userId;
+      applyActiveFeedCampaignsRef.current(feedItems);
+    });
+    const unsubCompleted = fsService.observeUserCompletedTaskIds(
+      userId,
+      currentEmail,
+      (ids) => {
+        fetchedSubmissionsUidRef.current = userId;
+        mergeCompletedIdsRef.current(ids);
+      },
+      (pendingSummary) => {
+        const safePendingSum = roundPkr(Math.max(0, pendingSummary.pendingSumPKR));
+        liveTaskPendingRef.current = {
+          known: true,
+          count: pendingSummary.pendingCount,
+          sumPKR: safePendingSum,
+        };
+        setWalletState((current) =>
+          current.pendingEarningsPkr === safePendingSum
+            ? current
+            : { ...current, pendingEarningsPkr: safePendingSum }
+        );
+      }
+    );
+    return () => {
+      unsubFeed();
+      unsubCompleted();
+    };
+  }, [shouldWatchEarnFeed, userId, isFirebaseUser, authReadyUid]);
+
+  // Scoped TEAM referrals listener: attached ONLY while TEAM screen is active
+  const isTeamScreenActive = activeSection === 'TEAM';
+  useEffect(() => {
+    if (!isTeamScreenActive || !isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
       return;
     }
     const activeRefCode =
@@ -2171,11 +2168,12 @@ export function useEarnDashboard(params: {
         };
       });
     });
-  }, [hasVisitedTeam, isFirebaseUser, userId, authReadyUid]);
+  }, [isTeamScreenActive, isFirebaseUser, userId, authReadyUid]);
 
-  // Secondary WALLET payouts/withdrawals listener: lazily attach ONLY when WALLET opens and latch for session
+  // Scoped WALLET payouts/withdrawals listener: attached ONLY while WALLET or withdrawal dialog is active
+  const isWalletPayoutsActive = activeSection === 'WALLET' || showWithdrawalDialog;
   useEffect(() => {
-    if (!hasVisitedWallet || !isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
+    if (!isWalletPayoutsActive || !isFirebaseUser || !userId || !fsService.isCloudUserVerified(userId)) {
       return;
     }
     return fsService.observeUserWithdrawals(userId, userEmailRef.current, (fsPayouts) => {
@@ -2189,7 +2187,7 @@ export function useEarnDashboard(params: {
         pendingWithdrawal: activeBanner,
       }));
     });
-  }, [hasVisitedWallet, isFirebaseUser, userId, authReadyUid]);
+  }, [isWalletPayoutsActive, isFirebaseUser, userId, authReadyUid]);
 
   // Real-time onSnapshot listener on platformSettings/main merged with platformSettings/live_rates
   useEffect(() => {
@@ -2199,13 +2197,13 @@ export function useEarnDashboard(params: {
     });
   }, []);
 
-  // API hydration (pricing & initial feed fallback)
+  // API hydration (pricing & initial feed fallback; earner feed only fetched on EARN)
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       const [plans, liveCampaigns] = await Promise.all([
         adminApi.fetchPricingPlans(),
-        adminApi.fetchEarnerCampaigns(),
+        activeSection === 'EARN' ? adminApi.fetchEarnerCampaigns() : Promise.resolve([]),
       ]);
       if (cancelled) return;
       if (plans.length && !hasLiveFirestoreRatesRef.current) {
@@ -3410,21 +3408,34 @@ export function useEarnDashboard(params: {
     ]);
   }, [refreshEarnFeedAndSubmissions, refreshUserReferrals, refreshUserPayouts]);
 
-  // On reconnect after offline mode, immediately fetch fresh live Firestore data and overwrite caches
+  // On reconnect after offline mode, revalidate with 60s cooldown respecting SWR TTL caches
   useEffect(() => {
     if (typeof window === 'undefined' || !userId || !isFirebaseUser) return;
     const handleOnlineReconnect = () => {
-      void Promise.allSettled([
-        fsService.fetchPricingCatalogOnce(true),
-        fsService.fetchPlatformReleaseLinksOnce(true),
-        refreshAllLiveData(),
-      ]);
+      const now = Date.now();
+      if (now - lastOnlineReconnectAtRef.current < 60_000) return;
+      lastOnlineReconnectAtRef.current = now;
+      const tasksToRun: Array<Promise<unknown>> = [
+        fsService.fetchPricingCatalogOnce(false),
+        fsService.fetchPlatformReleaseLinksOnce(false),
+        refreshSharedUserDocsFromServer(),
+      ];
+      if (activeSection === 'EARN' || activeSection === 'WALLET') {
+        tasksToRun.push(refreshEarnFeedAndSubmissions(false));
+      }
+      if (activeSection === 'TEAM') {
+        tasksToRun.push(refreshUserReferrals(false));
+      }
+      if (activeSection === 'WALLET') {
+        tasksToRun.push(refreshUserPayouts(false));
+      }
+      void Promise.allSettled(tasksToRun);
     };
     window.addEventListener('online', handleOnlineReconnect);
     return () => {
       window.removeEventListener('online', handleOnlineReconnect);
     };
-  }, [userId, isFirebaseUser, refreshAllLiveData]);
+  }, [userId, isFirebaseUser, activeSection, refreshEarnFeedAndSubmissions, refreshUserReferrals, refreshUserPayouts]);
 
   return {
     tasks: availableTasks,

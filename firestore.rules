@@ -946,12 +946,12 @@ service cloud.firestore {
     // PLATFORM CONFIG, LIVE RATES & PUBLIC SETTINGS (Read-Only for Users)
     // =========================================================================
     match /platformSettings/{docId} {
-      allow read: if true;
+      allow read: if isSignedIn();
       allow write: if isAdmin();
     }
 
     match /platformConfig/{docId} {
-      allow read: if true;
+      allow read: if isSignedIn();
       allow write: if isAdmin();
     }
 
@@ -966,12 +966,12 @@ service cloud.firestore {
     }
 
     match /configs/{docId} {
-      allow read: if true;
+      allow read: if isSignedIn();
       allow write: if isAdmin();
     }
 
     match /settings/{docId} {
-      allow read: if true;
+      allow read: if isSignedIn();
       allow write: if isAdmin();
     }
 
@@ -1302,7 +1302,7 @@ service cloud.firestore {
           request.resource.data.get('isFreeCampaign', false) == true
           || request.resource.data.get('amountPaidPKR', -1) == 0
           || !('amountPaidPKR' in request.resource.data)
-          || (request.resource.data.amountPaidPKR is number && request.resource.data.amountPaidPKR >= 0)
+          || nonNegNum(request.resource.data.amountPaidPKR)
         )
         && (!('paymentProofImage' in request.resource.data) || safeStr(request.resource.data.paymentProofImage, 750000));
       allow update: if isSignedIn()
@@ -1831,7 +1831,15 @@ service cloud.firestore {
     match /listingInquiries/{inquiryId} {
       allow read, write: if isAdmin();
       allow get: if isSignedIn() && (resource == null || isInquiryParticipant(resource.data));
-      allow list: if isInquiryParticipant(resource.data);
+      allow list: if isSignedIn()
+        && (resource.data.buyerUid == request.auth.uid
+            || resource.data.sellerUid == request.auth.uid
+            || (request.auth.token.email is string
+                && request.auth.token.email != ''
+                && (resource.data.sellerEmail == request.auth.token.email
+                    || resource.data.buyerEmail == request.auth.token.email
+                    || resource.data.sellerEmail == request.auth.token.email.lower()
+                    || resource.data.buyerEmail == request.auth.token.email.lower())));
       allow create: if isSignedIn()
         && request.resource.data.buyerUid == request.auth.uid
         && request.resource.data.sellerUid != request.auth.uid
@@ -1923,12 +1931,12 @@ service cloud.firestore {
       return isSignedIn()
         && (resource.data.buyerUid == request.auth.uid
             || resource.data.sellerUid == request.auth.uid
-            || (authEmail() != '' && resource.data.sellerEmail == authEmail())
-            || (authEmail() != '' && resource.data.buyerEmail == authEmail())
             || (request.auth.token.email is string
                 && request.auth.token.email != ''
                 && (resource.data.sellerEmail == request.auth.token.email
-                    || resource.data.buyerEmail == request.auth.token.email)));
+                    || resource.data.buyerEmail == request.auth.token.email
+                    || resource.data.sellerEmail == request.auth.token.email.lower()
+                    || resource.data.buyerEmail == request.auth.token.email.lower())));
     }
 
     match /escrowDeals/{dealId} {

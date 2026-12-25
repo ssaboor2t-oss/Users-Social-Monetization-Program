@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   increment,
   limit,
   onSnapshot,
@@ -27,6 +28,7 @@ import {
   safeWriteBatch as writeBatch,
 } from '../firebase';
 import { safeNum, safeStr } from '../utils/crypto';
+import { invalidateSwrCache, swrFetch } from '../utils/swrCache';
 import {
   assertNotBlockedAccount,
   buildSyncDownwardBalanceUpdate,
@@ -35,6 +37,7 @@ import {
   getReferrerAuthorityRole,
   isCloudUserVerified,
   isCurrentAccountBlocked,
+  isNetworkOnline,
   resolveActiveCanonicalUid,
   resolveAuthoritativeBalanceFromDocs,
 } from './firestoreService';
@@ -446,8 +449,85 @@ export function parseCounterpartyIdentifier(rawInput: string): ParsedCounterpart
   return null;
 }
 
+const PUBLIC_LISTINGS_CACHE_KEY = 'public_marketplace_listings_v1';
+const PUBLIC_LISTINGS_STORAGE_KEY = 'boss_public_marketplace_listings_cache_v1';
+const PUBLIC_LISTINGS_FRESH_TTL_MS = 2 * 60 * 1000; // 2 min fresh TTL
+const PUBLIC_LISTINGS_STALE_TTL_MS = 30 * 60 * 1000; // 30 min stale-while-revalidate window
+
+const publicListingsSubscribers = new Set<(listings: MarketplaceListing[]) => void>();
+
+export function invalidatePublicMarketplaceListingsCache(): void {
+  invalidateSwrCache(PUBLIC_LISTINGS_CACHE_KEY, PUBLIC_LISTINGS_STORAGE_KEY);
+}
+
 /**
- * Observes live ACTIVE public marketplace listings plus the current user's own listings (PENDING_REVIEW / REJECTED / SOLD).
+ * Fetches public active marketplace listings using SWR TTL cache (2m fresh / 30m stale)
+ * and in-flight request deduplication across all callers.
+ */
+export async function fetchPublicMarketplaceListingsOnce(options?: {
+  forceRefresh?: boolean;
+  onRevalidated?: (listings: MarketplaceListing[]) => void;
+}): Promise<MarketplaceListing[]> {
+  if (!auth.currentUser) {
+    await ensureFirebaseAuth().catch(() => null);
+  }
+  const fbUser = auth.currentUser;
+  if (!fbUser || isCurrentAccountBlocked(fbUser.uid, fbUser.email)) {
+    return [];
+  }
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const online = isNetworkOnline();
+
+  return swrFetch<MarketplaceListing[]>({
+    cacheKey: PUBLIC_LISTINGS_CACHE_KEY,
+    storageKey: PUBLIC_LISTINGS_STORAGE_KEY,
+    freshTtlMs: PUBLIC_LISTINGS_FRESH_TTL_MS,
+    staleTtlMs: PUBLIC_LISTINGS_STALE_TTL_MS,
+    forceRefresh,
+    isOnline: online,
+    onBackgroundRevalidate: (fresh) => {
+      options?.onRevalidated?.(fresh);
+      publicListingsSubscribers.forEach((cb) => {
+        try {
+          cb(fresh);
+        } catch {
+          // isolate subscriber errors
+        }
+      });
+    },
+    fetcher: async () => {
+      await fbUser.getIdToken().catch(() => null);
+      const runDocs = forceRefresh && online ? getDocsFromServer : getDocs;
+      const [activeSnap, upperActiveSnap, approvedSnap, legacyUpperSnap, legacyLowerSnap] =
+        await Promise.allSettled([
+          runDocs(query(collection(db, 'escrowListings'), where('status', '==', 'active'), limit(30))),
+          runDocs(query(collection(db, 'escrowListings'), where('status', '==', 'ACTIVE'), limit(30))),
+          runDocs(query(collection(db, 'escrowListings'), where('status', '==', 'approved'), limit(30))),
+          runDocs(query(collection(db, 'marketplaceListings'), where('status', '==', 'ACTIVE'), limit(30))),
+          runDocs(query(collection(db, 'marketplaceListings'), where('status', '==', 'active'), limit(30))),
+        ]);
+
+      const merged = new Map<string, MarketplaceListing>();
+      const results = [activeSnap, upperActiveSnap, approvedSnap, legacyUpperSnap, legacyLowerSnap];
+      results.forEach((res) => {
+        if (res.status === 'fulfilled') {
+          res.value.docs.forEach((d) => {
+            merged.set(d.id, mapDocToListing(d.id, d.data() as Record<string, unknown>));
+          });
+        }
+      });
+
+      const list = Array.from(merged.values()).sort(
+        (a, b) => b.createdAtMillis - a.createdAtMillis
+      );
+      return list;
+    },
+  });
+}
+
+/**
+ * Observes public marketplace listings via SWR TTL cache + deduplicated periodic refresh (when visible)
+ * and keeps real-time listeners scoped ONLY to the current seller's own listings.
  */
 export function observeMarketplaceListings(
   currentUid: string | null | undefined,
@@ -461,6 +541,7 @@ export function observeMarketplaceListings(
   let cancelled = false;
   let started = false;
   let authUnsub: Unsubscribe | null = null;
+  let revalidateTimer: number | null = null;
   const unsubs: Unsubscribe[] = [];
 
   const emit = () => {
@@ -473,54 +554,32 @@ export function observeMarketplaceListings(
     onListings(list);
   };
 
-  const runPublicListingsFallback = async (
-    key: string,
-    bucket: Map<string, MarketplaceListing>
-  ) => {
+  const setPublicBucket = (items: MarketplaceListing[]) => {
     if (cancelled) return;
+    const publicMap = new Map<string, MarketplaceListing>();
+    items.forEach((item) => publicMap.set(item.id, item));
+    buckets.set('public_swr', publicMap);
+    emit();
+  };
+
+  publicListingsSubscribers.add(setPublicBucket);
+
+  const loadPublicListings = async (forceRefresh = false) => {
+    if (cancelled || !auth.currentUser) return;
     try {
-      await auth.currentUser?.getIdToken(true).catch(() => null);
-      if (key === 'escrow_public_active') {
-        const [activeSnap, upperActiveSnap, approvedSnap] = await Promise.allSettled([
-          getDocs(query(collection(db, 'escrowListings'), where('status', '==', 'active'), limit(30))),
-          getDocs(query(collection(db, 'escrowListings'), where('status', '==', 'ACTIVE'), limit(30))),
-          getDocs(query(collection(db, 'escrowListings'), where('status', '==', 'approved'), limit(30))),
-        ]);
-        if (cancelled) return;
-        bucket.clear();
-        [activeSnap, upperActiveSnap, approvedSnap].forEach((res) => {
-          if (res.status === 'fulfilled') {
-            res.value.docs.forEach((d) =>
-              bucket.set(d.id, mapDocToListing(d.id, d.data() as Record<string, unknown>))
-            );
-          }
-        });
-        emit();
-      } else if (key === 'legacy_public_active') {
-        const [upperSnap, lowerSnap] = await Promise.allSettled([
-          getDocs(query(collection(db, 'marketplaceListings'), where('status', '==', 'ACTIVE'), limit(30))),
-          getDocs(query(collection(db, 'marketplaceListings'), where('status', '==', 'active'), limit(30))),
-        ]);
-        if (cancelled) return;
-        bucket.clear();
-        [upperSnap, lowerSnap].forEach((res) => {
-          if (res.status === 'fulfilled') {
-            res.value.docs.forEach((d) =>
-              bucket.set(d.id, mapDocToListing(d.id, d.data() as Record<string, unknown>))
-            );
-          }
-        });
-        emit();
-      }
+      const items = await fetchPublicMarketplaceListingsOnce({
+        forceRefresh,
+        onRevalidated: setPublicBucket,
+      });
+      setPublicBucket(items);
     } catch {
       // Non-fatal fallback
     }
   };
 
-  const attachBucket = (key: string, qRef: ReturnType<typeof query>) => {
+  const attachSellerBucket = (key: string, qRef: ReturnType<typeof query>) => {
     const bucket = new Map<string, MarketplaceListing>();
     buckets.set(key, bucket);
-    let fallbackAttempted = false;
     return onSnapshot(
       qRef,
       (snap) => {
@@ -539,18 +598,6 @@ export function observeMarketplaceListings(
           queriedUid: auth.currentUser?.uid || null,
           canonicalUid: currentUid || null,
         });
-        if (
-          !fallbackAttempted &&
-          (key === 'escrow_public_active' || key === 'legacy_public_active') &&
-          auth.currentUser
-        ) {
-          fallbackAttempted = true;
-          void runPublicListingsFallback(key, bucket);
-        }
-        const msg = err instanceof Error ? err.message : String(err || '');
-        if (!msg.toLowerCase().includes('permission') || !isPermissionDeniedFirestoreError(err)) {
-          console.warn(`listings observer (${key}) notice:`, err);
-        }
       }
     );
   };
@@ -562,38 +609,26 @@ export function observeMarketplaceListings(
     await fbUser.getIdToken().catch(() => null);
     if (cancelled || !auth.currentUser) return;
 
-    const liveAuthUid = auth.currentUser.uid;
-    unsubs.push(
-      attachBucket(
-        'escrow_public_active',
-        query(
-          collection(db, 'escrowListings'),
-          where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
-          limit(30)
-        )
-      ),
-      attachBucket(
-        'legacy_public_active',
-        query(
-          collection(db, 'marketplaceListings'),
-          where('status', 'in', ['ACTIVE', 'active', 'approved', 'APPROVED']),
-          limit(30)
-        )
-      )
-    );
+    // 1. Public active listings served via SWR TTL cache + in-flight deduplication
+    void loadPublicListings(false);
+    revalidateTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadPublicListings(false);
+    }, PUBLIC_LISTINGS_FRESH_TTL_MS);
 
+    // 2. Real-time listeners strictly for current user's own listings (PENDING_REVIEW / REJECTED / SOLD)
+    const liveAuthUid = auth.currentUser.uid;
     if (liveAuthUid && (isCloudUserVerified(liveAuthUid) || (currentUid && isCloudUserVerified(currentUid)))) {
-      // Firestore list rules check `resource.data.sellerId == request.auth.uid || resource.data.sellerUid == request.auth.uid`
       unsubs.push(
-        attachBucket(
+        attachSellerBucket(
           `escrow_sellerId_${liveAuthUid}`,
           query(collection(db, 'escrowListings'), where('sellerId', '==', liveAuthUid), limit(25))
         ),
-        attachBucket(
+        attachSellerBucket(
           `escrow_sellerUid_${liveAuthUid}`,
           query(collection(db, 'escrowListings'), where('sellerUid', '==', liveAuthUid), limit(25))
         ),
-        attachBucket(
+        attachSellerBucket(
           `legacy_sellerUid_${liveAuthUid}`,
           query(collection(db, 'marketplaceListings'), where('sellerUid', '==', liveAuthUid), limit(25))
         )
@@ -622,6 +657,11 @@ export function observeMarketplaceListings(
 
   return () => {
     cancelled = true;
+    publicListingsSubscribers.delete(setPublicBucket);
+    if (revalidateTimer !== null) {
+      window.clearInterval(revalidateTimer);
+      revalidateTimer = null;
+    }
     if (authUnsub) {
       try {
         authUnsub();
@@ -744,6 +784,7 @@ export async function createMarketplaceListing(params: {
 
   try {
     await setDoc(doc(db, 'escrowListings', listingId), payload);
+    invalidatePublicMarketplaceListingsCache();
     return listingId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `escrowListings/${listingId}`, false);
@@ -825,6 +866,10 @@ export async function updateMarketplaceListingStock(
       status: nextStatus,
       updatedAt: serverTimestamp(),
     });
+    invalidatePublicMarketplaceListingsCache();
+    if (publicListingsSubscribers.size > 0) {
+      void fetchPublicMarketplaceListingsOnce({ forceRefresh: true }).catch(() => []);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `${col}/${listingId}`, false);
     const e = err as { code?: string; message?: string } | null;
@@ -865,6 +910,10 @@ export async function deleteMarketplaceListing(
   }
   try {
     await deleteDoc(ref);
+    invalidatePublicMarketplaceListingsCache();
+    if (publicListingsSubscribers.size > 0) {
+      void fetchPublicMarketplaceListingsOnce({ forceRefresh: true }).catch(() => []);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `${col}/${listingId}`, false);
     const e = err as { code?: string; message?: string } | null;
@@ -2292,6 +2341,7 @@ export function observeEscrowDealMessages(
       orderBy('createdAt', 'desc'),
       limit(25)
     ),
+    { includeMetadataChanges: true },
     (snap) => {
       const msgs: EscrowChatMessage[] = snap.docs
         .map((d) => {
@@ -2394,9 +2444,11 @@ interface EscrowPoolEntry<T> {
   subscribers: Set<(val: T) => void>;
   hasData: boolean;
   lastData: T;
+  stopTimer: number | null;
 }
 
 const latchedEscrowPools = new Map<string, EscrowPoolEntry<unknown>>();
+const ESCROW_POOL_UNSUB_GRACE_MS = 5000;
 
 function subscribeSessionLatchedEscrowPool<T>(
   key: string,
@@ -2411,6 +2463,7 @@ function subscribeSessionLatchedEscrowPool<T>(
       subscribers: new Set([onData]),
       hasData: false,
       lastData: initialValue,
+      stopTimer: null,
     };
     latchedEscrowPools.set(key, newEntry as EscrowPoolEntry<unknown>);
     newEntry.unsub = startSource((val) => {
@@ -2426,6 +2479,10 @@ function subscribeSessionLatchedEscrowPool<T>(
     });
     entry = newEntry;
   } else {
+    if (entry.stopTimer !== null) {
+      window.clearTimeout(entry.stopTimer);
+      entry.stopTimer = null;
+    }
     entry.subscribers.add(onData);
     if (entry.hasData) {
       onData(entry.lastData);
@@ -2437,12 +2494,33 @@ function subscribeSessionLatchedEscrowPool<T>(
     if (disposed) return;
     disposed = true;
     const current = latchedEscrowPools.get(key) as EscrowPoolEntry<T> | undefined;
-    current?.subscribers.delete(onData);
+    if (!current) return;
+    current.subscribers.delete(onData);
+    if (current.subscribers.size === 0 && current.stopTimer === null) {
+      current.stopTimer = window.setTimeout(() => {
+        const latest = latchedEscrowPools.get(key) as EscrowPoolEntry<T> | undefined;
+        if (!latest || latest !== current) return;
+        latest.stopTimer = null;
+        if (latest.subscribers.size === 0) {
+          latchedEscrowPools.delete(key);
+          try {
+            latest.unsub();
+          } catch {
+            // ignore
+          }
+        }
+      }, ESCROW_POOL_UNSUB_GRACE_MS);
+    }
   };
 }
 
 export function clearEscrowObserverCaches(): void {
+  invalidatePublicMarketplaceListingsCache();
   latchedEscrowPools.forEach((entry) => {
+    if (entry.stopTimer !== null) {
+      window.clearTimeout(entry.stopTimer);
+      entry.stopTimer = null;
+    }
     try {
       entry.unsub();
     } catch {
@@ -2694,14 +2772,27 @@ export async function markDealNotificationsRead(dealId: string): Promise<void> {
   }
 }
 
+const PRESENCE_HEARTBEAT_COOLDOWN_MS = 165_000; // ~2.75 min guard for 3-min interval
+const ACCOUNT_PRESENCE_MIRROR_COOLDOWN_MS = 10 * 60 * 1000; // 10 min mirror cadence to users/userAccounts
 let lastPresenceHeartbeatAtMs = 0;
+let lastAccountPresenceMirrorAtMs = 0;
 let lastPresenceOnlineState: boolean | null = null;
+let presenceHeartbeatInFlight: Promise<void> | null = null;
 const presenceTargetLookupCache = new Map<string, number>();
 
+export function isPresenceWindowActive(): boolean {
+  if (!isNetworkOnline()) return false;
+  if (typeof document === 'undefined') return true;
+  if (document.visibilityState === 'hidden') return false;
+  if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
+  return true;
+}
+
 /**
- * Quota-friendly presence heartbeat (writes `isOnline` + `lastSeenAt` to PII-free `userPresence/{uid}`
- * and mirrors `isOnline` + `lastSeenAt` + `lastActiveAt` to `users/{uid}` and `userAccounts/{uid}`
- * so Admin presence and Buy & Sell Buyer/Seller badges stay 100% synced).
+ * Low-frequency, visibility/focus-aware presence heartbeat:
+ * - Skips online pings when tab/window is hidden, blurred, or offline.
+ * - Enforces a ~2.75 min cooldown on `userPresence/{uid}` writes (with 3-min timer)
+ *   and throttles redundant `users`/`userAccounts` mirror writes to 10 min / state transitions.
  */
 export async function updateEscrowPresenceHeartbeat(
   isOnline: boolean,
@@ -2710,16 +2801,34 @@ export async function updateEscrowPresenceHeartbeat(
   const uid = auth.currentUser?.uid;
   if (!uid || isCurrentAccountBlocked(uid, auth.currentUser?.email)) return;
 
+  if (isOnline && !isPresenceWindowActive()) {
+    return;
+  }
+
   const now = Date.now();
   if (
     isOnline &&
     lastPresenceOnlineState === true &&
-    now - lastPresenceHeartbeatAtMs < 35_000
+    now - lastPresenceHeartbeatAtMs < PRESENCE_HEARTBEAT_COOLDOWN_MS
   ) {
     return;
   }
+
+  if (presenceHeartbeatInFlight) {
+    return presenceHeartbeatInFlight;
+  }
+
+  const transitioned = lastPresenceOnlineState !== isOnline;
+  const shouldMirrorAccounts =
+    !isOnline ||
+    transitioned ||
+    now - lastAccountPresenceMirrorAtMs >= ACCOUNT_PRESENCE_MIRROR_COOLDOWN_MS;
+
   lastPresenceHeartbeatAtMs = now;
   lastPresenceOnlineState = isOnline;
+  if (shouldMirrorAccounts) {
+    lastAccountPresenceMirrorAtMs = now;
+  }
 
   const presencePayload = {
     uid,
@@ -2727,26 +2836,38 @@ export async function updateEscrowPresenceHeartbeat(
     lastSeenAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  const accountPatch = {
-    isOnline,
-    lastSeenAt: serverTimestamp(),
-    lastActiveAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
 
-  const canonicalUid = (canonicalUidHint || resolveActiveCanonicalUid(uid) || '').trim();
   const mirrorTargets: Array<Promise<unknown>> = [
     setDoc(doc(db, 'userPresence', uid), presencePayload, { merge: true }),
-    updateDoc(doc(db, 'users', uid), accountPatch),
-    updateDoc(doc(db, 'userAccounts', uid), accountPatch),
   ];
-  if (canonicalUid && canonicalUid !== uid) {
+
+  if (shouldMirrorAccounts) {
+    const accountPatch = {
+      isOnline,
+      lastSeenAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    const canonicalUid = (canonicalUidHint || resolveActiveCanonicalUid(uid) || '').trim();
     mirrorTargets.push(
-      updateDoc(doc(db, 'users', canonicalUid), accountPatch),
-      updateDoc(doc(db, 'userAccounts', canonicalUid), accountPatch)
+      updateDoc(doc(db, 'users', uid), accountPatch),
+      updateDoc(doc(db, 'userAccounts', uid), accountPatch)
     );
+    if (canonicalUid && canonicalUid !== uid) {
+      mirrorTargets.push(
+        updateDoc(doc(db, 'users', canonicalUid), accountPatch),
+        updateDoc(doc(db, 'userAccounts', canonicalUid), accountPatch)
+      );
+    }
   }
-  await Promise.allSettled(mirrorTargets);
+
+  presenceHeartbeatInFlight = Promise.allSettled(mirrorTargets)
+    .then(() => undefined)
+    .finally(() => {
+      presenceHeartbeatInFlight = null;
+    });
+
+  return presenceHeartbeatInFlight;
 }
 
 function parsePresenceDoc(uid: string, raw: Record<string, unknown>, hasPendingWrites = false): UserPresenceInfo {
@@ -3074,6 +3195,7 @@ export function observeListingInquiryMessages(
       orderBy('createdAt', 'desc'),
       limit(25)
     ),
+    { includeMetadataChanges: true },
     (snap) => {
       const msgs: ListingInquiryMessage[] = snap.docs
         .map((d): ListingInquiryMessage => {

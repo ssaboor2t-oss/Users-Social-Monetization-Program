@@ -260,7 +260,7 @@ function formatLastSeen(ms?: number): string {
   return `${diffDay}d ago`;
 }
 
-const PRESENCE_ONLINE_WINDOW_MS = 180_000; // 3-minute tolerance aligned with 75s heartbeat & Admin lastSeen
+const PRESENCE_ONLINE_WINDOW_MS = 420_000; // 7-minute tolerance aligned with 3m visibility/focus-aware heartbeat & Admin lastSeen
 
 const PresencePill: React.FC<{ info?: UserPresenceInfo; compact?: boolean }> = ({ info, compact }) => {
   const isOnlineNow = Boolean(
@@ -5243,9 +5243,10 @@ const PrePurchaseInquiryModal: React.FC<{
             visibleMessages.map((m) => {
               const isMine =
                 m.senderUid === currentUid || (Boolean(authUid) && m.senderUid === authUid);
-              const isConfirmedSent =
-                isMine && !m.isPending && (!m.id.startsWith('tmp_') || Boolean(ackedMsgIds[m.id]));
-              const isWaitingAck = isMine && (Boolean(m.isPending) || m.id.startsWith('tmp_'));
+              const isAcked = Boolean(ackedMsgIds[m.id]);
+              const isWaitingAck =
+                isMine && !isAcked && (Boolean(m.isPending) || m.id.startsWith('tmp_'));
+              const isConfirmedSent = isMine && !isWaitingAck;
               return (
                 <div
                   key={m.id}

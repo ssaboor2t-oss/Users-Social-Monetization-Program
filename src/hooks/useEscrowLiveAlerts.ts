@@ -61,11 +61,20 @@ export function useEscrowLiveAlerts(params: {
   uid: string | null | undefined;
   email: string | null | undefined;
   enabled: boolean;
+  isActiveScreen?: boolean;
   watchListings?: boolean;
   isAdminView?: boolean;
   onAlert: (message: string) => void;
 }): EscrowLiveState {
-  const { uid, email, enabled, watchListings = true, isAdminView = false, onAlert } = params;
+  const {
+    uid,
+    email,
+    enabled,
+    isActiveScreen = true,
+    watchListings = true,
+    isAdminView = false,
+    onAlert,
+  } = params;
   const cleanEmail = (email || '').trim().toLowerCase();
   const authUid = auth.currentUser?.uid || '';
 
@@ -175,6 +184,10 @@ export function useEscrowLiveAlerts(params: {
       dealsHydratedRef.current = false;
       notifsHydratedRef.current = false;
       seenKeysRef.current.clear();
+      return;
+    }
+
+    if (!isActiveScreen) {
       return;
     }
 
@@ -328,11 +341,14 @@ export function useEscrowLiveAlerts(params: {
       unsubDeals();
       unsubNotifs();
     };
-  }, [enabled, uid, cleanEmail, authUid, isAdminView]);
+  }, [enabled, isActiveScreen, uid, cleanEmail, authUid, isAdminView]);
 
   useEffect(() => {
-    if (!enabled || !uid || !watchListings || isCurrentAccountBlocked(uid, cleanEmail)) {
+    if (!enabled || !uid || isCurrentAccountBlocked(uid, cleanEmail)) {
       setListings([]);
+      return;
+    }
+    if (!watchListings) {
       return;
     }
     const unsubListings = observeMarketplaceListings(uid, setListings);
