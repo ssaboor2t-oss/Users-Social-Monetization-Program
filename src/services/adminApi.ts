@@ -335,6 +335,7 @@ export async function syncAdminUserPresence(payload: {
           isOnline: true,
           lastLoginAt: serverTimestamp(),
           lastActiveAt: serverTimestamp(),
+          lastSeenAt: serverTimestamp(),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
@@ -361,6 +362,7 @@ export async function syncAdminUserPresence(payload: {
           platform: clientPlatform,
           isOnline: true,
           lastActiveAt: serverTimestamp(),
+          lastSeenAt: serverTimestamp(),
           metadataUpdatedAt: serverTimestamp(),
         };
         if (payload.deviceId) {
@@ -395,6 +397,16 @@ export async function syncAdminUserPresence(payload: {
   const tasks: Array<Promise<void>> = [
     syncCollection('users', targetId, true),
     syncCollection('userAccounts', targetId, true),
+    setDoc(
+      doc(db, 'userPresence', fbUser.uid),
+      {
+        uid: fbUser.uid,
+        isOnline: true,
+        lastSeenAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    ).catch(() => {}),
   ];
   if (fbUser.uid && fbUser.uid !== targetId) {
     tasks.push(

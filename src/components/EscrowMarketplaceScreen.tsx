@@ -65,6 +65,7 @@ import {
   createMarketplaceListing,
   createSellerEscrowRequest,
   deleteMarketplaceListing,
+  fetchMissingUserPresence,
   getListingInquiryId,
   getUidTimestampFromMap,
   isInquiryParticipantForUser,
@@ -87,6 +88,7 @@ import {
   sendListingInquiryMessage,
   submitEscrowDeliveryProof,
   submitSellerReview,
+  updateEscrowPresenceHeartbeat,
   updateMarketplaceListingStock,
 } from '../services/escrowService';
 import { fileToCompressedDataUrl, formatPkr } from '../utils/crypto';
@@ -258,9 +260,14 @@ function formatLastSeen(ms?: number): string {
   return `${diffDay}d ago`;
 }
 
+const PRESENCE_ONLINE_WINDOW_MS = 180_000; // 3-minute tolerance aligned with 75s heartbeat & Admin lastSeen
+
 const PresencePill: React.FC<{ info?: UserPresenceInfo; compact?: boolean }> = ({ info, compact }) => {
   const isOnlineNow = Boolean(
-    info && info.isOnline && Date.now() - info.lastSeenAtMillis <= 120_000
+    info &&
+      info.isOnline &&
+      info.lastSeenAtMillis > 0 &&
+      Date.now() - info.lastSeenAtMillis <= PRESENCE_ONLINE_WINDOW_MS
   );
   if (isOnlineNow) {
     return (
@@ -503,7 +510,8 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
   const [localInquiries, setLocalInquiries] = useState<ListingInquiry[]>([]);
   const [reviews, setReviews] = useState<SellerReview[]>([]);
   const [localNotifications, setLocalNotifications] = useState<AppNotification[]>([]);
-  const [presenceMap, setPresenceMap] = useState<Record<string, UserPresenceInfo>>({});
+  const [streamPresenceMap, setStreamPresenceMap] = useState<Record<string, UserPresenceInfo>>({});
+  const [extraPresenceMap, setExtraPresenceMap] = useState<Record<string, UserPresenceInfo>>({});
   const [expandedListingReviews, setExpandedListingReviews] = useState<Record<string, boolean>>({});
   const [dismissedNotifIds, setDismissedNotifIds] = useState<Record<string, boolean>>({});
   const [localSeenInqMap, setLocalSeenInqMap] = useState<Record<string, number>>({});
@@ -565,8 +573,11 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
       ? observeUserNotifications(isFirebaseUser ? currentUid : null, cleanEmail, setLocalNotifications)
       : () => {};
     const unsubPresence = isFirebaseUser
-      ? observeEscrowPresenceMap(setPresenceMap)
+      ? observeEscrowPresenceMap(setStreamPresenceMap)
       : () => {};
+    if (isFirebaseUser) {
+      void updateEscrowPresenceHeartbeat(true, currentUid);
+    }
     return () => {
       unsubListings();
       unsubDeals();
@@ -591,6 +602,55 @@ export const EscrowMarketplaceScreen: React.FC<EscrowMarketplaceScreenProps> = R
   const deals = sharedDeals ?? localDeals;
   const inquiries = sharedInquiries ?? localInquiries;
   const notifications = sharedNotifications ?? localNotifications;
+
+  useEffect(() => {
+    if (!isFirebaseUser) return;
+    const candidateUids = new Set<string>();
+    listings.forEach((l) => {
+      if (l.sellerUid) candidateUids.add(l.sellerUid);
+    });
+    deals.forEach((d) => {
+      if (d.buyerUid) candidateUids.add(d.buyerUid);
+      if (d.sellerUid) candidateUids.add(d.sellerUid);
+    });
+    inquiries.forEach((q) => {
+      if (q.buyerUid) candidateUids.add(q.buyerUid);
+      if (q.sellerUid) candidateUids.add(q.sellerUid);
+    });
+    const missing = Array.from(candidateUids).filter(
+      (id) => !streamPresenceMap[id] && !extraPresenceMap[id]
+    );
+    if (missing.length === 0) return;
+    let cancelled = false;
+    void fetchMissingUserPresence(missing).then((fetched) => {
+      if (cancelled || Object.keys(fetched).length === 0) return;
+      setExtraPresenceMap((prev) => ({ ...prev, ...fetched }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isFirebaseUser, listings, deals, inquiries, streamPresenceMap, extraPresenceMap]);
+
+  const presenceMap = useMemo(() => {
+    const combined: Record<string, UserPresenceInfo> = {
+      ...extraPresenceMap,
+      ...streamPresenceMap,
+    };
+    const authUid = auth.currentUser?.uid;
+    if (isFirebaseUser && authUid) {
+      const ownInfo = combined[authUid] || combined[currentUid];
+      if (ownInfo && currentUid && currentUid !== authUid && !combined[currentUid]) {
+        combined[currentUid] = { ...ownInfo, uid: currentUid };
+      }
+      if (!ownInfo && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+        combined[authUid] = { uid: authUid, isOnline: true, lastSeenAtMillis: Date.now() };
+        if (currentUid && currentUid !== authUid) {
+          combined[currentUid] = { uid: currentUid, isOnline: true, lastSeenAtMillis: Date.now() };
+        }
+      }
+    }
+    return combined;
+  }, [extraPresenceMap, streamPresenceMap, isFirebaseUser, currentUid]);
 
   // Restore open listing/deal/inquiry modal after Android WebView / tab activity resume
   useEffect(() => {

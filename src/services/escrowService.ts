@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   increment,
   limit,
@@ -19,6 +20,7 @@ import {
   db,
   ensureFirebaseAuth,
   handleFirestoreError,
+  logFirestorePermissionSummary,
   OperationType,
   safeSetDoc as setDoc,
   safeUpdateDoc as updateDoc,
@@ -57,14 +59,28 @@ import {
 
 const OWNER_LEDGER_EMAIL = 'ssaboor2t@gmail.com';
 
-function tsToMillis(val: unknown): number {
+function tsToMillis(val: unknown, fallback = Date.now()): number {
   if (val instanceof Timestamp) return val.toMillis();
-  if (val && typeof val === 'object' && 'seconds' in val) {
-    const secs = Number((val as { seconds?: unknown }).seconds);
-    if (Number.isFinite(secs)) return secs * 1000;
+  if (val && typeof val === 'object') {
+    if ('toMillis' in val && typeof (val as { toMillis?: unknown }).toMillis === 'function') {
+      const ms = Number((val as { toMillis: () => number }).toMillis());
+      if (Number.isFinite(ms)) return ms;
+    }
+    if ('seconds' in val) {
+      const secs = Number((val as { seconds?: unknown }).seconds);
+      if (Number.isFinite(secs)) return secs * 1000;
+    }
+    if ('_seconds' in val) {
+      const secs = Number((val as { _seconds?: unknown })._seconds);
+      if (Number.isFinite(secs)) return secs * 1000;
+    }
   }
   if (typeof val === 'number' && Number.isFinite(val)) return val;
-  return Date.now();
+  if (typeof val === 'string' && val.trim()) {
+    const parsed = Date.parse(val.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
 }
 
 function parseUidTimestampMap(rawVal: unknown): Record<string, number> | undefined {
@@ -457,29 +473,96 @@ export function observeMarketplaceListings(
     onListings(list);
   };
 
+  const runPublicListingsFallback = async (
+    key: string,
+    bucket: Map<string, MarketplaceListing>
+  ) => {
+    if (cancelled) return;
+    try {
+      await auth.currentUser?.getIdToken(true).catch(() => null);
+      if (key === 'escrow_public_active') {
+        const [activeSnap, upperActiveSnap, approvedSnap] = await Promise.allSettled([
+          getDocs(query(collection(db, 'escrowListings'), where('status', '==', 'active'), limit(30))),
+          getDocs(query(collection(db, 'escrowListings'), where('status', '==', 'ACTIVE'), limit(30))),
+          getDocs(query(collection(db, 'escrowListings'), where('status', '==', 'approved'), limit(30))),
+        ]);
+        if (cancelled) return;
+        bucket.clear();
+        [activeSnap, upperActiveSnap, approvedSnap].forEach((res) => {
+          if (res.status === 'fulfilled') {
+            res.value.docs.forEach((d) =>
+              bucket.set(d.id, mapDocToListing(d.id, d.data() as Record<string, unknown>))
+            );
+          }
+        });
+        emit();
+      } else if (key === 'legacy_public_active') {
+        const [upperSnap, lowerSnap] = await Promise.allSettled([
+          getDocs(query(collection(db, 'marketplaceListings'), where('status', '==', 'ACTIVE'), limit(30))),
+          getDocs(query(collection(db, 'marketplaceListings'), where('status', '==', 'active'), limit(30))),
+        ]);
+        if (cancelled) return;
+        bucket.clear();
+        [upperSnap, lowerSnap].forEach((res) => {
+          if (res.status === 'fulfilled') {
+            res.value.docs.forEach((d) =>
+              bucket.set(d.id, mapDocToListing(d.id, d.data() as Record<string, unknown>))
+            );
+          }
+        });
+        emit();
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  };
+
   const attachBucket = (key: string, qRef: ReturnType<typeof query>) => {
     const bucket = new Map<string, MarketplaceListing>();
     buckets.set(key, bucket);
+    let fallbackAttempted = false;
     return onSnapshot(
       qRef,
       (snap) => {
         bucket.clear();
-        snap.docs.forEach((d) => bucket.set(d.id, mapDocToListing(d.id, d.data() as Record<string, unknown>)));
+        snap.docs.forEach((d) =>
+          bucket.set(d.id, mapDocToListing(d.id, d.data() as Record<string, unknown>))
+        );
         emit();
       },
       (err) => {
+        bucket.clear();
+        emit();
+        const collectionPath = key.startsWith('legacy_') ? 'marketplaceListings' : 'escrowListings';
+        logFirestorePermissionSummary(err, OperationType.LIST, collectionPath, {
+          bucketKey: key,
+          queriedUid: auth.currentUser?.uid || null,
+          canonicalUid: currentUid || null,
+        });
+        if (
+          !fallbackAttempted &&
+          (key === 'escrow_public_active' || key === 'legacy_public_active') &&
+          auth.currentUser
+        ) {
+          fallbackAttempted = true;
+          void runPublicListingsFallback(key, bucket);
+        }
         const msg = err instanceof Error ? err.message : String(err || '');
-        if (!msg.toLowerCase().includes('permission') || auth.currentUser) {
+        if (!msg.toLowerCase().includes('permission') || !isPermissionDeniedFirestoreError(err)) {
           console.warn(`listings observer (${key}) notice:`, err);
         }
       }
     );
   };
 
-  const startListeners = () => {
+  const startListeners = async () => {
     if (cancelled || started || !auth.currentUser) return;
     started = true;
+    const fbUser = auth.currentUser;
+    await fbUser.getIdToken().catch(() => null);
+    if (cancelled || !auth.currentUser) return;
 
+    const liveAuthUid = auth.currentUser.uid;
     unsubs.push(
       attachBucket(
         'escrow_public_active',
@@ -499,37 +582,31 @@ export function observeMarketplaceListings(
       )
     );
 
-    if (currentUid && isCloudUserVerified(currentUid)) {
-      const queryUids = Array.from(
-        new Set(
-          [currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim()))
+    if (liveAuthUid && (isCloudUserVerified(liveAuthUid) || (currentUid && isCloudUserVerified(currentUid)))) {
+      // Firestore list rules check `resource.data.sellerId == request.auth.uid || resource.data.sellerUid == request.auth.uid`
+      unsubs.push(
+        attachBucket(
+          `escrow_sellerId_${liveAuthUid}`,
+          query(collection(db, 'escrowListings'), where('sellerId', '==', liveAuthUid), limit(25))
+        ),
+        attachBucket(
+          `escrow_sellerUid_${liveAuthUid}`,
+          query(collection(db, 'escrowListings'), where('sellerUid', '==', liveAuthUid), limit(25))
+        ),
+        attachBucket(
+          `legacy_sellerUid_${liveAuthUid}`,
+          query(collection(db, 'marketplaceListings'), where('sellerUid', '==', liveAuthUid), limit(25))
         )
       );
-      queryUids.forEach((qUid) => {
-        unsubs.push(
-          attachBucket(
-            `escrow_sellerId_${qUid}`,
-            query(collection(db, 'escrowListings'), where('sellerId', '==', qUid), limit(25))
-          ),
-          attachBucket(
-            `escrow_sellerUid_${qUid}`,
-            query(collection(db, 'escrowListings'), where('sellerUid', '==', qUid), limit(25))
-          ),
-          attachBucket(
-            `legacy_sellerUid_${qUid}`,
-            query(collection(db, 'marketplaceListings'), where('sellerUid', '==', qUid), limit(25))
-          )
-        );
-      });
     }
   };
 
   if (auth.currentUser) {
-    startListeners();
+    void startListeners();
   } else {
     authUnsub = auth.onAuthStateChanged((fbUser) => {
       if (fbUser && !cancelled) {
-        startListeners();
+        void startListeners();
         if (authUnsub) {
           authUnsub();
           authUnsub = null;
@@ -538,7 +615,7 @@ export function observeMarketplaceListings(
     });
     void ensureFirebaseAuth().then((u) => {
       if (u && !cancelled) {
-        startListeners();
+        void startListeners();
       }
     });
   }
@@ -583,11 +660,13 @@ export async function createMarketplaceListing(params: {
   sellerEmail: string;
   sellerFeePct?: number;
 }): Promise<string> {
+  await ensureFirebaseAuth().catch(() => auth.currentUser);
   const canonicalUid = requireSignedInUid();
   const authUid = auth.currentUser?.uid;
   if (!authUid) {
     throw new Error('Please sign in with a verified Google account to post a listing.');
   }
+  await auth.currentUser?.getIdToken().catch(() => null);
   const breakdown = calculateEscrowBreakdown(params.askingPricePKR, 5, params.sellerFeePct ?? 5);
   if (breakdown.askingPricePKR < 100) {
     throw new Error('Minimum listing asking price is Rs. 100 PKR.');
@@ -801,35 +880,39 @@ export function observeUserEscrowDeals(
   currentEmail: string | null | undefined,
   onDeals: (deals: EscrowDeal[], meta?: { hydrated: boolean }) => void
 ): Unsubscribe {
+  const effectiveCheckUid = currentUid || auth.currentUser?.uid;
+  const effectiveCheckEmail = currentEmail || auth.currentUser?.email;
   if (
-    !currentUid ||
-    !isCloudUserVerified(currentUid) ||
-    isCurrentAccountBlocked(currentUid, currentEmail || auth.currentUser?.email)
+    !effectiveCheckUid ||
+    (!isCloudUserVerified(effectiveCheckUid) && !auth.currentUser?.uid) ||
+    isCurrentAccountBlocked(effectiveCheckUid, effectiveCheckEmail)
   ) {
     onDeals([], { hydrated: true });
     return () => {};
   }
 
-  const cleanEmail = (currentEmail || auth.currentUser?.email || '').trim().toLowerCase();
   const buckets = new Map<string, Map<string, EscrowDeal>>();
   const settledKeys = new Set<string>();
-  const queryUids = Array.from(
-    new Set([currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
-  );
-  const expectedKeysCount = queryUids.length * 2 + (cleanEmail ? 2 : 0);
+  const unsubs: Unsubscribe[] = [];
+  let cancelled = false;
+  let started = false;
+  let authUnsub: Unsubscribe | null = null;
+  let expectedKeysCount = 0;
 
   const emit = () => {
+    if (cancelled) return;
     const merged = new Map<string, EscrowDeal>();
     buckets.forEach((b) => b.forEach((v, k) => merged.set(k, v)));
     onDeals(
       Array.from(merged.values()).sort((a, b) => b.updatedAtMillis - a.updatedAtMillis),
-      { hydrated: settledKeys.size >= expectedKeysCount }
+      { hydrated: expectedKeysCount > 0 && settledKeys.size >= expectedKeysCount }
     );
   };
 
   const attach = (key: string, qRef: ReturnType<typeof query>) => {
     const bucket = new Map<string, EscrowDeal>();
     buckets.set(key, bucket);
+    let fallbackAttempted = false;
     return onSnapshot(
       qRef,
       (snap) => {
@@ -841,32 +924,113 @@ export function observeUserEscrowDeals(
         emit();
       },
       (err) => {
-        console.warn(`escrowDeals observer (${key}) error:`, err);
+        bucket.clear();
         settledKeys.add(key);
         emit();
+        logFirestorePermissionSummary(err, OperationType.LIST, 'escrowDeals', {
+          bucketKey: key,
+          queriedUid: key.includes('Uid_') ? auth.currentUser?.uid || null : undefined,
+          queriedEmail: key.endsWith('Email')
+            ? (auth.currentUser?.email || '').trim().toLowerCase() || null
+            : undefined,
+          canonicalUid: currentUid || null,
+        });
+        if (!fallbackAttempted && auth.currentUser && !cancelled) {
+          fallbackAttempted = true;
+          void (async () => {
+            try {
+              await auth.currentUser?.getIdToken(true).catch(() => null);
+              const snap = await getDocs(qRef);
+              if (cancelled) return;
+              bucket.clear();
+              snap.docs.forEach((d) =>
+                bucket.set(d.id, mapDocToDeal(d.id, d.data() as Record<string, unknown>))
+              );
+              emit();
+            } catch {
+              // Non-fatal fallback
+            }
+          })();
+        }
+        if (!isPermissionDeniedFirestoreError(err)) {
+          console.warn(`escrowDeals observer (${key}) notice:`, err);
+        }
       }
     );
   };
 
-  const unsubs: Unsubscribe[] = queryUids.flatMap((qUid) => [
-    attach(`buyerUid_${qUid}`, query(collection(db, 'escrowDeals'), where('buyerUid', '==', qUid), limit(25))),
-    attach(`sellerUid_${qUid}`, query(collection(db, 'escrowDeals'), where('sellerUid', '==', qUid), limit(25))),
-  ]);
+  const startListeners = async () => {
+    if (cancelled || started || !auth.currentUser) return;
+    started = true;
+    const fbUser = auth.currentUser;
+    await fbUser.getIdToken().catch(() => null);
+    if (cancelled || !auth.currentUser) return;
 
-  if (cleanEmail) {
-    unsubs.push(
-      attach(
-        'sellerEmail',
-        query(collection(db, 'escrowDeals'), where('sellerEmail', '==', cleanEmail), limit(25))
-      ),
-      attach(
-        'buyerEmail',
-        query(collection(db, 'escrowDeals'), where('buyerEmail', '==', cleanEmail), limit(25))
-      )
-    );
+    const authUid = auth.currentUser.uid;
+    // Query email MUST match token email for Firestore static allow-list proof (`authEmail()`)
+    const tokenEmail = (auth.currentUser.email || '').trim().toLowerCase();
+    expectedKeysCount = (authUid ? 2 : 0) + (tokenEmail ? 2 : 0);
+
+    if (authUid) {
+      unsubs.push(
+        attach(
+          `buyerUid_${authUid}`,
+          query(collection(db, 'escrowDeals'), where('buyerUid', '==', authUid), limit(25))
+        ),
+        attach(
+          `sellerUid_${authUid}`,
+          query(collection(db, 'escrowDeals'), where('sellerUid', '==', authUid), limit(25))
+        )
+      );
+    }
+
+    if (tokenEmail) {
+      unsubs.push(
+        attach(
+          'sellerEmail',
+          query(collection(db, 'escrowDeals'), where('sellerEmail', '==', tokenEmail), limit(25))
+        ),
+        attach(
+          'buyerEmail',
+          query(collection(db, 'escrowDeals'), where('buyerEmail', '==', tokenEmail), limit(25))
+        )
+      );
+    }
+
+    if (expectedKeysCount === 0) {
+      onDeals([], { hydrated: true });
+    }
+  };
+
+  if (auth.currentUser) {
+    void startListeners();
+  } else {
+    authUnsub = auth.onAuthStateChanged((fbUser) => {
+      if (fbUser && !cancelled) {
+        void startListeners();
+        if (authUnsub) {
+          authUnsub();
+          authUnsub = null;
+        }
+      }
+    });
+    void ensureFirebaseAuth().then((u) => {
+      if (u && !cancelled) {
+        void startListeners();
+      }
+    });
   }
 
   return () => {
+    cancelled = true;
+    if (authUnsub) {
+      try {
+        authUnsub();
+      } catch {
+        // ignore
+      }
+      authUnsub = null;
+    }
     unsubs.forEach((u) => {
       try {
         u();
@@ -875,6 +1039,76 @@ export function observeUserEscrowDeals(
       }
     });
   };
+}
+
+async function assertUniqueEscrowTransactionId(
+  normalizedTid: string,
+  rawTransactionId: string
+): Promise<void> {
+  if (normalizedTid.length < 4) {
+    throw new Error(
+      'Please enter a valid Bank / JazzCash / EasyPaisa Transaction ID (min 4 characters).'
+    );
+  }
+  const dupMessage = `Duplicate Transaction ID (${rawTransactionId.trim()}): Yeh TID pehle hi kisi escrow deal, campaign ya deposit mein use ho chuka hai.`;
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error(
+      'Internet connection required: Live server se Transaction ID (TID) verify kiye baghair deal submit nahi ho sakti.'
+    );
+  }
+
+  const tidRef = doc(db, 'usedTransactionIds', normalizedTid);
+  try {
+    const serverSnap = await getDocFromServer(tidRef);
+    if (serverSnap.exists()) {
+      throw new Error(dupMessage);
+    }
+    return;
+  } catch (serverErr) {
+    if (serverErr instanceof Error && serverErr.message === dupMessage) {
+      throw serverErr;
+    }
+    try {
+      const cachedSnap = await getDoc(tidRef);
+      if (cachedSnap.exists()) {
+        throw new Error(dupMessage);
+      }
+    } catch (cacheErr) {
+      if (cacheErr instanceof Error && cacheErr.message === dupMessage) {
+        throw cacheErr;
+      }
+    }
+    if (isOfflineFirestoreError(serverErr)) {
+      throw new Error(
+        'Server se Transaction ID (TID) verify nahi ho saki (network/offline). Internet check kar ke dubara try karein — deal create nahi ki gayi.'
+      );
+    }
+    if (isPermissionDeniedFirestoreError(serverErr)) {
+      throw new Error(
+        'Transaction ID (TID) verify karne ki permission nahi mili. Account re-verify kar ke dubara try karein.'
+      );
+    }
+    throw formatEscrowFirestoreError(serverErr, `usedTransactionIds/${normalizedTid}`);
+  }
+}
+
+async function resolveDuplicateTidIfExistsOnServer(
+  normalizedTid: string,
+  rawTransactionId: string
+): Promise<Error | null> {
+  if (!normalizedTid) return null;
+  try {
+    const snap = await getDocFromServer(doc(db, 'usedTransactionIds', normalizedTid));
+    if (snap.exists()) {
+      return new Error(
+        `Duplicate Transaction ID (${rawTransactionId.trim()}): Yeh TID pehle hi kisi escrow deal, campaign ya deposit mein use ho chuka hai.`
+      );
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 /**
@@ -914,9 +1148,10 @@ export async function createEscrowDeal(params: {
 }): Promise<string> {
   await ensureFirebaseAuth().catch(() => auth.currentUser);
   const buyerUid = requireAuthUid();
+  await auth.currentUser?.getIdToken().catch(() => null);
   const buyerCanonicalUid = requireSignedInUid();
   const authEmail = (auth.currentUser?.email || '').trim().toLowerCase();
-  const cleanBuyerEmail = (params.buyerEmail || authEmail)
+  const cleanBuyerEmail = (authEmail || params.buyerEmail || '')
     .trim()
     .toLowerCase()
     .slice(0, 160);
@@ -1033,23 +1268,7 @@ export async function createEscrowDeal(params: {
   let normalizedTid = '';
   if (!isWalletPay) {
     normalizedTid = normalizeTransactionId(params.transactionId);
-    if (normalizedTid.length < 4) {
-      throw new Error('Please enter a valid Bank / JazzCash / EasyPaisa Transaction ID (min 4 characters).');
-    }
-    try {
-      const existingTidSnap = await getDoc(doc(db, 'usedTransactionIds', normalizedTid));
-      if (existingTidSnap.exists()) {
-        throw new Error(
-          `Duplicate Transaction ID (${params.transactionId.trim()}): This TID has already been used on another escrow deal or campaign.`
-        );
-      }
-    } catch (tidCheckErr) {
-      if (tidCheckErr instanceof Error && tidCheckErr.message.startsWith('Duplicate Transaction ID')) {
-        throw tidCheckErr;
-      }
-      // Do not block submit on uncached/offline/permission read failure; server create rule enforces !exists()
-      console.warn('[Escrow] Skipping pre-submit TID cache lookup (non-blocking):', tidCheckErr);
-    }
+    await assertUniqueEscrowTransactionId(normalizedTid, params.transactionId);
   }
 
   const batch = writeBatch(db);
@@ -1276,6 +1495,10 @@ export async function createEscrowDeal(params: {
     await batch.commit();
     return dealId;
   } catch (err) {
+    if (!isWalletPay && normalizedTid) {
+      const dupErr = await resolveDuplicateTidIfExistsOnServer(normalizedTid, params.transactionId);
+      if (dupErr) throw dupErr;
+    }
     console.error('Escrow deal creation failed:', err);
     handleFirestoreError(err, OperationType.CREATE, `escrowDeals/${dealId}`, false);
     throw formatEscrowFirestoreError(err, `escrowDeals/${dealId}`);
@@ -1301,10 +1524,12 @@ export async function createSellerEscrowRequest(params: {
   sellerFeePct?: number;
   deliveryWindowHours?: number;
 }): Promise<string> {
+  await ensureFirebaseAuth().catch(() => auth.currentUser);
   const sellerUid = requireAuthUid();
+  await auth.currentUser?.getIdToken().catch(() => null);
   const sellerCanonicalUid = requireSignedInUid();
   const authEmail = (auth.currentUser?.email || '').trim().toLowerCase();
-  const cleanSellerEmail = (params.sellerEmail || authEmail)
+  const cleanSellerEmail = (authEmail || params.sellerEmail || '')
     .trim()
     .toLowerCase()
     .slice(0, 160);
@@ -1448,7 +1673,9 @@ export async function payAwaitingEscrowDeal(params: {
   senderAccountNumber: string;
   paymentProofImage?: string;
 }): Promise<void> {
+  await ensureFirebaseAuth().catch(() => auth.currentUser);
   const buyerUid = requireAuthUid();
+  await auth.currentUser?.getIdToken().catch(() => null);
   const buyerCanonicalUid = requireSignedInUid();
   if (params.deal.status !== 'AWAITING_BUYER_PAYMENT') {
     throw new Error('Is deal ki payment pehle hi submit ya process ho chuki hai.');
@@ -1458,7 +1685,7 @@ export async function payAwaitingEscrowDeal(params: {
   }
 
   const authEmail = (auth.currentUser?.email || '').trim().toLowerCase();
-  const cleanBuyerEmail = (params.buyerEmail || authEmail || params.deal.buyerEmail)
+  const cleanBuyerEmail = (authEmail || params.buyerEmail || params.deal.buyerEmail || '')
     .trim()
     .toLowerCase()
     .slice(0, 160);
@@ -1485,23 +1712,7 @@ export async function payAwaitingEscrowDeal(params: {
 
   if (!isWalletPay) {
     normalizedTid = normalizeTransactionId(params.transactionId);
-    if (normalizedTid.length < 4) {
-      throw new Error('Please enter a valid Bank / JazzCash / EasyPaisa Transaction ID (min 4 characters).');
-    }
-    try {
-      const existingTidSnap = await getDoc(doc(db, 'usedTransactionIds', normalizedTid));
-      if (existingTidSnap.exists()) {
-        throw new Error(
-          `Duplicate Transaction ID (${params.transactionId.trim()}): This TID has already been used on another escrow deal or campaign.`
-        );
-      }
-    } catch (tidCheckErr) {
-      if (tidCheckErr instanceof Error && tidCheckErr.message.startsWith('Duplicate Transaction ID')) {
-        throw tidCheckErr;
-      }
-      // Do not block submit on uncached/offline/permission read failure; server create rule enforces !exists()
-      console.warn('[Escrow] Skipping pre-submit TID cache lookup (non-blocking):', tidCheckErr);
-    }
+    await assertUniqueEscrowTransactionId(normalizedTid, params.transactionId);
   }
 
   const batch = writeBatch(db);
@@ -1677,6 +1888,10 @@ export async function payAwaitingEscrowDeal(params: {
   try {
     await batch.commit();
   } catch (err) {
+    if (!isWalletPay && normalizedTid) {
+      const dupErr = await resolveDuplicateTidIfExistsOnServer(normalizedTid, params.transactionId);
+      if (dupErr) throw dupErr;
+    }
     console.error('Buyer pay awaiting escrow deal failed:', err);
     handleFirestoreError(err, OperationType.UPDATE, `escrowDeals/${params.deal.id}`, false);
     throw formatEscrowFirestoreError(err, `escrowDeals/${params.deal.id}`);
@@ -1695,9 +1910,11 @@ export async function submitEscrowDeliveryProof(params: {
   courierName?: string;
   trackingId?: string;
 }): Promise<void> {
+  await ensureFirebaseAuth().catch(() => auth.currentUser);
   const uid = requireAuthUid();
+  await auth.currentUser?.getIdToken().catch(() => null);
   const canonicalUid = requireSignedInUid();
-  const cleanEmail = (params.sellerEmail || auth.currentUser?.email || '').trim().toLowerCase();
+  const cleanEmail = (auth.currentUser?.email || params.sellerEmail || '').trim().toLowerCase();
   const isSeller =
     isActorUid(params.deal.sellerUid, canonicalUid) ||
     (cleanEmail.length > 0 && params.deal.sellerEmail.toLowerCase() === cleanEmail);
@@ -1813,7 +2030,7 @@ export async function approveAndReleaseEscrowDeal(params: {
   const sellerUid = (params.deal.sellerUid || '').trim();
   const buyerUid = params.deal.buyerUid;
   const netPayout = Math.round(params.deal.sellerNetPayoutPKR * 100) / 100;
-  const actorEmailClean = (params.actorEmail || auth.currentUser?.email || '').trim().toLowerCase();
+  const actorEmailClean = (auth.currentUser?.email || params.actorEmail || '').trim().toLowerCase();
 
   // Look up buyer's referrer (Seller's referrer gets 0%, self-deals buyerUid == sellerUid get 0%)
   let buyerReferrerUid = safeStr(params.deal.buyerReferrerUid).trim();
@@ -2009,7 +2226,7 @@ export async function raiseEscrowDispute(params: {
     dealId: params.deal.id,
     senderUid: uid,
     senderName: 'Boss Escrow Guard',
-    senderEmail: (params.actorEmail || auth.currentUser?.email || '').trim().toLowerCase(),
+    senderEmail: (auth.currentUser?.email || params.actorEmail || '').trim().toLowerCase(),
     senderRole: 'system',
     text: `APPEAL / DISPUTE RAISED by ${params.actorRole.toUpperCase()} (${params.actorName}): "${cleanReason}". Funds are FROZEN immediately until Admin reviews Deal Room proofs.`,
     createdAt: serverTimestamp(),
@@ -2098,6 +2315,7 @@ export function observeEscrowDealMessages(
       onMessages(msgs);
     },
     (err) => {
+      logFirestorePermissionSummary(err, OperationType.LIST, `escrowDeals/${dealId}/messages`);
       console.warn('Escrow messages observer error:', err);
     }
   );
@@ -2121,7 +2339,7 @@ export async function sendEscrowChatMessage(params: {
     dealId: params.dealId,
     senderUid: uid,
     senderName: (params.senderName || 'Member').trim().slice(0, 120),
-    senderEmail: (params.senderEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160),
+    senderEmail: (auth.currentUser?.email || params.senderEmail || '').trim().toLowerCase().slice(0, 160),
     senderRole: params.senderRole,
     text: cleanText || 'Attached proof image',
     createdAt: serverTimestamp(),
@@ -2133,7 +2351,12 @@ export async function sendEscrowChatMessage(params: {
     payload.proofUrl = safeAtt;
   }
 
-  await setDoc(doc(db, 'escrowDeals', params.dealId, 'messages', msgId), payload);
+  try {
+    await setDoc(doc(db, 'escrowDeals', params.dealId, 'messages', msgId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `escrowDeals/${params.dealId}/messages/${msgId}`, false);
+    throw err;
+  }
 }
 
 export async function submitSellerReview(params: {
@@ -2149,16 +2372,21 @@ export async function submitSellerReview(params: {
   const rating = Math.min(5, Math.max(1, Math.round(params.rating)));
   const cleanComment = params.comment.trim().slice(0, 500);
   const reviewRef = doc(db, 'sellerReviews', params.dealId);
-  await setDoc(reviewRef, {
-    sellerUid: (params.sellerUid || '').trim().slice(0, 128),
-    sellerEmail: params.sellerEmail.trim().toLowerCase().slice(0, 160),
-    buyerUid,
-    buyerName: (params.buyerName || 'Buyer').trim().slice(0, 120),
-    buyerEmail: (params.buyerEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160),
-    rating,
-    comment: cleanComment || `${rating}-Star Verified Escrow Experience`,
-    createdAt: serverTimestamp(),
-  });
+  try {
+    await setDoc(reviewRef, {
+      sellerUid: (params.sellerUid || '').trim().slice(0, 128),
+      sellerEmail: params.sellerEmail.trim().toLowerCase().slice(0, 160),
+      buyerUid,
+      buyerName: (params.buyerName || 'Buyer').trim().slice(0, 120),
+      buyerEmail: (auth.currentUser?.email || params.buyerEmail || '').trim().toLowerCase().slice(0, 160),
+      rating,
+      comment: cleanComment || `${rating}-Star Verified Escrow Experience`,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `sellerReviews/${params.dealId}`, false);
+    throw err;
+  }
 }
 
 interface EscrowPoolEntry<T> {
@@ -2466,39 +2694,116 @@ export async function markDealNotificationsRead(dealId: string): Promise<void> {
   }
 }
 
+let lastPresenceHeartbeatAtMs = 0;
+let lastPresenceOnlineState: boolean | null = null;
+const presenceTargetLookupCache = new Map<string, number>();
+
 /**
- * Quota-friendly presence heartbeat (called ONLY once every 90s while viewing Buy & Sell / Deal Room,
- * plus cleanup on visibility hidden / unmount). Writes `isOnline` + `lastSeenAt` to PII-free `userPresence/{uid}`
- * and mirrors to `users/{uid}` and `userAccounts/{uid}`.
+ * Quota-friendly presence heartbeat (writes `isOnline` + `lastSeenAt` to PII-free `userPresence/{uid}`
+ * and mirrors `isOnline` + `lastSeenAt` + `lastActiveAt` to `users/{uid}` and `userAccounts/{uid}`
+ * so Admin presence and Buy & Sell Buyer/Seller badges stay 100% synced).
  */
-export async function updateEscrowPresenceHeartbeat(isOnline: boolean): Promise<void> {
+export async function updateEscrowPresenceHeartbeat(
+  isOnline: boolean,
+  canonicalUidHint?: string | null
+): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid || isCurrentAccountBlocked(uid, auth.currentUser?.email)) return;
+
+  const now = Date.now();
+  if (
+    isOnline &&
+    lastPresenceOnlineState === true &&
+    now - lastPresenceHeartbeatAtMs < 35_000
+  ) {
+    return;
+  }
+  lastPresenceHeartbeatAtMs = now;
+  lastPresenceOnlineState = isOnline;
+
   const presencePayload = {
     uid,
     isOnline,
     lastSeenAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  await Promise.allSettled([
+  const accountPatch = {
+    isOnline,
+    lastSeenAt: serverTimestamp(),
+    lastActiveAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const canonicalUid = (canonicalUidHint || resolveActiveCanonicalUid(uid) || '').trim();
+  const mirrorTargets: Array<Promise<unknown>> = [
     setDoc(doc(db, 'userPresence', uid), presencePayload, { merge: true }),
-    updateDoc(doc(db, 'users', uid), {
-      isOnline,
-      lastSeenAt: serverTimestamp(),
-      lastActiveAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }),
-    updateDoc(doc(db, 'userAccounts', uid), {
-      isOnline,
-      lastSeenAt: serverTimestamp(),
-      lastActiveAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }),
-  ]);
+    updateDoc(doc(db, 'users', uid), accountPatch),
+    updateDoc(doc(db, 'userAccounts', uid), accountPatch),
+  ];
+  if (canonicalUid && canonicalUid !== uid) {
+    mirrorTargets.push(
+      updateDoc(doc(db, 'users', canonicalUid), accountPatch),
+      updateDoc(doc(db, 'userAccounts', canonicalUid), accountPatch)
+    );
+  }
+  await Promise.allSettled(mirrorTargets);
+}
+
+function parsePresenceDoc(uid: string, raw: Record<string, unknown>, hasPendingWrites = false): UserPresenceInfo {
+  const isOnline = Boolean(raw.isOnline);
+  const rawTs = raw.lastSeenAt ?? raw.lastActiveAt ?? raw.updatedAt;
+  const parsedMs = tsToMillis(rawTs, 0);
+  const lastSeenAtMillis = parsedMs > 0 ? parsedMs : hasPendingWrites && isOnline ? Date.now() : 0;
+  return {
+    uid,
+    isOnline,
+    lastSeenAtMillis,
+  };
 }
 
 /**
- * Single quota-friendly, session-latched observer for PII-free `userPresence` collection (limit 30).
+ * Fetches live `userPresence/{uid}` docs for visible counterparties not returned in the top-50 stream.
+ */
+export async function fetchMissingUserPresence(
+  uids: string[]
+): Promise<Record<string, UserPresenceInfo>> {
+  if (!auth.currentUser?.uid || isCurrentAccountBlocked(auth.currentUser.uid, auth.currentUser.email)) {
+    return {};
+  }
+  const now = Date.now();
+  const toFetch = Array.from(
+    new Set(
+      uids
+        .map((id) => (id || '').trim())
+        .filter((id) => id.length >= 4 && !id.includes('@'))
+    )
+  )
+    .filter((id) => now - (presenceTargetLookupCache.get(id) || 0) >= 60_000)
+    .slice(0, 15);
+
+  if (toFetch.length === 0) return {};
+  toFetch.forEach((id) => presenceTargetLookupCache.set(id, now));
+
+  const snaps = await Promise.allSettled(
+    toFetch.map((id) => getDoc(doc(db, 'userPresence', id)))
+  );
+  const out: Record<string, UserPresenceInfo> = {};
+  snaps.forEach((res, idx) => {
+    const id = toFetch[idx];
+    if (res.status === 'fulfilled' && res.value.exists()) {
+      out[id] = parsePresenceDoc(
+        id,
+        res.value.data() as Record<string, unknown>,
+        res.value.metadata.hasPendingWrites
+      );
+    }
+  });
+  return out;
+}
+
+/**
+ * Single quota-friendly, session-latched observer for PII-free `userPresence` collection,
+ * ordered by `lastSeenAt` desc (limit 50) so active online users are always prioritized.
  */
 export function observeEscrowPresenceMap(
   onMap: (map: Record<string, UserPresenceInfo>) => void
@@ -2510,23 +2815,56 @@ export function observeEscrowPresenceMap(
   return subscribeSessionLatchedEscrowPool<Record<string, UserPresenceInfo>>(
     'escrow_presence_map',
     {},
-    (emit) =>
-      onSnapshot(
-        query(collection(db, 'userPresence'), limit(30)),
-        (snap) => {
-          const next: Record<string, UserPresenceInfo> = {};
-          snap.docs.forEach((d) => {
-            const raw = d.data();
-            next[d.id] = {
-              uid: d.id,
-              isOnline: Boolean(raw.isOnline),
-              lastSeenAtMillis: tsToMillis(raw.lastSeenAt ?? raw.updatedAt),
-            };
-          });
-          emit(next);
-        },
-        () => emit({})
-      ),
+    (emit) => {
+      let innerUnsub: Unsubscribe = () => {};
+      let disposed = false;
+
+      const attachOrdered = () => {
+        if (disposed) return;
+        innerUnsub = onSnapshot(
+          query(collection(db, 'userPresence'), orderBy('lastSeenAt', 'desc'), limit(50)),
+          (snap) => {
+            const next: Record<string, UserPresenceInfo> = {};
+            snap.docs.forEach((d) => {
+              next[d.id] = parsePresenceDoc(
+                d.id,
+                d.data() as Record<string, unknown>,
+                d.metadata.hasPendingWrites
+              );
+            });
+            emit(next);
+          },
+          () => {
+            if (disposed) return;
+            innerUnsub = onSnapshot(
+              query(collection(db, 'userPresence'), limit(50)),
+              (snap) => {
+                const next: Record<string, UserPresenceInfo> = {};
+                snap.docs.forEach((d) => {
+                  next[d.id] = parsePresenceDoc(
+                    d.id,
+                    d.data() as Record<string, unknown>,
+                    d.metadata.hasPendingWrites
+                  );
+                });
+                emit(next);
+              },
+              () => emit({})
+            );
+          }
+        );
+      };
+
+      attachOrdered();
+      return () => {
+        disposed = true;
+        try {
+          innerUnsub();
+        } catch {
+          // ignore
+        }
+      };
+    },
     onMap
   );
 }
@@ -2588,7 +2926,7 @@ export function observeUserListingInquiries(
     return () => {};
   }
 
-  const cleanEmail = (currentEmail || auth.currentUser?.email || '').trim().toLowerCase();
+  const cleanEmail = (auth.currentUser?.email || currentEmail || '').trim().toLowerCase();
   const buckets = new Map<string, Map<string, ListingInquiry>>();
   const settledKeys = new Set<string>();
   const queryUids = Array.from(
@@ -2620,6 +2958,7 @@ export function observeUserListingInquiries(
         emit();
       },
       (err) => {
+        logFirestorePermissionSummary(err, OperationType.LIST, 'listingInquiries', { queryKey: key });
         console.warn(`listingInquiries observer (${key}) notice:`, err);
         settledKeys.add(key);
         emit();
@@ -2763,6 +3102,7 @@ export function observeListingInquiryMessages(
       onMessages(msgs);
     },
     (err) => {
+      logFirestorePermissionSummary(err, OperationType.LIST, `listingInquiries/${inquiryId}/messages`);
       console.warn('Listing inquiry messages observer notice:', err);
     }
   );
@@ -2848,7 +3188,7 @@ export async function sendListingInquiryMessage(params: {
       ),
       buyerUid: resolvedBuyerUid.slice(0, 128),
       buyerName: (params.buyerName || 'Buyer').trim().slice(0, 120),
-      buyerEmail: (params.buyerEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160),
+      buyerEmail: (auth.currentUser?.email || params.buyerEmail || '').trim().toLowerCase().slice(0, 160),
       sellerUid: params.sellerUid.slice(0, 128),
       sellerName: (params.sellerName || 'Seller').trim().slice(0, 120),
       sellerEmail: params.sellerEmail.trim().toLowerCase().slice(0, 160),
@@ -2883,7 +3223,7 @@ export async function sendListingInquiryMessage(params: {
     listingId: params.listingId.slice(0, 128),
     senderUid: uid,
     senderName: (params.senderName || 'Member').trim().slice(0, 120),
-    senderEmail: (params.senderEmail || auth.currentUser?.email || '').trim().toLowerCase().slice(0, 160),
+    senderEmail: (auth.currentUser?.email || params.senderEmail || '').trim().toLowerCase().slice(0, 160),
     senderRole: params.senderRole,
     text: previewText,
     createdAt: serverTimestamp(),

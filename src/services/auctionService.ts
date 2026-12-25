@@ -17,6 +17,9 @@ import {
   auth,
   db,
   ensureFirebaseAuth,
+  handleFirestoreError,
+  logFirestorePermissionSummary,
+  OperationType,
   storage,
   safeSetDoc as setDoc,
   safeUpdateDoc as updateDoc,
@@ -116,13 +119,16 @@ export async function submitWalletDeposit(params: {
   userName?: string;
   userEmail?: string;
 }): Promise<string> {
+  await ensureFirebaseAuth().catch(() => auth.currentUser);
   const currentUser = auth.currentUser;
   if (!currentUser?.uid) {
     throw new Error('Please sign in with your verified Google account to deposit funds.');
   }
+  await currentUser.getIdToken().catch(() => null);
   const authUid = currentUser.uid;
+  const authEmailLower = (currentUser.email || '').trim().toLowerCase();
   const canonicalUid = resolveActiveCanonicalUid(authUid) || authUid;
-  assertNotBlockedAccount(canonicalUid, params.userEmail || currentUser.email, 'wallet deposit');
+  assertNotBlockedAccount(canonicalUid, authEmailLower || params.userEmail, 'wallet deposit');
   const amount = Math.round(Number(params.amountPKR) * 100) / 100;
   if (!Number.isFinite(amount) || amount < 50 || amount > 1000000) {
     throw new Error('Please enter a valid deposit amount between Rs. 50 and Rs. 1,000,000.');
@@ -161,7 +167,7 @@ export async function submitWalletDeposit(params: {
 
     const depositId = `dep_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const depositRef = doc(db, 'walletDeposits', depositId);
-    const cleanEmail = (params.userEmail || currentUser.email || '').trim().toLowerCase().slice(0, 160);
+    const cleanEmail = (authEmailLower || params.userEmail || '').trim().toLowerCase().slice(0, 160);
     const cleanName = (params.userName || currentUser.displayName || 'Boss Member').trim().slice(0, 120);
     const cleanMethod = (params.paymentMethod || 'Bank Transfer').trim().slice(0, 80);
 
@@ -215,8 +221,13 @@ export async function submitWalletDeposit(params: {
     // Write ONLY to walletDeposits (single source of truth) so Admin approval
     // can never double-credit a mirrored deposits/{id} document (e.g. 5000 -> 10000).
     batch.set(depositRef, depositPayload);
-    await batch.commit();
-    return depositId;
+    try {
+      await batch.commit();
+      return depositId;
+    } catch (commitErr) {
+      handleFirestoreError(commitErr, OperationType.CREATE, `walletDeposits/${depositId}`, false);
+      throw commitErr;
+    }
   } finally {
     inFlightDepositTids.delete(normalizedTid);
   }
@@ -226,62 +237,90 @@ export function observeUserWalletDeposits(
   uid: string,
   onData: (deposits: WalletDeposit[]) => void
 ): Unsubscribe {
-  const authUid = auth.currentUser?.uid || '';
-  const queryUids = Array.from(new Set([uid, authUid].filter(Boolean)));
-  if (queryUids.length === 0 || isCurrentAccountBlocked(uid || authUid, auth.currentUser?.email)) {
+  const effectiveCheckUid = uid || auth.currentUser?.uid || '';
+  if (!effectiveCheckUid || isCurrentAccountBlocked(effectiveCheckUid, auth.currentUser?.email)) {
     onData([]);
     return () => {};
   }
 
-  const byId = new Map<string, WalletDeposit>();
-  const mapDoc = (d: { id: string; data: () => Record<string, unknown> }): WalletDeposit => {
-    const raw = d.data();
-    return {
-      id: d.id,
-      userId: safeStr(raw.userId, uid || authUid),
-      ownerUid: safeStr(raw.ownerUid, uid || authUid),
-      userName: safeStr(raw.userName),
-      userEmail: safeStr(raw.userEmail),
-      amountPKR: safeNum(raw.amountPKR, 0),
-      paymentMethod: safeStr(raw.paymentMethod, 'Bank Transfer'),
-      bankName: typeof raw.bankName === 'string' ? raw.bankName : undefined,
-      transactionId: safeStr(raw.transactionId),
-      normalizedTid: typeof raw.normalizedTid === 'string' ? raw.normalizedTid : undefined,
-      senderAccountTitle:
-        typeof raw.senderAccountTitle === 'string' ? raw.senderAccountTitle : undefined,
-      senderAccountNumber:
-        typeof raw.senderAccountNumber === 'string' ? raw.senderAccountNumber : undefined,
-      screenshotUrl: typeof raw.screenshotUrl === 'string' ? raw.screenshotUrl : undefined,
-      status: normalizeDepositStatus(raw.status),
-      rejectionReason:
-        typeof raw.rejectionReason === 'string' ? raw.rejectionReason : undefined,
-      createdAtMillis: toMillis(raw.createdAt),
+  return attachWhenAuthReady(() => {
+    const authUid = auth.currentUser?.uid || '';
+    if (!authUid) {
+      onData([]);
+      return () => {};
+    }
+
+    const byId = new Map<string, WalletDeposit>();
+    const mapDoc = (d: { id: string; data: () => Record<string, unknown> }): WalletDeposit => {
+      const raw = d.data();
+      return {
+        id: d.id,
+        userId: safeStr(raw.userId, authUid),
+        ownerUid: safeStr(raw.ownerUid, authUid),
+        userName: safeStr(raw.userName),
+        userEmail: safeStr(raw.userEmail).toLowerCase(),
+        amountPKR: safeNum(raw.amountPKR, 0),
+        paymentMethod: safeStr(raw.paymentMethod, 'Bank Transfer'),
+        bankName: typeof raw.bankName === 'string' ? raw.bankName : undefined,
+        transactionId: safeStr(raw.transactionId),
+        normalizedTid: typeof raw.normalizedTid === 'string' ? raw.normalizedTid : undefined,
+        senderAccountTitle:
+          typeof raw.senderAccountTitle === 'string' ? raw.senderAccountTitle : undefined,
+        senderAccountNumber:
+          typeof raw.senderAccountNumber === 'string' ? raw.senderAccountNumber : undefined,
+        screenshotUrl: typeof raw.screenshotUrl === 'string' ? raw.screenshotUrl : undefined,
+        status: normalizeDepositStatus(raw.status),
+        rejectionReason:
+          typeof raw.rejectionReason === 'string' ? raw.rejectionReason : undefined,
+        createdAtMillis: toMillis(raw.createdAt),
+      };
     };
-  };
 
-  const emit = () => {
-    const items = Array.from(byId.values()).sort(
-      (a, b) => b.createdAtMillis - a.createdAtMillis
+    const emit = () => {
+      const items = Array.from(byId.values()).sort(
+        (a, b) => b.createdAtMillis - a.createdAtMillis
+      );
+      onData(items);
+    };
+
+    // Rule checks `resource.data.userId == request.auth.uid`
+    const qRef = query(
+      collection(db, 'walletDeposits'),
+      where('userId', '==', authUid),
+      limit(25)
     );
-    onData(items);
-  };
-
-  const unsubs = queryUids.map((qUid) =>
-    onSnapshot(
-      query(collection(db, 'walletDeposits'), where('userId', '==', qUid), limit(25)),
+    let fallbackAttempted = false;
+    return onSnapshot(
+      qRef,
       (snap) => {
+        byId.clear();
         snap.docs.forEach((d) => byId.set(d.id, mapDoc(d)));
         emit();
       },
-      () => {
+      (err) => {
+        logFirestorePermissionSummary(err, OperationType.LIST, 'walletDeposits', {
+          queriedUserId: authUid,
+          canonicalUid: uid || null,
+        });
+        if (!fallbackAttempted && auth.currentUser) {
+          fallbackAttempted = true;
+          void (async () => {
+            try {
+              await auth.currentUser?.getIdToken(true).catch(() => null);
+              const snap = await getDocs(qRef);
+              byId.clear();
+              snap.docs.forEach((d) => byId.set(d.id, mapDoc(d)));
+              emit();
+            } catch {
+              emit();
+            }
+          })();
+          return;
+        }
         emit();
       }
-    )
-  );
-
-  return () => {
-    unsubs.forEach((u) => u());
-  };
+    );
+  });
 }
 
 /* ==================== 3-MODE LIVE AUCTIONS (auctions & auctionBids) ==================== */

@@ -36,7 +36,10 @@ import {
   clearAuctionObserverCaches,
   observeUserWalletDeposits,
 } from './services/auctionService';
-import { clearEscrowObserverCaches } from './services/escrowService';
+import {
+  clearEscrowObserverCaches,
+  updateEscrowPresenceHeartbeat,
+} from './services/escrowService';
 import { useEarnDashboard } from './hooks/useEarnDashboard';
 import { useClientCampaigns } from './hooks/useClientCampaigns';
 import { useEscrowLiveAlerts } from './hooks/useEscrowLiveAlerts';
@@ -585,6 +588,41 @@ export const App: React.FC = () => {
     syncUserSessionPresence,
   ]);
 
+  // Keep userPresence/{authUid} + users/userAccounts lastSeenAt synced while user is active
+  useEffect(() => {
+    if (!activeSession || activeSession.isDemoGuest || !activeSession.isFirebaseUser || !isSessionUnlocked) {
+      return;
+    }
+    const canonUid = activeSession.uid;
+    const pingOnline = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void updateEscrowPresenceHeartbeat(true, canonUid);
+    };
+    const markOffline = () => {
+      void updateEscrowPresenceHeartbeat(false, canonUid);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        pingOnline();
+      }
+    };
+
+    pingOnline();
+    const intervalId = window.setInterval(pingOnline, 75_000);
+    window.addEventListener('focus', pingOnline);
+    window.addEventListener('pagehide', markOffline);
+    window.addEventListener('beforeunload', markOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', pingOnline);
+      window.removeEventListener('pagehide', markOffline);
+      window.removeEventListener('beforeunload', markOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [activeSession, isSessionUnlocked]);
+
   const showToast = useCallback((msg: string) => {
     setUiToast(msg);
   }, []);
@@ -878,6 +916,9 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (activeSession?.isFirebaseUser) {
+        void updateEscrowPresenceHeartbeat(false, activeSession.uid);
+      }
       clearSharedDocCache();
       clearAuctionObserverCaches();
       clearEscrowObserverCaches();
@@ -902,7 +943,7 @@ export const App: React.FC = () => {
         // ignore if not signed into firebase
       }
     },
-    [signOutFirebase, setCanonicalUser]
+    [signOutFirebase, setCanonicalUser, activeSession?.isFirebaseUser, activeSession?.uid]
   );
 
   const handleQuickResumeSavedAccount = useCallback(async (): Promise<boolean> => {

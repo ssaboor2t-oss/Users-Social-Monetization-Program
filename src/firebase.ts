@@ -303,6 +303,51 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function logFirestorePermissionSummary(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+  context?: Record<string, unknown>
+): void {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error || '');
+  const combined = `${code} ${msg}`.toLowerCase();
+  if (
+    !combined.includes('permission-denied') &&
+    !combined.includes('permission_denied') &&
+    !combined.includes('insufficient permissions') &&
+    !combined.includes('403')
+  ) {
+    return;
+  }
+
+  const currentUser = auth.currentUser;
+  const cleanPath = (path || '').replace(/^\/+/, '');
+  const collectionName = cleanPath ? cleanPath.split('/')[0] : 'unknown';
+  const authEmail = (currentUser?.email || '').trim();
+  console.error('[Firestore 403 / Permission-Denied Summary]', {
+    collection: collectionName,
+    path: cleanPath || collectionName,
+    operation: operationType,
+    code: code || 'permission-denied',
+    message: msg,
+    authClaims: {
+      signedIn: Boolean(currentUser),
+      uid: currentUser?.uid ?? null,
+      email: authEmail || null,
+      emailLower: authEmail ? authEmail.toLowerCase() : null,
+      emailVerified: currentUser?.emailVerified ?? null,
+      isAnonymous: currentUser?.isAnonymous ?? null,
+      providerIds:
+        currentUser?.providerData?.map((p) => p?.providerId).filter(Boolean) || [],
+    },
+    ...(context ? { context } : {}),
+  });
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -327,6 +372,7 @@ export function handleFirestoreError(
         })) || [],
     },
   };
+  logFirestorePermissionSummary(error, operationType, path);
   console.error(
     'Firestore Error:',
     JSON.stringify({
@@ -334,7 +380,11 @@ export function handleFirestoreError(
       operationType: errInfo.operationType,
       path: errInfo.path,
       signedIn: Boolean(currentUser),
+      uid: errInfo.authInfo.userId,
+      email: errInfo.authInfo.email,
+      emailVerified: errInfo.authInfo.emailVerified,
       isAnonymous: errInfo.authInfo.isAnonymous,
+      providerIds: errInfo.authInfo.providerInfo?.map((p) => p.providerId).filter(Boolean) || [],
     })
   );
   if (shouldThrow) {
