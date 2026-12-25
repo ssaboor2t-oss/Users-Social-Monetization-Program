@@ -12,9 +12,11 @@ import {
   findCampaignTypeByServiceId,
   FREE_MONETIZATION_TID,
   getCampaignDisplayTitle,
+  getComboWatchTimeMultiplier,
   getDefaultWatchDurationSeconds,
   GoldenCardConfig,
   GoldenCardStatus,
+  isComboCampaignServiceId,
   isValidTrustpilotReviewUrl,
   mapPlatformGroupToApiString,
   MASTER_BOOST_FEE_PKR,
@@ -84,12 +86,37 @@ export function resolveQuantityStep(serviceId: string, maxQuantity: number): num
   return 100;
 }
 
+export const MIN_PROMOTE_ORDER_QUANTITY = 1;
+
+function resolveCampaignStatus(rawStatus: string): CampaignStatus {
+  const s = (rawStatus || '').trim().toLowerCase();
+  if (s === 'active' || s === 'running' || s === 'approved' || s === 'live') {
+    return CampaignStatus.RUNNING;
+  }
+  if (s === 'completed' || s === 'done' || s === 'finished') {
+    return CampaignStatus.COMPLETED;
+  }
+  if (
+    s === 'rejected' ||
+    s === 'reject' ||
+    s === 'declined' ||
+    s === 'cancelled' ||
+    s === 'canceled' ||
+    s === 'failed' ||
+    s === 'disapproved' ||
+    s === 'refunded'
+  ) {
+    return CampaignStatus.REJECTED;
+  }
+  return CampaignStatus.PENDING_VERIFICATION;
+}
+
 export function resolvePlanFromDto(
   type: CampaignTypeConfig,
   dto?: adminApi.PricingPlanDto | null
 ): ResolvedPlanConfig {
-  const minQ = dto?.minQuantity && dto.minQuantity > 0 ? dto.minQuantity : type.minCount;
-  const maxQ = dto?.maxQuantity && dto.maxQuantity >= minQ ? dto.maxQuantity : Math.max(type.maxCount, minQ);
+  const dtoMinQ = dto?.minQuantity && dto.minQuantity > 0 ? dto.minQuantity : type.minCount;
+  const maxQ = dto?.maxQuantity && dto.maxQuantity >= dtoMinQ ? dto.maxQuantity : Math.max(type.maxCount, dtoMinQ);
   const resolvedId = dto?.id || type.serviceId;
   const step = resolveQuantityStep(resolvedId, maxQ);
   const unitStr = dto?.unit || type.unitLabel;
@@ -100,9 +127,9 @@ export function resolvePlanFromDto(
         ((dto.ratePerActionPKR ?? 0) <= 0 && (dto.basePricePKR ?? 0) > 0))
   );
   const multiplier =
-    dto?.unitMultiplier && dto.unitMultiplier > 0 ? dto.unitMultiplier : isPkg ? Math.max(1, minQ) : 1;
+    dto?.unitMultiplier && dto.unitMultiplier > 0 ? dto.unitMultiplier : isPkg ? Math.max(1, dtoMinQ) : 1;
   const pkgBase =
-    dto?.basePricePKR && dto.basePricePKR > 0 ? dto.basePricePKR : isPkg ? roundPkr(minQ * type.basePricePkr) : 0;
+    dto?.basePricePKR && dto.basePricePKR > 0 ? dto.basePricePKR : isPkg ? roundPkr(dtoMinQ * type.basePricePkr) : 0;
   const rate =
     dto?.ratePerActionPKR && dto.ratePerActionPKR > 0
       ? dto.ratePerActionPKR
@@ -125,7 +152,7 @@ export function resolvePlanFromDto(
     serviceId: resolvedId,
     ratePerActionPKR: rate,
     taxPercent,
-    minQuantity: minQ,
+    minQuantity: MIN_PROMOTE_ORDER_QUANTITY,
     maxQuantity: maxQ,
     step,
     unitLabel: type.unitLabel,
@@ -137,16 +164,24 @@ export function resolvePlanFromDto(
   };
 }
 
-export function calculateBasePricePKR(quantity: number, plan: ResolvedPlanConfig): number {
+export function calculateBasePricePKR(
+  quantity: number,
+  plan: ResolvedPlanConfig,
+  watchDurationSeconds?: VideoWatchDurationSeconds
+): number {
   if (quantity <= 0) return 0;
+  const watchTimeMultiplier =
+    watchDurationSeconds && isComboCampaignServiceId(plan.serviceId)
+      ? getComboWatchTimeMultiplier(watchDurationSeconds, plan.serviceId)
+      : 1;
   if (plan.isPackagePlan && plan.packageBasePricePKR > 0) {
     const units = Math.max(1, quantity / Math.max(1, plan.unitMultiplier));
-    return roundPkr(plan.packageBasePricePKR * units);
+    return roundPkr(plan.packageBasePricePKR * units * watchTimeMultiplier);
   }
   if (plan.packageBasePricePKR > 0 && plan.unitMultiplier > 1 && plan.ratePerActionPKR <= 0) {
-    return roundPkr(plan.packageBasePricePKR * (quantity / plan.unitMultiplier));
+    return roundPkr(plan.packageBasePricePKR * (quantity / plan.unitMultiplier) * watchTimeMultiplier);
   }
-  return roundPkr(quantity * plan.ratePerActionPKR);
+  return roundPkr(quantity * plan.ratePerActionPKR * watchTimeMultiplier);
 }
 
 export function useClientCampaigns(params: {
@@ -313,8 +348,8 @@ export function useClientCampaigns(params: {
 
   const activePlanConfig = useMemo(() => resolvePlan(selectedType), [resolvePlan, selectedType]);
   const subtotalPrice = useMemo(
-    () => calculateBasePricePKR(targetCount, activePlanConfig),
-    [targetCount, activePlanConfig]
+    () => calculateBasePricePKR(targetCount, activePlanConfig, watchDurationSeconds),
+    [targetCount, activePlanConfig, watchDurationSeconds]
   );
   const taxPrice = useMemo(
     () => roundPkr(subtotalPrice * (activePlanConfig.taxPercent / 100)),
@@ -353,13 +388,7 @@ export function useClientCampaigns(params: {
       const mapped: ClientCampaign[] = fsCampaigns.map((fc) => {
         const type = findCampaignTypeByServiceId(fc.serviceId) || CAMPAIGN_TYPES[1];
         const plan = resolvePlanStable(type);
-        const s = fc.status.toLowerCase();
-        const status =
-          s === 'active' || s === 'running'
-            ? CampaignStatus.RUNNING
-            : s === 'completed'
-              ? CampaignStatus.COMPLETED
-              : CampaignStatus.PENDING_VERIFICATION;
+        const status = resolveCampaignStatus(fc.status);
         const isGift =
           fc.isGiftCampaign ||
           fc.paymentMethod.toLowerCase() === 'admin free gift' ||
@@ -391,6 +420,7 @@ export function useClientCampaigns(params: {
           paidViaWallet: fc.paidViaWallet,
           paymentSource: fc.paymentSource,
           rawStatus: fc.rawStatus,
+          rejectionReason: fc.rejectionReason,
           hasPurchasedMin200Package: fc.hasPurchasedMin200Package,
           durationSeconds: fc.durationSeconds,
         };
@@ -415,6 +445,24 @@ export function useClientCampaigns(params: {
             targetQuantity: liveMatch.targetCount,
             message: '✅ Payment Verified! Aapki campaign live chal chuki hai!',
           });
+        } else {
+          const rejectedMatch = mapped.find(
+            (c) =>
+              (c.id.toLowerCase() === curPoll.campaignId.toLowerCase() ||
+                c.transactionId.toLowerCase() === curPoll.transactionId.toLowerCase()) &&
+              c.status === CampaignStatus.REJECTED
+          );
+          if (rejectedMatch) {
+            pollingCancelRef.current = true;
+            setAutoApprovalState({
+              kind: 'pending_manual',
+              campaignId: rejectedMatch.id,
+              transactionId: rejectedMatch.transactionId,
+              reason: rejectedMatch.rejectionReason
+                ? `❌ Order Rejected: ${rejectedMatch.rejectionReason}`
+                : '❌ Admin ne yeh order reject/cancel kar diya hai.',
+            });
+          }
         }
       }
     },
@@ -487,13 +535,7 @@ export function useClientCampaigns(params: {
           const mapped: ClientCampaign[] = mine.map((dto) => {
             const type = findCampaignTypeByServiceId(safeStr(dto.serviceId)) || CAMPAIGN_TYPES[1];
             const plan = resolvePlanStable(type, plans);
-            const s = safeStr(dto.status).toLowerCase();
-            const status =
-              s === 'active' || s === 'running'
-                ? CampaignStatus.RUNNING
-                : s === 'completed'
-                  ? CampaignStatus.COMPLETED
-                  : CampaignStatus.PENDING_VERIFICATION;
+            const status = resolveCampaignStatus(safeStr(dto.status));
             const chargedVal =
               dto.chargedAmountPKR !== undefined ? safeNum(dto.chargedAmountPKR, 0) : null;
             const total = chargedVal ?? safeNum(dto.totalCostPKR, 0);
@@ -527,6 +569,8 @@ export function useClientCampaigns(params: {
               receiptUploaded: Boolean(proofImg || receiptUrl),
               receiptUri: receiptUrl || proofImg || null,
               status,
+              rawStatus: safeStr(dto.status),
+              rejectionReason: safeStr(dto.rejectionReason) || undefined,
               createdAtMillis: Date.now(),
               durationSeconds:
                 typeof dto.durationSeconds === 'number' && dto.durationSeconds > 0
@@ -564,8 +608,12 @@ export function useClientCampaigns(params: {
       setSelectedType(type);
       setWatchDurationSeconds(getDefaultWatchDurationSeconds(type.serviceId));
       const resolved = resolvePlan(type);
-      setTargetCount(resolved.minQuantity);
-      setTargetCountString(String(resolved.minQuantity));
+      const initialQty = Math.min(
+        resolved.maxQuantity,
+        Math.max(resolved.minQuantity, type.defaultQuantity || type.minCount || resolved.minQuantity)
+      );
+      setTargetCount(initialQty);
+      setTargetCountString(String(initialQty));
       if (!supportsMultipleVideoLinks(type.serviceId)) {
         setTargetUrls((prev) => [prev[0] || '']);
       }
@@ -618,8 +666,12 @@ export function useClientCampaigns(params: {
       setSelectedType(recommended);
       setWatchDurationSeconds(getDefaultWatchDurationSeconds(recommended.serviceId));
       const resolved = resolvePlan(recommended);
-      setTargetCount(resolved.minQuantity);
-      setTargetCountString(String(resolved.minQuantity));
+      const initialQty = Math.min(
+        resolved.maxQuantity,
+        Math.max(resolved.minQuantity, recommended.defaultQuantity || recommended.minCount || resolved.minQuantity)
+      );
+      setTargetCount(initialQty);
+      setTargetCountString(String(initialQty));
       if (!supportsMultipleVideoLinks(recommended.serviceId)) {
         setTargetUrls([trimmed]);
       }
@@ -674,32 +726,31 @@ export function useClientCampaigns(params: {
       const digits = input.replace(/\D/g, '');
       setTargetCountString(digits);
       const parsed = parseInt(digits, 10);
-      if (!Number.isNaN(parsed) && parsed > 0) {
+      if (!Number.isNaN(parsed) && parsed >= activePlanConfig.minQuantity) {
         setTargetCount(Math.min(parsed, activePlanConfig.maxQuantity));
-      } else if (!digits) {
+      } else {
         setTargetCount(0);
       }
     },
-    [activePlanConfig.maxQuantity]
+    [activePlanConfig.minQuantity, activePlanConfig.maxQuantity]
   );
 
   const onSliderQuantityChanged = useCallback(
     (rawVal: number) => {
-      const { minQuantity, maxQuantity, step } = activePlanConfig;
-      const safeStep = Math.max(1, step);
-      const stepsFromMin = Math.round((rawVal - minQuantity) / safeStep);
-      const snapped = Math.min(maxQuantity, Math.max(minQuantity, minQuantity + stepsFromMin * safeStep));
-      setTargetCount(snapped);
-      setTargetCountString(String(snapped));
+      const { minQuantity, maxQuantity } = activePlanConfig;
+      const clamped = Math.min(maxQuantity, Math.max(minQuantity, Math.round(rawVal)));
+      setTargetCount(clamped);
+      setTargetCountString(String(clamped));
     },
     [activePlanConfig]
   );
 
   const addCountPreset = useCallback(
     (delta: number) => {
+      const base = targetCount > 0 ? targetCount : 0;
       const next = Math.min(
         activePlanConfig.maxQuantity,
-        Math.max(activePlanConfig.minQuantity, targetCount + delta)
+        Math.max(activePlanConfig.minQuantity, Math.round(base + delta))
       );
       setTargetCount(next);
       setTargetCountString(String(next));
@@ -746,7 +797,8 @@ export function useClientCampaigns(params: {
       );
       return;
     }
-    if (targetCount < activePlanConfig.minQuantity) {
+    const normalizedQty = Math.round(targetCount);
+    if (!Number.isFinite(normalizedQty) || normalizedQty < activePlanConfig.minQuantity) {
       setToastMessage(`Minimum quantity is ${activePlanConfig.minQuantity} ${activePlanConfig.unitLabel}`);
       return;
     }
@@ -817,8 +869,12 @@ export function useClientCampaigns(params: {
         }
       }
 
-      const orderedQuantity = Math.max(targetCount, activePlanConfig.minQuantity);
-      const rawSubtotal = calculateBasePricePKR(orderedQuantity, activePlanConfig);
+      const orderedQuantity = Math.max(activePlanConfig.minQuantity, Math.round(targetCount));
+      const rawSubtotal = calculateBasePricePKR(
+        orderedQuantity,
+        activePlanConfig,
+        watchDurationSeconds
+      );
       const taxPct = isFreeLaunch ? 0 : activePlanConfig.taxPercent;
       const subtotal = isFreeLaunch ? 0 : rawSubtotal;
       const tax = isFreeLaunch ? 0 : roundPkr(rawSubtotal * (taxPct / 100));
@@ -996,7 +1052,7 @@ export function useClientCampaigns(params: {
         if (quote) {
           setServerQuote(quote);
           const quotedTotal = quote.totalPayablePKR || quote.totalCostPKR || 0;
-          if (quotedTotal > 0) {
+          if (quotedTotal > 0 && !isComboCampaignServiceId(activePlanConfig.serviceId)) {
             setAutoApprovalState((prev) =>
               prev.kind === 'polling' ? { ...prev, amountPkr: roundPkr(quotedTotal) } : prev
             );
@@ -1128,9 +1184,23 @@ export function useClientCampaigns(params: {
         );
         if (elapsed === 5 || elapsed % 10 === 0) {
           const st = await adminApi.checkCampaignStatusApi(serverId, newCampaign.transactionId);
-          if (st && (st.toLowerCase() === 'active' || st.toLowerCase() === 'running')) {
-            isLive = true;
-            break;
+          if (st) {
+            const resolvedSt = resolveCampaignStatus(st);
+            if (resolvedSt === CampaignStatus.RUNNING) {
+              isLive = true;
+              break;
+            }
+            if (resolvedSt === CampaignStatus.REJECTED) {
+              pollingCancelRef.current = true;
+              void refreshUserCampaigns(true);
+              setAutoApprovalState({
+                kind: 'pending_manual',
+                campaignId: serverId,
+                transactionId: newCampaign.transactionId,
+                reason: '❌ Admin ne yeh order reject/cancel kar diya hai.',
+              });
+              break;
+            }
           }
           if (isFirebaseUser && elapsed % 15 === 0) {
             void refreshUserCampaigns(true);

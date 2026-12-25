@@ -558,12 +558,14 @@ export enum CampaignStatus {
   PENDING_VERIFICATION = 'PENDING_VERIFICATION',
   RUNNING = 'RUNNING',
   COMPLETED = 'COMPLETED',
+  REJECTED = 'REJECTED',
 }
 
 export const CAMPAIGN_STATUS_META: Record<CampaignStatus, { label: string; color: string }> = {
   [CampaignStatus.PENDING_VERIFICATION]: { label: 'Payment In Review', color: '#FBBF24' },
   [CampaignStatus.RUNNING]: { label: 'Active & Running', color: '#34D399' },
   [CampaignStatus.COMPLETED]: { label: 'Completed', color: '#38BDF8' },
+  [CampaignStatus.REJECTED]: { label: 'Rejected', color: '#F87171' },
 };
 
 export interface ClientCampaign {
@@ -597,6 +599,7 @@ export interface ClientCampaign {
   paidViaWallet?: boolean;
   paymentSource?: string;
   rawStatus?: string;
+  rejectionReason?: string;
   hasPurchasedMin200Package?: boolean;
   durationSeconds?: number;
 }
@@ -901,6 +904,11 @@ export interface GoldenCardStatus {
   tier: GoldenCardTier;
   tierKey?: GoldenCardTierKey;
   enabled: boolean;
+  isActive?: boolean;
+  isExpired?: boolean;
+  expiresAtMs?: number;
+  validFromMs?: number;
+  rawStatus?: string;
   discountPct: number;
   shoppingLimitPKR: number;
   usedShoppingPKR: number;
@@ -929,10 +937,33 @@ export function computeGoldenCardStatus(input?: {
   goldenCardShoppingLimitPKR?: number;
   goldenCardUsedShoppingPKR?: number;
   goldenCardActive?: boolean;
+  goldenCardExpiresAtMs?: number;
+  goldenCardValidFromMs?: number;
+  goldenCardStatus?: string;
+  goldenCardExpired?: boolean;
   config?: GoldenCardConfig | null;
 } | null, configOverride?: GoldenCardConfig | null): GoldenCardStatus {
   const cfg = configOverride ?? input?.config ?? DEFAULT_GOLDEN_CARD_CONFIG;
-  const isEnabled = cfg.enabled !== false && input?.goldenCardActive !== false;
+  const rawStatusNorm = String(input?.goldenCardStatus ?? '').trim().toLowerCase();
+  const explicitExpiredFlag = input?.goldenCardExpired === true || rawStatusNorm === 'expired';
+  const expiresAtMs =
+    typeof input?.goldenCardExpiresAtMs === 'number' &&
+    Number.isFinite(input.goldenCardExpiresAtMs) &&
+    input.goldenCardExpiresAtMs > 0
+      ? input.goldenCardExpiresAtMs
+      : undefined;
+  const validFromMs =
+    typeof input?.goldenCardValidFromMs === 'number' &&
+    Number.isFinite(input.goldenCardValidFromMs) &&
+    input.goldenCardValidFromMs > 0
+      ? input.goldenCardValidFromMs
+      : undefined;
+  const isPastExpiry = Boolean(expiresAtMs && expiresAtMs <= Date.now());
+  const isEnabled =
+    cfg.enabled !== false &&
+    (input?.goldenCardActive !== false || explicitExpiredFlag || isPastExpiry) &&
+    rawStatusNorm !== 'paused' &&
+    rawStatusNorm !== 'disabled';
   const users = Math.max(0, Math.floor(Number(input?.referredUsersCount ?? 0) || 0));
   const buyers = Math.max(0, Math.floor(Number(input?.referredBuyersCount ?? 0) || 0));
   const used = Math.max(0, Number(input?.goldenCardUsedShoppingPKR ?? 0) || 0);
@@ -946,7 +977,8 @@ export function computeGoldenCardStatus(input?: {
 
   const rawTier = String(input?.goldenCardTier ?? '').trim().toUpperCase();
   const explicitDeactivated =
-    input?.goldenCardActive === false || rawTier === 'NONE';
+    (input?.goldenCardActive === false && !explicitExpiredFlag && !isPastExpiry) ||
+    rawTier === 'NONE';
   const rawPctInput = Number(input?.goldenCardDiscountPct ?? 0);
   const inferredTierFromPct: GoldenCardTier =
     !explicitDeactivated && Number.isFinite(rawPctInput) && rawPctInput >= 8
@@ -981,8 +1013,6 @@ export function computeGoldenCardStatus(input?: {
     Number.isFinite(rawPctInput) && rawPctInput > 0 && serverTier === tier
       ? Math.min(100, rawPctInput)
       : configPct;
-  const discountPct =
-    tier === 'NONE' || !isEnabled ? 0 : Math.round(effectivePct * 100) / 100;
 
   const configLimit =
     tier === 'VIP_GOLD_8'
@@ -992,7 +1022,7 @@ export function computeGoldenCardStatus(input?: {
         : 0;
   const serverLimit = Number(input?.goldenCardShoppingLimitPKR ?? 0);
   const shoppingLimitPKR =
-    tier === 'NONE' || !isEnabled
+    tier === 'NONE' || (!isEnabled && !explicitExpiredFlag && !isPastExpiry)
       ? 0
       : Number.isFinite(serverLimit) && serverLimit > 0
         ? Math.round(serverLimit)
@@ -1003,10 +1033,28 @@ export function computeGoldenCardStatus(input?: {
   const clampedUsed = Math.min(shoppingLimitPKR, Math.round(used * 100) / 100);
   const remainingQuotaPKR = Math.max(0, Math.round((shoppingLimitPKR - clampedUsed) * 100) / 100);
 
+  const hasTier = tier !== 'NONE';
+  const isQuotaExhausted =
+    hasTier &&
+    isEnabled &&
+    !explicitExpiredFlag &&
+    !isPastExpiry &&
+    shoppingLimitPKR > 0 &&
+    remainingQuotaPKR <= 0;
+  const isExpired = Boolean(hasTier && (explicitExpiredFlag || isPastExpiry || isQuotaExhausted));
+  const isActive = Boolean(hasTier && isEnabled && !isExpired);
+  const discountPct =
+    tier === 'NONE' || !isEnabled || isExpired ? 0 : Math.round(effectivePct * 100) / 100;
+
   return {
     tier,
     tierKey: toGoldenCardTierKey(tier),
     enabled: isEnabled,
+    isActive,
+    isExpired,
+    expiresAtMs,
+    validFromMs,
+    rawStatus: rawStatusNorm || undefined,
     discountPct,
     shoppingLimitPKR,
     usedShoppingPKR: clampedUsed,
@@ -1027,6 +1075,7 @@ export function calculateGoldenCardDiscount(
   if (
     !card ||
     !card.enabled ||
+    card.isExpired === true ||
     !categoryAllowed ||
     card.tier === 'NONE' ||
     card.discountPct <= 0 ||
@@ -1085,6 +1134,10 @@ export interface ReferralStatus {
   goldenCardShoppingLimitPKR?: number;
   goldenCardUsedShoppingPKR?: number;
   goldenCardActive?: boolean;
+  goldenCardExpiresAtMs?: number;
+  goldenCardValidFromMs?: number;
+  goldenCardStatus?: string;
+  goldenCardExpired?: boolean;
 }
 
 export interface UserWalletState {
@@ -1243,8 +1296,8 @@ export function pickRandomTargetUrl(
 export const VIDEO_WATCH_DURATION_OPTIONS = [30, 60, 120] as const;
 export type VideoWatchDurationSeconds = (typeof VIDEO_WATCH_DURATION_OPTIONS)[number];
 
-export function supportsVideoWatchDurationSelection(
-  typeOrServiceId?: string | Pick<CampaignTypeConfig, 'id' | 'serviceId' | 'platformGroup'> | null
+export function isComboCampaignServiceId(
+  typeOrServiceId?: string | Pick<CampaignTypeConfig, 'id' | 'serviceId'> | null
 ): boolean {
   if (!typeOrServiceId) return false;
   const idStr =
@@ -1252,28 +1305,39 @@ export function supportsVideoWatchDurationSelection(
       ? typeOrServiceId
       : `${typeOrServiceId.id} ${typeOrServiceId.serviceId}`;
   const lower = idStr.toLowerCase().trim();
-  if (
+  return (
+    lower.includes('yt-combo') ||
+    lower.includes('yt_combo') ||
+    lower.includes('tt-combo') ||
+    lower.includes('tt_combo') ||
+    lower.includes('ig-combo') ||
+    lower.includes('ig_combo') ||
+    lower.includes('fb-combo') ||
+    lower.includes('fb_combo')
+  );
+}
+
+export function supportsVideoWatchDurationSelection(
+  typeOrServiceId?: string | Pick<CampaignTypeConfig, 'id' | 'serviceId' | 'platformGroup'> | null
+): boolean {
+  if (!typeOrServiceId) return false;
+  if (isComboCampaignServiceId(typeOrServiceId)) return true;
+  const idStr =
+    typeof typeOrServiceId === 'string'
+      ? typeOrServiceId
+      : `${typeOrServiceId.id} ${typeOrServiceId.serviceId}`;
+  const lower = idStr.toLowerCase().trim();
+  return (
     lower.includes('yt-views') ||
     lower.includes('yt_views') ||
     lower.includes('yt-watch') ||
-    lower.includes('yt-combo') ||
-    lower.includes('yt_combo') ||
     lower.includes('tt-views') ||
     lower.includes('tt_views') ||
-    lower.includes('tt-combo') ||
-    lower.includes('tt_combo') ||
     lower.includes('ig-reels') ||
     lower.includes('ig_reels') ||
-    lower.includes('ig-combo') ||
-    lower.includes('ig_combo') ||
     lower.includes('fb-views') ||
-    lower.includes('fb_views') ||
-    lower.includes('fb-combo') ||
-    lower.includes('fb_combo')
-  ) {
-    return true;
-  }
-  return false;
+    lower.includes('fb_views')
+  );
 }
 
 export function getDefaultWatchDurationSeconds(
@@ -1281,8 +1345,34 @@ export function getDefaultWatchDurationSeconds(
 ): VideoWatchDurationSeconds {
   const lower = (serviceId || '').toLowerCase();
   if (lower.includes('120')) return 120;
-  if (lower.includes('60') || lower.includes('fb-views')) return 60;
+  if (
+    lower.includes('60') ||
+    lower.includes('fb-views') ||
+    lower.includes('fb_views') ||
+    lower.includes('yt-combo') ||
+    lower.includes('yt_combo') ||
+    lower.includes('fb-combo') ||
+    lower.includes('fb_combo')
+  ) {
+    return 60;
+  }
   return 30;
+}
+
+const COMBO_WATCH_TIME_FACTORS: Record<VideoWatchDurationSeconds, number> = {
+  30: 1,
+  60: 1.5,
+  120: 2.5,
+};
+
+export function getComboWatchTimeMultiplier(
+  durationSeconds: VideoWatchDurationSeconds,
+  serviceId?: string | null
+): number {
+  const defaultDuration = getDefaultWatchDurationSeconds(serviceId);
+  const baseFactor = COMBO_WATCH_TIME_FACTORS[defaultDuration] ?? 1;
+  const selectedFactor = COMBO_WATCH_TIME_FACTORS[durationSeconds] ?? 1;
+  return Math.round((selectedFactor / baseFactor) * 1000) / 1000;
 }
 
 

@@ -382,21 +382,67 @@ const GOLDEN_DOC_FIELDS = [
   'goldenCardShoppingLimitPKR',
   'goldenCardUsedShoppingPKR',
   'goldenCardActive',
+  'goldenCardExpiresAtMs',
+  'goldenCardExpiryAtMs',
+  'goldenCardExpiresAt',
+  'goldenCardExpiryAt',
+  'goldenCardExpiry',
+  'goldenCardValidUntil',
+  'goldenCardValidTill',
+  'goldenCardEndDate',
+  'goldenCardValidFromMs',
+  'goldenCardValidFrom',
+  'goldenCardIssuedAt',
+  'goldenCardActivatedAt',
+  'goldenCardStatus',
+  'goldenCardExpired',
 ];
+
+function parseGoldenExpiryMsFromDoc(docData?: Record<string, unknown> | null): number {
+  if (!docData) return 0;
+  return Math.max(
+    0,
+    parseAnyTimestampMs(docData.goldenCardExpiresAtMs),
+    parseAnyTimestampMs(docData.goldenCardExpiryAtMs),
+    parseAnyTimestampMs(docData.goldenCardExpiresAt),
+    parseAnyTimestampMs(docData.goldenCardExpiryAt),
+    parseAnyTimestampMs(docData.goldenCardExpiry),
+    parseAnyTimestampMs(docData.goldenCardValidUntil),
+    parseAnyTimestampMs(docData.goldenCardValidTill),
+    parseAnyTimestampMs(docData.goldenCardEndDate)
+  );
+}
+
+function parseGoldenValidFromMsFromDoc(docData?: Record<string, unknown> | null): number {
+  if (!docData) return 0;
+  return Math.max(
+    0,
+    parseAnyTimestampMs(docData.goldenCardValidFromMs),
+    parseAnyTimestampMs(docData.goldenCardValidFrom),
+    parseAnyTimestampMs(docData.goldenCardIssuedAt),
+    parseAnyTimestampMs(docData.goldenCardActivatedAt)
+  );
+}
 
 export function normalizeGoldenCardTierFromDoc(
   docData?: Record<string, unknown> | null
 ): 'NONE' | 'GOLD_5' | 'VIP_GOLD_8' | undefined {
   if (!docData) return undefined;
   const rawTier = safeStr(docData.goldenCardTier).trim().toUpperCase();
-  if (docData.goldenCardActive === false || rawTier === 'NONE') return 'NONE';
+  const rawStatus = safeStr(docData.goldenCardStatus).trim().toLowerCase();
+  const isMarkedExpired =
+    docData.goldenCardExpired === true ||
+    rawStatus === 'expired' ||
+    (parseGoldenExpiryMsFromDoc(docData) > 0 && parseGoldenExpiryMsFromDoc(docData) <= Date.now());
+  if (rawTier === 'NONE') return 'NONE';
+  if (docData.goldenCardActive === false && !isMarkedExpired) return 'NONE';
   if (rawTier === 'VIP_GOLD_8' || rawTier === 'TIER_8') return 'VIP_GOLD_8';
   if (rawTier === 'GOLD_5' || rawTier === 'TIER_5') return 'GOLD_5';
   const rawPct = docData.goldenCardDiscountPercent ?? docData.goldenCardDiscountPct;
   if (typeof rawPct === 'number' && Number.isFinite(rawPct)) {
     if (rawPct >= 8) return 'VIP_GOLD_8';
     if (rawPct >= 5) return 'GOLD_5';
-    if (rawPct <= 0 && docData.goldenCardActive === undefined) return 'NONE';
+    if (rawPct <= 0 && docData.goldenCardActive === undefined && !isMarkedExpired) return 'NONE';
   }
   return undefined;
 }
@@ -409,6 +455,10 @@ export function evaluateGoldenCardDocsList(
   goldenCardShoppingLimitPKR?: number;
   goldenCardUsedShoppingPKR?: number;
   goldenCardActive?: boolean;
+  goldenCardExpiresAtMs?: number;
+  goldenCardValidFromMs?: number;
+  goldenCardStatus?: string;
+  goldenCardExpired?: boolean;
   goldenCardUpdatedMs: number;
 } {
   const candidates = docs
@@ -433,7 +483,11 @@ export function evaluateGoldenCardDocsList(
   const maxTs = Math.max(...scoped.map((c) => c.ts));
   const cohort = maxTs > 0 ? scoped.filter((c) => c.ts >= maxTs - 800) : scoped;
   const deactivatedInCohort = cohort.find(
-    (c) => c.doc.goldenCardActive === false || c.tier === 'NONE'
+    (c) =>
+      c.tier === 'NONE' ||
+      (c.doc.goldenCardActive === false &&
+        c.doc.goldenCardExpired !== true &&
+        safeStr(c.doc.goldenCardStatus).trim().toLowerCase() !== 'expired')
   );
   const goldenSource = (deactivatedInCohort ?? cohort[0]).doc;
 
@@ -446,6 +500,15 @@ export function evaluateGoldenCardDocsList(
     0,
     ...candidates.map((c) => safeNum(c.doc.goldenCardUsedShoppingPKR, 0))
   );
+  const expiresAtMs =
+    parseGoldenExpiryMsFromDoc(goldenSource) ||
+    Math.max(0, ...scoped.map((c) => parseGoldenExpiryMsFromDoc(c.doc)));
+  const validFromMs =
+    parseGoldenValidFromMsFromDoc(goldenSource) ||
+    Math.max(0, ...scoped.map((c) => parseGoldenValidFromMsFromDoc(c.doc)));
+  const rawStatus = safeStr(goldenSource.goldenCardStatus).trim().toLowerCase() || undefined;
+  const explicitExpired =
+    goldenSource.goldenCardExpired === true || rawStatus === 'expired';
 
   return {
     goldenCardTier: normalizedTier,
@@ -462,6 +525,10 @@ export function evaluateGoldenCardDocsList(
         : normalizedTier === 'NONE'
           ? false
           : undefined,
+    goldenCardExpiresAtMs: expiresAtMs > 0 ? expiresAtMs : undefined,
+    goldenCardValidFromMs: validFromMs > 0 ? validFromMs : undefined,
+    goldenCardStatus: rawStatus,
+    goldenCardExpired: explicitExpired ? true : undefined,
     goldenCardUpdatedMs: getAdminSyncDocMs(goldenSource, GOLDEN_TS_KEYS),
   };
 }
@@ -866,6 +933,7 @@ export interface FsCampaign {
   paidViaWallet?: boolean;
   paymentSource?: string;
   rawStatus?: string;
+  rejectionReason?: string;
   hasPurchasedMin200Package?: boolean;
   isWithdrawUnlocked?: boolean;
   depositAvailablePKR?: number;
@@ -898,6 +966,10 @@ export interface FsUserAccount {
   goldenCardShoppingLimitPKR?: number;
   goldenCardUsedShoppingPKR?: number;
   goldenCardActive?: boolean;
+  goldenCardExpiresAtMs?: number;
+  goldenCardValidFromMs?: number;
+  goldenCardStatus?: string;
+  goldenCardExpired?: boolean;
   goldenCardUpdatedMs?: number;
   qualifiedReferralsCount?: number;
   totalSpentPKR?: number;
@@ -954,6 +1026,10 @@ export interface FsUserWallet {
   goldenCardShoppingLimitPKR: number;
   goldenCardUsedShoppingPKR: number;
   goldenCardActive?: boolean;
+  goldenCardExpiresAtMs?: number;
+  goldenCardValidFromMs?: number;
+  goldenCardStatus?: string;
+  goldenCardExpired?: boolean;
   goldenCardUpdatedMs?: number;
   freeMonetizationEnabled?: boolean;
   freePackageLimit?: number;
@@ -2133,6 +2209,17 @@ export async function fetchUserCampaignsOnce(ownerUid: string): Promise<FsCampai
           isGiftCampaign: Boolean(raw.isGiftCampaign),
           status: safeStr(raw.status, 'pending_approval'),
           rawStatus: safeStr(raw.status, 'pending_approval'),
+          rejectionReason:
+            safeStr(
+              raw.rejectionReason ||
+                raw.rejectReason ||
+                raw.cancelReason ||
+                raw.cancellationReason ||
+                raw.statusReason ||
+                raw.rejectionNote ||
+                raw.reason ||
+                raw.adminNote
+            ).trim() || undefined,
           paidViaWallet: Boolean(raw.paidViaWallet),
           paymentSource: typeof raw.paymentSource === 'string' ? raw.paymentSource : undefined,
           hasPurchasedMin200Package: Boolean(raw.hasPurchasedMin200Package),
@@ -3777,6 +3864,10 @@ export function observeUserWallet(
         goldenCardShoppingLimitPKR: goldenFields.goldenCardShoppingLimitPKR ?? 0,
         goldenCardUsedShoppingPKR: goldenFields.goldenCardUsedShoppingPKR ?? 0,
         goldenCardActive: goldenFields.goldenCardActive,
+        goldenCardExpiresAtMs: goldenFields.goldenCardExpiresAtMs,
+        goldenCardValidFromMs: goldenFields.goldenCardValidFromMs,
+        goldenCardStatus: goldenFields.goldenCardStatus,
+        goldenCardExpired: goldenFields.goldenCardExpired,
         goldenCardUpdatedMs: goldenFields.goldenCardUpdatedMs,
         freeMonetizationEnabled: freeFields.enabled,
         freePackageLimit: freeFields.limit,
@@ -6377,6 +6468,10 @@ export function observeUserAccount(
         goldenCardShoppingLimitPKR: goldenFields.goldenCardShoppingLimitPKR,
         goldenCardUsedShoppingPKR: goldenFields.goldenCardUsedShoppingPKR,
         goldenCardActive: goldenFields.goldenCardActive,
+        goldenCardExpiresAtMs: goldenFields.goldenCardExpiresAtMs,
+        goldenCardValidFromMs: goldenFields.goldenCardValidFromMs,
+        goldenCardStatus: goldenFields.goldenCardStatus,
+        goldenCardExpired: goldenFields.goldenCardExpired,
         goldenCardUpdatedMs: goldenFields.goldenCardUpdatedMs,
         qualifiedReferralsCount: maxQualifiedReferrals,
         totalSpentPKR: Math.max(0, ...accDocsList.map((d) => safeNum(d.totalSpentPKR, 0))),

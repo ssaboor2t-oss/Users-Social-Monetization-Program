@@ -229,6 +229,7 @@ export interface CampaignDto {
   paymentReceiptUrl?: string;
   ownerUid?: string;
   clientEmail?: string;
+  rejectionReason?: string;
   durationSeconds?: number;
 }
 

@@ -29,6 +29,10 @@ export interface CanonicalUserAccount {
   goldenCardShoppingLimitPKR?: number;
   goldenCardUsedShoppingPKR?: number;
   goldenCardActive?: boolean;
+  goldenCardExpiresAtMs?: number;
+  goldenCardValidFromMs?: number;
+  goldenCardStatus?: string;
+  goldenCardExpired?: boolean;
   goldenCardUpdatedMs?: number;
   role?: string;
   photoURL?: string;

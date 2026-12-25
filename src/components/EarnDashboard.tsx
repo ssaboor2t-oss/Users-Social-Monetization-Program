@@ -295,14 +295,8 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
   promo10kExpiresAt = '2027-02-07T23:59:59Z',
   isStaffOrPartner = false,
   referralSignupBonusPKR = 10,
-  normalTaskRefPercent = 10,
-  adminTaskRefPercent = 10,
   normalCampaignRefPercent = 10,
   adminCampaignRefPercent = 15,
-  normalAuctionRefPercent = 10,
-  adminAuctionRefPercent = 15,
-  normalEscrowRefPercent = 0,
-  adminEscrowRefPercent = 5,
   goldenCardConfig = DEFAULT_GOLDEN_CARD_CONFIG,
   onInitiateWithdrawal,
   onNavigateToPromote,
@@ -311,10 +305,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
   onToggleAutoPlay,
   onSkipTask,
 }) => {
-  const activeTaskRate = isStaffOrPartner ? adminTaskRefPercent : normalTaskRefPercent;
   const activeCampaignRate = isStaffOrPartner ? adminCampaignRefPercent : normalCampaignRefPercent;
-  const activeAuctionRate = isStaffOrPartner ? adminAuctionRefPercent : normalAuctionRefPercent;
-  const activeEscrowRate = isStaffOrPartner ? adminEscrowRefPercent : normalEscrowRefPercent;
 
   const [limitsExpanded, setLimitsExpanded] = useState(false);
   const [showAllQueuedTasks, setShowAllQueuedTasks] = useState(false);
@@ -335,6 +326,10 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
           goldenCardShoppingLimitPKR: walletState.referralStatus.goldenCardShoppingLimitPKR,
           goldenCardUsedShoppingPKR: walletState.referralStatus.goldenCardUsedShoppingPKR,
           goldenCardActive: walletState.referralStatus.goldenCardActive,
+          goldenCardExpiresAtMs: walletState.referralStatus.goldenCardExpiresAtMs,
+          goldenCardValidFromMs: walletState.referralStatus.goldenCardValidFromMs,
+          goldenCardStatus: walletState.referralStatus.goldenCardStatus,
+          goldenCardExpired: walletState.referralStatus.goldenCardExpired,
         },
         goldenCardConfig
       ),
@@ -873,7 +868,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <h3 className="text-sm font-bold text-white leading-snug">
-                  Referral Bonus (Rs. {referralSignupBonusPKR} Join + {activeCampaignRate}% Max Lifetime)
+                  Referral Bonus (Rs. {referralSignupBonusPKR} Join Bonus + Live Commission)
                 </h3>
                 <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded border ${
                   isStaffOrPartner
@@ -883,11 +878,6 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
                   {isStaffOrPartner ? 'Admin/Partner Tier' : 'Normal Tier'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 leading-snug">
-                {isStaffOrPartner
-                  ? 'Admin/Partner Rates: 15% Ads & Auction • 10% Tasks • 5% Escrow (Buyer Ref)'
-                  : 'Normal Rates: 10% Tasks, Cash Ads & Auction • 0% Escrow'}
-              </p>
             </div>
           </div>
 
@@ -900,32 +890,6 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
             {copiedCode ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
             {referralCode}
           </button>
-        </div>
-
-        {/* Live Rates Breakdown Chips */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-          <div className="rounded-lg bg-[#020617] border border-[#334155]/60 p-1.5 text-center">
-            <span className="text-[9px] text-slate-400 uppercase font-bold block">Tasks</span>
-            <span className="text-xs font-extrabold text-emerald-400 font-mono">{activeTaskRate}%</span>
-          </div>
-          <div className="rounded-lg bg-[#020617] border border-[#334155]/60 p-1.5 text-center">
-            <span className="text-[9px] text-slate-400 uppercase font-bold block">Ads (Cash)</span>
-            <span className="text-xs font-extrabold text-emerald-400 font-mono">{activeCampaignRate}%</span>
-          </div>
-          <div className="rounded-lg bg-[#020617] border border-[#334155]/60 p-1.5 text-center">
-            <span className="text-[9px] text-slate-400 uppercase font-bold block">Ads (Voucher)</span>
-            <span className="text-xs font-extrabold text-slate-400 font-mono">0%</span>
-          </div>
-          <div className="rounded-lg bg-[#020617] border border-[#334155]/60 p-1.5 text-center">
-            <span className="text-[9px] text-slate-400 uppercase font-bold block">Auctions</span>
-            <span className="text-xs font-extrabold text-emerald-400 font-mono">{activeAuctionRate}%</span>
-          </div>
-          <div className="rounded-lg bg-[#020617] border border-[#334155]/60 p-1.5 text-center col-span-2 sm:col-span-1">
-            <span className="text-[9px] text-slate-400 uppercase font-bold block">Escrow (Buyer)</span>
-            <span className={`text-xs font-extrabold font-mono ${activeEscrowRate > 0 ? 'text-amber-400' : 'text-slate-400'}`}>
-              {activeEscrowRate}%
-            </span>
-          </div>
         </div>
 
         {/* Unique Shareable Referral Link + Copy Link & WhatsApp Share */}
@@ -990,7 +954,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
             </p>
           </div>
           <div className="rounded-xl bg-[#020617] border border-[#334155]/70 p-2">
-            <p className="text-[10px] text-slate-400 uppercase font-bold">{activeCampaignRate}% Comm.</p>
+            <p className="text-[10px] text-slate-400 uppercase font-bold">Earned Comm.</p>
             <p className="text-sm font-extrabold text-emerald-400 font-mono tabular-nums">
               {formatPkr(walletState.referralStatus.lifetimeCommissionPkr)}
             </p>
@@ -1005,7 +969,7 @@ export const EarnDashboard: React.FC<EarnDashboardProps> = React.memo(({
               My Team / Invited Friends ({walletState.referralStatus.invitedFriends.length})
             </h4>
             <span className="text-[10px] font-semibold text-slate-400">
-              Live {activeCampaignRate}% Commission Tracker
+              Live Commission Tracker
             </span>
           </div>
 

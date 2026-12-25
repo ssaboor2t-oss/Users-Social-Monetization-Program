@@ -24,12 +24,15 @@ import {
   calculateStrikeThroughTotal,
   CAMPAIGN_STATUS_META,
   CAMPAIGN_TYPES,
+  CampaignStatus,
   CampaignTypeConfig,
   ClientCampaign,
   DEFAULT_GOLDEN_CARD_CONFIG,
+  getComboWatchTimeMultiplier,
   getDefaultWatchDurationSeconds,
   getCampaignDisplayTitle,
   getCampaignDisplaySubtitle,
+  isComboCampaignServiceId,
   isYoutubeVideoWatchTypeId,
   GoldenCardConfig,
   GoldenCardDiscountBreakdown,
@@ -268,7 +271,8 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
       );
       return false;
     }
-    if (targetCount < activePlanConfig.minQuantity) {
+    const normalizedQty = Math.round(targetCount);
+    if (!Number.isFinite(normalizedQty) || normalizedQty < activePlanConfig.minQuantity) {
       onNotify(`Minimum quantity is ${activePlanConfig.minQuantity} ${activePlanConfig.unitLabel}`);
       return false;
     }
@@ -503,7 +507,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
               selectedType.id === service.id ||
               (isYtWatchCard && isYoutubeVideoWatchTypeId(selectedType.id));
             const resolved = resolvePlan(service);
-            const sampleQty = resolved.minQuantity;
+            const sampleQty = service.defaultQuantity || service.minCount || resolved.minQuantity;
             const sampleBase = calculateBasePricePKR(sampleQty, resolved);
             const sampleTotal = roundPkr(sampleBase * (1 + resolved.taxPercent / 100));
             const sampleStrike = calculateStrikeThroughTotal(sampleTotal);
@@ -733,6 +737,13 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
                     ? CAMPAIGN_TYPES.find((c) => c.id === `YT_VIEWS_${sec}S`)
                     : null;
                   const ytTierPlan = ytTier ? resolvePlan(ytTier) : null;
+                  const isCombo = isComboCampaignServiceId(activePlanConfig.serviceId);
+                  const comboMult = isCombo
+                    ? getComboWatchTimeMultiplier(sec, activePlanConfig.serviceId)
+                    : 1;
+                  const comboUnitRate = isCombo
+                    ? roundPkr(activePlanConfig.ratePerActionPKR * comboMult)
+                    : null;
                   return (
                     <button
                       key={sec}
@@ -751,7 +762,11 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
                         }`}
                       >
                         {sec === 30 ? 'Fast Watch' : sec === 60 ? 'Standard' : 'Deep Watch'}
-                        {ytTierPlan ? ` • ${formatPkr(ytTierPlan.ratePerActionPKR)}/v` : ''}
+                        {ytTierPlan
+                          ? ` • ${formatPkr(ytTierPlan.ratePerActionPKR)}/v`
+                          : comboUnitRate !== null
+                            ? ` • ${formatPkr(comboUnitRate)}/u (${comboMult}x)`
+                            : ''}
                       </span>
                     </button>
                   );
@@ -778,7 +793,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
               type="range"
               min={activePlanConfig.minQuantity}
               max={activePlanConfig.maxQuantity}
-              step={activePlanConfig.step}
+              step={1}
               value={Math.min(activePlanConfig.maxQuantity, Math.max(activePlanConfig.minQuantity, targetCount))}
               onChange={(e) => onSliderQuantityChange(Number(e.target.value))}
               className="w-full accent-emerald-400 cursor-pointer"
@@ -866,6 +881,9 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
               <div className="flex justify-between">
                 <span className="text-slate-400">
                   Base Rate
+                  {isComboCampaignServiceId(activePlanConfig.serviceId)
+                    ? ` (${activeWatchDuration}s • ${getComboWatchTimeMultiplier(activeWatchDuration, activePlanConfig.serviceId)}x)`
+                    : ''}
                 </span>
                 <span className="font-mono font-bold text-white tabular-nums">
                   {formatPkr(subtotalPrice)}
@@ -1090,13 +1108,24 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
         ) : (
           <div className="space-y-2.5">
             {campaigns.map((c) => {
-              const statusMeta = CAMPAIGN_STATUS_META[c.status];
+              const statusMeta = CAMPAIGN_STATUS_META[c.status] ?? CAMPAIGN_STATUS_META[CampaignStatus.PENDING_VERIFICATION];
+              const isRejected = c.status === CampaignStatus.REJECTED;
+              const isCancelledRaw = (c.rawStatus || '').toLowerCase().includes('cancel');
               const pct = c.targetCount > 0 ? Math.min(100, Math.round((c.deliveredCount / c.targetCount) * 100)) : 0;
               const isGift = isAdminGiftCampaignDisplay(c);
+              const rejectionText =
+                c.rejectionReason ||
+                (isCancelledRaw
+                  ? 'Admin ne yeh order cancel kar diya hai.'
+                  : 'Admin ne yeh order reject kar diya hai. Tafseel ke liye Support se rabta karein.');
               return (
                 <div
                   key={c.id}
-                  className="rounded-xl bg-[#020617] border border-[#334155] p-3.5 space-y-2"
+                  className={`rounded-xl border p-3.5 space-y-2 ${
+                    isRejected
+                      ? 'bg-rose-950/20 border-rose-500/40'
+                      : 'bg-[#020617] border-[#334155]'
+                  }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1113,12 +1142,27 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
                       )}
                     </div>
                     <span
-                      className="px-2.5 py-0.5 rounded-md text-[11px] font-extrabold"
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-extrabold ${
+                        isRejected ? 'border border-rose-500/40' : ''
+                      }`}
                       style={{ backgroundColor: `${statusMeta.color}22`, color: statusMeta.color }}
                     >
+                      {isRejected && <AlertCircle className="w-3 h-3 shrink-0" />}
                       {statusMeta.label}
                     </span>
                   </div>
+
+                  {isRejected && (
+                    <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-2.5 py-2 flex items-start gap-2">
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                      <p className="text-[11px] text-rose-200 leading-snug">
+                        <strong className="text-rose-300">
+                          {isCancelledRaw && !c.rejectionReason ? 'Cancelled:' : 'Reason:'}
+                        </strong>{' '}
+                        {rejectionText}
+                      </p>
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-[11px] text-slate-400 truncate font-mono flex-1 min-w-0">
@@ -1138,11 +1182,13 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
                         {c.targetCount.toLocaleString()} — Remaining:{' '}
                         {Math.max(0, c.targetCount - c.deliveredCount).toLocaleString()}
                       </span>
-                      <span className="font-bold text-emerald-400">{pct}%</span>
+                      <span className={`font-bold ${isRejected ? 'text-rose-400' : 'text-emerald-400'}`}>
+                        {isRejected ? 'Stopped' : `${pct}%`}
+                      </span>
                     </div>
                     <div className="h-1.5 rounded-full bg-[#1E293B] overflow-hidden">
                       <div
-                        className="h-full bg-emerald-400 transition-all"
+                        className={`h-full transition-all ${isRejected ? 'bg-rose-500/70' : 'bg-emerald-400'}`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -1152,7 +1198,7 @@ export const CreateCampaignScreen: React.FC<CreateCampaignScreenProps> = React.m
                     <span>
                       {c.paymentMethod} • TID: <strong className="text-slate-200">{c.transactionId}</strong>
                     </span>
-                    <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                    <span className={`font-mono font-bold tabular-nums ${isRejected ? 'text-slate-400 line-through' : 'text-emerald-400'}`}>
                       {isGift ? 'Rs. 0 (Gift)' : formatPkr(c.totalPricePkr)}
                     </span>
                   </div>

@@ -545,6 +545,10 @@ export function useEarnDashboard(params: {
     limit?: number;
     used?: number;
     active?: boolean;
+    expiresAtMs?: number;
+    validFromMs?: number;
+    status?: string;
+    expired?: boolean;
     ts: number;
   }>({ ts: 0 });
   const walletGoldenRef = useRef<{
@@ -553,6 +557,10 @@ export function useEarnDashboard(params: {
     limit?: number;
     used?: number;
     active?: boolean;
+    expiresAtMs?: number;
+    validFromMs?: number;
+    status?: string;
+    expired?: boolean;
     ts: number;
   }>({ ts: 0 });
   const canonicalGoldenRef = useRef<{
@@ -561,6 +569,10 @@ export function useEarnDashboard(params: {
     limit?: number;
     used?: number;
     active?: boolean;
+    expiresAtMs?: number;
+    validFromMs?: number;
+    status?: string;
+    expired?: boolean;
     ts: number;
   }>({ ts: 0 });
   const liveTaskPendingRef = useRef<{ known: boolean; count: number; sumPKR: number }>({
@@ -607,7 +619,10 @@ export function useEarnDashboard(params: {
         item.tier !== undefined ||
         item.pct !== undefined ||
         item.limit !== undefined ||
-        item.active !== undefined
+        item.active !== undefined ||
+        item.expiresAtMs !== undefined ||
+        item.status !== undefined ||
+        item.expired !== undefined
     );
     let chosen: typeof a = { ts: 0 };
     if (candidates.length > 0) {
@@ -616,8 +631,8 @@ export function useEarnDashboard(params: {
         if (cur.ts > chosen.ts + 800) {
           chosen = cur;
         } else if (Math.abs(cur.ts - chosen.ts) <= 800) {
-          const curDeactivated = cur.active === false || cur.tier === 'NONE';
-          const chosenDeactivated = chosen.active === false || chosen.tier === 'NONE';
+          const curDeactivated = cur.active === false || cur.tier === 'NONE' || cur.expired === true || cur.status === 'expired';
+          const chosenDeactivated = chosen.active === false || chosen.tier === 'NONE' || chosen.expired === true || chosen.status === 'expired';
           if (curDeactivated && !chosenDeactivated) {
             chosen = cur;
           } else if (cur.ts > chosen.ts && curDeactivated === chosenDeactivated) {
@@ -626,12 +641,18 @@ export function useEarnDashboard(params: {
         }
       }
     }
+    const maxExpiry = Math.max(0, chosen.expiresAtMs ?? 0, ...candidates.map((item) => item.expiresAtMs ?? 0));
+    const maxValidFrom = Math.max(0, chosen.validFromMs ?? 0, ...candidates.map((item) => item.validFromMs ?? 0));
     return {
       goldenCardTier: chosen.tier,
       goldenCardDiscountPct: chosen.pct ?? 0,
       goldenCardShoppingLimitPKR: chosen.limit ?? 0,
       goldenCardUsedShoppingPKR: Math.max(a.used ?? 0, w.used ?? 0, c.used ?? 0, chosen.used ?? 0),
       goldenCardActive: chosen.active,
+      goldenCardExpiresAtMs: chosen.expiresAtMs ?? (maxExpiry > 0 ? maxExpiry : undefined),
+      goldenCardValidFromMs: chosen.validFromMs ?? (maxValidFrom > 0 ? maxValidFrom : undefined),
+      goldenCardStatus: chosen.status,
+      goldenCardExpired: chosen.expired,
     };
   }, []);
 
@@ -832,6 +853,10 @@ export function useEarnDashboard(params: {
       limit: canonicalAccount.goldenCardShoppingLimitPKR,
       used: canonicalAccount.goldenCardUsedShoppingPKR,
       active: canonicalAccount.goldenCardActive,
+      expiresAtMs: canonicalAccount.goldenCardExpiresAtMs,
+      validFromMs: canonicalAccount.goldenCardValidFromMs,
+      status: canonicalAccount.goldenCardStatus,
+      expired: canonicalAccount.goldenCardExpired,
       ts: canonicalAccount.goldenCardUpdatedMs ?? 0,
     };
     const liveFree = computeLiveFreeMonetization();
@@ -1864,6 +1889,10 @@ export function useEarnDashboard(params: {
             limit: account.goldenCardShoppingLimitPKR,
             used: account.goldenCardUsedShoppingPKR,
             active: account.goldenCardActive,
+            expiresAtMs: account.goldenCardExpiresAtMs,
+            validFromMs: account.goldenCardValidFromMs,
+            status: account.goldenCardStatus,
+            expired: account.goldenCardExpired,
             ts: account.goldenCardUpdatedMs ?? 0,
           };
         } else {
@@ -1959,6 +1988,10 @@ export function useEarnDashboard(params: {
             limit: fsWallet.goldenCardShoppingLimitPKR,
             used: fsWallet.goldenCardUsedShoppingPKR,
             active: fsWallet.goldenCardActive,
+            expiresAtMs: fsWallet.goldenCardExpiresAtMs,
+            validFromMs: fsWallet.goldenCardValidFromMs,
+            status: fsWallet.goldenCardStatus,
+            expired: fsWallet.goldenCardExpired,
             ts: fsWallet.goldenCardUpdatedMs ?? 0,
           };
           const liveFree = computeLiveFreeMonetization();

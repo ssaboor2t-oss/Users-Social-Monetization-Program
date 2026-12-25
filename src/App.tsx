@@ -692,6 +692,10 @@ export const App: React.FC = () => {
           goldenCardShoppingLimitPKR: earn.walletState.referralStatus.goldenCardShoppingLimitPKR,
           goldenCardUsedShoppingPKR: earn.walletState.referralStatus.goldenCardUsedShoppingPKR,
           goldenCardActive: earn.walletState.referralStatus.goldenCardActive,
+          goldenCardExpiresAtMs: earn.walletState.referralStatus.goldenCardExpiresAtMs,
+          goldenCardValidFromMs: earn.walletState.referralStatus.goldenCardValidFromMs,
+          goldenCardStatus: earn.walletState.referralStatus.goldenCardStatus,
+          goldenCardExpired: earn.walletState.referralStatus.goldenCardExpired,
         },
         earn.platformSettings.goldenCardConfig
       ),
@@ -761,7 +765,7 @@ export const App: React.FC = () => {
         role: effectiveRoleForBadge,
         isOwner,
         ownerEmails: earn.platformSettings.ownerEmails,
-        goldenCardTier: goldenCardStatus.tier,
+        goldenCardTier: goldenCardStatus.isExpired ? 'NONE' : goldenCardStatus.tier,
         totalSpentPKR: earn.userAccountMeta.totalSpentPKR,
         isBuyer:
           earn.userAccountMeta.isBuyer ||
@@ -779,6 +783,7 @@ export const App: React.FC = () => {
       earn.platformSettings.ownerEmails,
       isOwner,
       goldenCardStatus.tier,
+      goldenCardStatus.isExpired,
       hasApprovedPaidCampaign,
     ]
   );
