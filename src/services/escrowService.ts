@@ -1204,8 +1204,8 @@ export async function createEscrowDeal(params: {
     .trim()
     .toLowerCase()
     .slice(0, 160);
-  const cleanSellerEmail = (params.sellerEmail || '').trim().toLowerCase().slice(0, 160);
-  const cleanSellerUid = (params.sellerUid || '').trim().slice(0, 128);
+  let cleanSellerEmail = (params.sellerEmail || '').trim().toLowerCase().slice(0, 160);
+  let cleanSellerUid = (params.sellerUid || '').trim().slice(0, 128);
 
   if ((!cleanSellerEmail || !cleanSellerEmail.includes('@')) && cleanSellerUid.length < 6) {
     throw new Error('Seller ka valid Email ya User ID daalein.');
@@ -1241,6 +1241,12 @@ export async function createEscrowDeal(params: {
       const lData = listingSnap.data();
       const lSellerUid = safeStr(lData.sellerUid || lData.sellerId).trim();
       const lSellerEmail = safeStr(lData.sellerEmail).trim().toLowerCase();
+      if (!cleanSellerUid && lSellerUid) {
+        cleanSellerUid = lSellerUid.slice(0, 128);
+      }
+      if (!cleanSellerEmail && lSellerEmail) {
+        cleanSellerEmail = lSellerEmail.slice(0, 160);
+      }
       if (
         isActorUid(lSellerUid, buyerUid) ||
         (cleanBuyerEmail && lSellerEmail === cleanBuyerEmail) ||
@@ -3054,7 +3060,7 @@ export function observeUserListingInquiries(
     new Set([currentUid, auth.currentUser?.uid].filter((id): id is string => Boolean(id && id.trim())))
   );
   const expectedKeysCount =
-    queryUids.length * 2 + (cleanEmail ? 1 : 0) + (options?.includeAllForAdmin ? 1 : 0);
+    queryUids.length * 2 + (cleanEmail ? 2 : 0) + (options?.includeAllForAdmin ? 1 : 0);
 
   const emit = () => {
     const merged = new Map<string, ListingInquiry>();
@@ -3103,6 +3109,10 @@ export function observeUserListingInquiries(
       attach(
         'sellerEmail',
         query(collection(db, 'listingInquiries'), where('sellerEmail', '==', cleanEmail), limit(30))
+      ),
+      attach(
+        'buyerEmail',
+        query(collection(db, 'listingInquiries'), where('buyerEmail', '==', cleanEmail), limit(30))
       )
     );
   }
@@ -3340,9 +3350,25 @@ export async function sendListingInquiryMessage(params: {
     });
   }
 
+  const resolvedBuyerEmail = (
+    params.senderRole === 'buyer' ? auth.currentUser?.email || params.buyerEmail : params.buyerEmail
+  )
+    .trim()
+    .toLowerCase()
+    .slice(0, 160);
+  const resolvedSellerEmail = (
+    params.senderRole === 'seller' ? auth.currentUser?.email || params.sellerEmail : params.sellerEmail
+  )
+    .trim()
+    .toLowerCase()
+    .slice(0, 160);
   const msgPayload: Record<string, unknown> = {
     inquiryId: params.inquiryId,
     listingId: params.listingId.slice(0, 128),
+    buyerUid: resolvedBuyerUid.slice(0, 128),
+    buyerEmail: resolvedBuyerEmail,
+    sellerUid: params.sellerUid.slice(0, 128),
+    sellerEmail: resolvedSellerEmail,
     senderUid: uid,
     senderName: (params.senderName || 'Member').trim().slice(0, 120),
     senderEmail: (auth.currentUser?.email || params.senderEmail || '').trim().toLowerCase().slice(0, 160),

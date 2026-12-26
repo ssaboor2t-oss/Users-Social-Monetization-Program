@@ -619,7 +619,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let emailWRaw: Record<string, unknown> | null = null;
     let emailLwRaw: Record<string, unknown> | null = null;
     let emailQueryUsersRaw: Array<Record<string, unknown>> = [];
+    let userEmailQueryUsersRaw: Array<Record<string, unknown>> = [];
     let emailQueryAccsRaw: Array<Record<string, unknown>> = [];
+    let userEmailQueryAccsRaw: Array<Record<string, unknown>> = [];
+    let emailQueryWalletsRaw: Array<Record<string, unknown>> = [];
+    let userEmailQueryWalletsRaw: Array<Record<string, unknown>> = [];
+    let emailQueryLegacyWalletsRaw: Array<Record<string, unknown>> = [];
+    let userEmailQueryLegacyWalletsRaw: Array<Record<string, unknown>> = [];
     let adminRoleRaw: Record<string, unknown> | null = null;
     let authAdminRoleRaw: Record<string, unknown> | null = null;
     let emailAdminRoleRaw: Record<string, unknown> | null = null;
@@ -637,6 +643,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let usrLwFromCache = false;
     let emailWFromCache = false;
     let emailLwFromCache = false;
+    let emailQUsersFromCache = false;
+    let userEmailQUsersFromCache = false;
+    let emailQAccsFromCache = false;
+    let userEmailQAccsFromCache = false;
+    let emailQWalletsFromCache = false;
+    let userEmailQWalletsFromCache = false;
+    let emailQLegacyWalletsFromCache = false;
+    let userEmailQLegacyWalletsFromCache = false;
     let serverZeroRefreshDone = false;
     let serverZeroRefreshInFlight = false;
     let serverBlockRefreshDone = false;
@@ -681,7 +695,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const safeEmailW = docMatchesEmail(emailWRaw) ? emailWRaw : null;
       const safeEmailLw = docMatchesEmail(emailLwRaw) ? emailLwRaw : null;
       const safeEmailUsers = emailQueryUsersRaw.filter(docMatchesEmail);
+      const safeUserEmailUsers = userEmailQueryUsersRaw.filter(docMatchesEmail);
       const safeEmailAccs = emailQueryAccsRaw.filter(docMatchesEmail);
+      const safeUserEmailAccs = userEmailQueryAccsRaw.filter(docMatchesEmail);
+      const safeEmailQueryWallets = emailQueryWalletsRaw.filter(docMatchesEmail);
+      const safeUserEmailQueryWallets = userEmailQueryWalletsRaw.filter(docMatchesEmail);
+      const safeEmailQueryLegacyWallets = emailQueryLegacyWalletsRaw.filter(docMatchesEmail);
+      const safeUserEmailQueryLegacyWallets = userEmailQueryLegacyWalletsRaw.filter(docMatchesEmail);
 
       const allAccDocs = [
         safeU,
@@ -691,7 +711,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         safeUsrU,
         safeUsrA,
         ...safeEmailUsers,
+        ...safeUserEmailUsers,
         ...safeEmailAccs,
+        ...safeUserEmailAccs,
       ].filter((d): d is Record<string, unknown> => Boolean(d));
 
       const allWalletDocs = [
@@ -703,6 +725,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         safeUsrLw,
         safeEmailW,
         safeEmailLw,
+        ...safeEmailQueryWallets,
+        ...safeUserEmailQueryWallets,
+        ...safeEmailQueryLegacyWallets,
+        ...safeUserEmailQueryLegacyWallets,
       ].filter((d): d is Record<string, unknown> => Boolean(d));
 
       const allDocs = [...allAccDocs, ...allWalletDocs];
@@ -726,10 +752,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         { doc: safeUsrLw, fromCache: usrLwFromCache },
         { doc: safeEmailW, fromCache: emailWFromCache },
         { doc: safeEmailLw, fromCache: emailLwFromCache },
+        ...(safeEmailUsers.length > 0 ? [{ doc: safeEmailUsers[0], fromCache: emailQUsersFromCache }] : []),
+        ...(safeUserEmailUsers.length > 0 ? [{ doc: safeUserEmailUsers[0], fromCache: userEmailQUsersFromCache }] : []),
+        ...(safeEmailAccs.length > 0 ? [{ doc: safeEmailAccs[0], fromCache: emailQAccsFromCache }] : []),
+        ...(safeUserEmailAccs.length > 0 ? [{ doc: safeUserEmailAccs[0], fromCache: userEmailQAccsFromCache }] : []),
+        ...(safeEmailQueryWallets.length > 0 ? [{ doc: safeEmailQueryWallets[0], fromCache: emailQWalletsFromCache }] : []),
+        ...(safeUserEmailQueryWallets.length > 0 ? [{ doc: safeUserEmailQueryWallets[0], fromCache: userEmailQWalletsFromCache }] : []),
+        ...(safeEmailQueryLegacyWallets.length > 0 ? [{ doc: safeEmailQueryLegacyWallets[0], fromCache: emailQLegacyWalletsFromCache }] : []),
+        ...(safeUserEmailQueryLegacyWallets.length > 0 ? [{ doc: safeUserEmailQueryLegacyWallets[0], fromCache: userEmailQLegacyWalletsFromCache }] : []),
       ].filter((p) => Boolean(p.doc));
 
-      const primaryUserDoc = safeU || safeAuthU || safeEmailUsers[0] || null;
-      const primaryAccDoc = safeA || safeAuthA || safeEmailAccs[0] || null;
+      const primaryUserDoc = safeU || safeAuthU || safeEmailUsers[0] || safeUserEmailUsers[0] || null;
+      const primaryAccDoc = safeA || safeAuthA || safeEmailAccs[0] || safeUserEmailAccs[0] || null;
       const extraPrimaryDocs = allDocs.filter((d) => d !== primaryUserDoc && d !== primaryAccDoc);
       const blockResolution = resolveAccountSuspensionState({
         userDoc: primaryUserDoc,
@@ -1291,7 +1325,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             authEmailLower,
             (qSnap) => {
               hasAnySnapshot = true;
+              emailQUsersFromCache = qSnap.metadata.fromCache;
               emailQueryUsersRaw = qSnap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Record<string, unknown>),
+              }));
+              emitCanonical();
+            },
+            () => {}
+          ),
+          subscribeSharedEmailQuery(
+            'users',
+            'userEmail',
+            authEmailLower,
+            (qSnap) => {
+              hasAnySnapshot = true;
+              userEmailQUsersFromCache = qSnap.metadata.fromCache;
+              userEmailQueryUsersRaw = qSnap.docs.map((d) => ({
                 id: d.id,
                 ...(d.data() as Record<string, unknown>),
               }));
@@ -1305,7 +1355,83 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             authEmailLower,
             (qSnap) => {
               hasAnySnapshot = true;
+              emailQAccsFromCache = qSnap.metadata.fromCache;
               emailQueryAccsRaw = qSnap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Record<string, unknown>),
+              }));
+              emitCanonical();
+            },
+            () => {}
+          ),
+          subscribeSharedEmailQuery(
+            'userAccounts',
+            'userEmail',
+            authEmailLower,
+            (qSnap) => {
+              hasAnySnapshot = true;
+              userEmailQAccsFromCache = qSnap.metadata.fromCache;
+              userEmailQueryAccsRaw = qSnap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Record<string, unknown>),
+              }));
+              emitCanonical();
+            },
+            () => {}
+          ),
+          subscribeSharedEmailQuery(
+            'userWallets',
+            'email',
+            authEmailLower,
+            (qSnap) => {
+              hasAnySnapshot = true;
+              emailQWalletsFromCache = qSnap.metadata.fromCache;
+              emailQueryWalletsRaw = qSnap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Record<string, unknown>),
+              }));
+              emitCanonical();
+            },
+            () => {}
+          ),
+          subscribeSharedEmailQuery(
+            'userWallets',
+            'userEmail',
+            authEmailLower,
+            (qSnap) => {
+              hasAnySnapshot = true;
+              userEmailQWalletsFromCache = qSnap.metadata.fromCache;
+              userEmailQueryWalletsRaw = qSnap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Record<string, unknown>),
+              }));
+              emitCanonical();
+            },
+            () => {}
+          ),
+          subscribeSharedEmailQuery(
+            'wallets',
+            'email',
+            authEmailLower,
+            (qSnap) => {
+              hasAnySnapshot = true;
+              emailQLegacyWalletsFromCache = qSnap.metadata.fromCache;
+              emailQueryLegacyWalletsRaw = qSnap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Record<string, unknown>),
+              }));
+              emitCanonical();
+            },
+            () => {}
+          ),
+          subscribeSharedEmailQuery(
+            'wallets',
+            'userEmail',
+            authEmailLower,
+            (qSnap) => {
+              hasAnySnapshot = true;
+              userEmailQLegacyWalletsFromCache = qSnap.metadata.fromCache;
+              userEmailQueryLegacyWalletsRaw = qSnap.docs.map((d) => ({
                 id: d.id,
                 ...(d.data() as Record<string, unknown>),
               }));

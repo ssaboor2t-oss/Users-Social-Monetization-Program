@@ -738,7 +738,7 @@ export function useEarnDashboard(params: {
         adminFlagMs > 0 && latestOrganicCampaignUnlockMsRef.current > adminFlagMs;
       const freshDepositAfterLock =
         adminFlagMs > 0 && latestOrganicDepositUnlockMsRef.current > adminFlagMs;
-      if (freshCampaignAfterLock || freshDepositAfterLock || organicReferralUnlockRef.current) {
+      if (freshCampaignAfterLock || freshDepositAfterLock) {
         return { unlocked: true, lockedByAdmin: false };
       }
       return { unlocked: false, lockedByAdmin: true };
@@ -2451,11 +2451,12 @@ export function useEarnDashboard(params: {
                   ? resolvedTodayTotal
                   : current.todayCompletedTasks,
               todayLastActiveDate: isNewDay ? todayDate : lastActiveStr || current.todayLastActiveDate,
-              dailyTaskCounts: isNewDay
-                ? {}
-                : Object.keys(apiDailyCounts).length > 0
-                  ? apiDailyCounts
-                  : current.dailyTaskCounts,
+              dailyTaskCounts:
+                isNewDay || resolvedTodayTotal === 0
+                  ? {}
+                  : Object.keys(apiDailyCounts).length > 0
+                    ? apiDailyCounts
+                    : current.dailyTaskCounts,
               referralStatus: {
                 referralCode:
                   safeStr(rDto?.referralCode) || safeStr(wDto?.referralCode) || current.referralStatus.referralCode,

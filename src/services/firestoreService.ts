@@ -1984,6 +1984,21 @@ function filterAndSortActiveFeedCampaigns(
     });
 }
 
+function mergeActiveAndCampaignFeed(
+  activeItems: FsActiveFeedCampaign[],
+  campaignItems: FsActiveFeedCampaign[]
+): FsActiveFeedCampaign[] {
+  const byId = new Map<string, FsActiveFeedCampaign>();
+  // Insert campaigns fallback first so activeFeedCampaigns entries take precedence
+  for (const item of campaignItems) {
+    if (item.id) byId.set(item.id, item);
+  }
+  for (const item of activeItems) {
+    if (item.id) byId.set(item.id, item);
+  }
+  return filterAndSortActiveFeedCampaigns(Array.from(byId.values()));
+}
+
 export async function fetchActiveFeedCampaignsOnce(
   forceRefresh = false
 ): Promise<FsActiveFeedCampaign[]> {
@@ -2000,15 +2015,30 @@ export async function fetchActiveFeedCampaignsOnce(
       forceRefresh,
       isOnline: isNetworkOnline(),
       fetcher: async () => {
-        const q = query(
+        const activeQ = query(
           collection(db, path),
           where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
           limit(35)
         );
-        const snapshot = await getDocsServerFirst(q, forceRefresh && isNetworkOnline());
-        return filterAndSortActiveFeedCampaigns(
-          snapshot.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
+        // Must match firestore.rules static allow-list statuses for `campaigns`
+        const campaignsQ = query(
+          collection(db, 'campaigns'),
+          where('status', 'in', ['active', 'ACTIVE', 'APPROVED', 'LIVE']),
+          limit(35)
         );
+        const [activeRes, campRes] = await Promise.allSettled([
+          getDocsServerFirst(activeQ, forceRefresh && isNetworkOnline()),
+          getDocsServerFirst(campaignsQ, forceRefresh && isNetworkOnline()),
+        ]);
+        const activeItems =
+          activeRes.status === 'fulfilled'
+            ? activeRes.value.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
+            : [];
+        const campItems =
+          campRes.status === 'fulfilled'
+            ? campRes.value.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
+            : [];
+        return mergeActiveAndCampaignFeed(activeItems, campItems);
       },
     });
   } catch (error) {
@@ -2020,7 +2050,7 @@ export async function fetchActiveFeedCampaignsOnce(
 }
 
 /**
- * Real-time onSnapshot observer for `activeFeedCampaigns`.
+ * Real-time onSnapshot observer for `activeFeedCampaigns` + `campaigns` fallback.
  * Relies on Firestore persistent SDK cache for instant display and automatic live delta sync.
  */
 export function observeActiveFeedCampaigns(
@@ -2028,31 +2058,62 @@ export function observeActiveFeedCampaigns(
 ): Unsubscribe {
   let disposed = false;
   let snapUnsub: Unsubscribe | null = null;
+  let campSnapUnsub: Unsubscribe | null = null;
   let authUnsub: Unsubscribe | null = null;
+  let activeFeedItems: FsActiveFeedCampaign[] = [];
+  let campaignFallbackItems: FsActiveFeedCampaign[] = [];
+
+  const emitMergedFeed = () => {
+    if (disposed) return;
+    const merged = mergeActiveAndCampaignFeed(activeFeedItems, campaignFallbackItems);
+    writeSwrCache('active_feed_campaigns', null, merged);
+    onData(merged);
+  };
 
   const attachFeed = () => {
-    if (disposed || snapUnsub || !auth.currentUser || isCurrentAccountBlocked()) return;
-    const q = query(
-      collection(db, 'activeFeedCampaigns'),
-      where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
-      limit(35)
-    );
-    snapUnsub = onSnapshot(
-      q,
-      (snapshot) => {
-        if (disposed) return;
-        const items = filterAndSortActiveFeedCampaigns(
-          snapshot.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()))
-        );
-        writeSwrCache('active_feed_campaigns', null, items);
-        onData(items);
-      },
-      (error) => {
-        if (!disposed && !isPermissionDeniedError(error)) {
-          handleFirestoreError(error, OperationType.LIST, 'activeFeedCampaigns', false);
+    if (disposed || !auth.currentUser || isCurrentAccountBlocked()) return;
+    if (!snapUnsub) {
+      const q = query(
+        collection(db, 'activeFeedCampaigns'),
+        where('status', 'in', ['active', 'ACTIVE', 'approved', 'APPROVED', 'live', 'LIVE']),
+        limit(35)
+      );
+      snapUnsub = onSnapshot(
+        q,
+        (snapshot) => {
+          if (disposed) return;
+          activeFeedItems = snapshot.docs.map((d) => mapRawActiveFeedCampaignDoc(d.id, d.data()));
+          emitMergedFeed();
+        },
+        (error) => {
+          if (!disposed && !isPermissionDeniedError(error)) {
+            handleFirestoreError(error, OperationType.LIST, 'activeFeedCampaigns', false);
+          }
         }
-      }
-    );
+      );
+    }
+    if (!campSnapUnsub) {
+      const campQ = query(
+        collection(db, 'campaigns'),
+        where('status', 'in', ['active', 'ACTIVE', 'APPROVED', 'LIVE']),
+        limit(35)
+      );
+      campSnapUnsub = onSnapshot(
+        campQ,
+        (snapshot) => {
+          if (disposed) return;
+          campaignFallbackItems = snapshot.docs.map((d) =>
+            mapRawActiveFeedCampaignDoc(d.id, d.data())
+          );
+          emitMergedFeed();
+        },
+        (error) => {
+          if (!disposed && !isPermissionDeniedError(error)) {
+            handleFirestoreError(error, OperationType.LIST, 'campaigns', false);
+          }
+        }
+      );
+    }
   };
 
   if (auth.currentUser) {
@@ -2074,6 +2135,14 @@ export function observeActiveFeedCampaigns(
 
   return () => {
     disposed = true;
+    if (snapUnsub) {
+      snapUnsub();
+      snapUnsub = null;
+    }
+    if (campSnapUnsub) {
+      campSnapUnsub();
+      campSnapUnsub = null;
+    }
     if (authUnsub) {
       try {
         authUnsub();
@@ -2081,14 +2150,6 @@ export function observeActiveFeedCampaigns(
         // ignore
       }
       authUnsub = null;
-    }
-    if (snapUnsub) {
-      try {
-        snapUnsub();
-      } catch {
-        // ignore
-      }
-      snapUnsub = null;
     }
   };
 }
@@ -3537,6 +3598,10 @@ export function observeUserWallet(
     let authLegacyRaw: Record<string, unknown> | null = null;
     let usrPrimaryRaw: Record<string, unknown> | null = null;
     let usrLegacyRaw: Record<string, unknown> | null = null;
+    let emailQueryWalletsRaw: Array<Record<string, unknown>> = [];
+    let userEmailQueryWalletsRaw: Array<Record<string, unknown>> = [];
+    let emailQueryLegacyWalletsRaw: Array<Record<string, unknown>> = [];
+    let userEmailQueryLegacyWalletsRaw: Array<Record<string, unknown>> = [];
     let primaryFromCache = false;
     let legacyFromCache = false;
     let emailPrimaryFromCache = false;
@@ -3545,6 +3610,10 @@ export function observeUserWallet(
     let authLegacyFromCache = false;
     let usrPrimaryFromCache = false;
     let usrLegacyFromCache = false;
+    let emailQWalletsFromCache = false;
+    let userEmailQWalletsFromCache = false;
+    let emailQLegacyWalletsFromCache = false;
+    let userEmailQLegacyWalletsFromCache = false;
     let serverEmptyWalletVerified = false;
     let serverEmptyWalletInFlight = false;
     let walletObserverDisposed = false;
@@ -3638,6 +3707,10 @@ export function observeUserWallet(
       const safeAuthLegacy = docMatchesExpectedEmail(authLegacyRaw, emailLower) ? authLegacyRaw : null;
       const safeUsrLegacy = docMatchesExpectedEmail(usrLegacyRaw, emailLower) ? usrLegacyRaw : null;
       const safeEmailLegacy = docMatchesExpectedEmail(emailLegacyRaw, emailLower) ? emailLegacyRaw : null;
+      const safeEmailQWallets = emailQueryWalletsRaw.filter((d) => docMatchesExpectedEmail(d, emailLower));
+      const safeUserEmailQWallets = userEmailQueryWalletsRaw.filter((d) => docMatchesExpectedEmail(d, emailLower));
+      const safeEmailQLegacyWallets = emailQueryLegacyWalletsRaw.filter((d) => docMatchesExpectedEmail(d, emailLower));
+      const safeUserEmailQLegacyWallets = userEmailQueryLegacyWalletsRaw.filter((d) => docMatchesExpectedEmail(d, emailLower));
 
       const walletCacheFlags = [
         { has: Boolean(safePrimary), fromCache: primaryFromCache },
@@ -3648,6 +3721,10 @@ export function observeUserWallet(
         { has: Boolean(safeAuthLegacy), fromCache: authLegacyFromCache },
         { has: Boolean(safeUsrLegacy), fromCache: usrLegacyFromCache },
         { has: Boolean(safeEmailLegacy), fromCache: emailLegacyFromCache },
+        { has: safeEmailQWallets.length > 0, fromCache: emailQWalletsFromCache },
+        { has: safeUserEmailQWallets.length > 0, fromCache: userEmailQWalletsFromCache },
+        { has: safeEmailQLegacyWallets.length > 0, fromCache: emailQLegacyWalletsFromCache },
+        { has: safeUserEmailQLegacyWallets.length > 0, fromCache: userEmailQLegacyWalletsFromCache },
       ].filter((x) => x.has);
       const allWalletSourcesFromCache =
         walletCacheFlags.length > 0 && walletCacheFlags.every((x) => x.fromCache);
@@ -3663,10 +3740,14 @@ export function observeUserWallet(
         safeAuthPrimary ||
         safeUsrPrimary ||
         safeEmailPrimary ||
+        safeEmailQWallets[0] ||
+        safeUserEmailQWallets[0] ||
         safeLegacy ||
         safeAuthLegacy ||
         safeUsrLegacy ||
-        safeEmailLegacy;
+        safeEmailLegacy ||
+        safeEmailQLegacyWallets[0] ||
+        safeUserEmailQLegacyWallets[0];
       if (!baseRaw) {
         if (receivedSources.size >= expectedSourceCount) {
           const anyFromCache =
@@ -3691,10 +3772,14 @@ export function observeUserWallet(
         safeAuthPrimary,
         safeUsrPrimary,
         safeEmailPrimary,
+        ...safeEmailQWallets,
+        ...safeUserEmailQWallets,
         safeLegacy,
         safeAuthLegacy,
         safeUsrLegacy,
         safeEmailLegacy,
+        ...safeEmailQLegacyWallets,
+        ...safeUserEmailQLegacyWallets,
       ];
       const raw = safePrimary || safeAuthPrimary || baseRaw;
 
@@ -3714,24 +3799,29 @@ export function observeUserWallet(
 
       const dailySource =
         pickNewestDocWithField(walletDocsList, ['todayCompletedTasks', 'dailyTaskCounts', 'todayLastActiveDate']) || raw;
-      const countsRaw = (dailySource.dailyTaskCounts || {}) as Record<string, unknown>;
       const dailyTaskCounts: Record<string, number> = {};
-      Object.entries(countsRaw).forEach(([k, v]) => {
-        dailyTaskCounts[k] = safeNum(v, 0);
-      });
       let todayCompletedTotal = 0;
-      if (
-        dailySource.todayCompletedTasks &&
-        typeof dailySource.todayCompletedTasks === 'object' &&
-        !Array.isArray(dailySource.todayCompletedTasks)
-      ) {
-        Object.entries(dailySource.todayCompletedTasks as Record<string, unknown>).forEach(([k, v]) => {
-          const n = Math.max(0, Math.floor(safeNum(v, 0)));
-          dailyTaskCounts[k] = n;
-          todayCompletedTotal += n;
-        });
+      if (dailySource.todayCompletedTasks === 0) {
+        // Explicit Admin daily reset: zero out all daily task counters regardless of stale map fields
+        todayCompletedTotal = 0;
       } else {
-        todayCompletedTotal = safeNum(dailySource.todayCompletedTasks, 0);
+        const countsRaw = (dailySource.dailyTaskCounts || {}) as Record<string, unknown>;
+        Object.entries(countsRaw).forEach(([k, v]) => {
+          dailyTaskCounts[k] = safeNum(v, 0);
+        });
+        if (
+          dailySource.todayCompletedTasks &&
+          typeof dailySource.todayCompletedTasks === 'object' &&
+          !Array.isArray(dailySource.todayCompletedTasks)
+        ) {
+          Object.entries(dailySource.todayCompletedTasks as Record<string, unknown>).forEach(([k, v]) => {
+            const n = Math.max(0, Math.floor(safeNum(v, 0)));
+            dailyTaskCounts[k] = n;
+            todayCompletedTotal += n;
+          });
+        } else {
+          todayCompletedTotal = safeNum(dailySource.todayCompletedTasks, 0);
+        }
       }
 
       const {
@@ -3936,6 +4026,62 @@ export function observeUserWallet(
             emailLegacyFromCache = false;
             emitMerged();
           }
+        ),
+        subscribeSharedEmailQuery(
+          'userWallets',
+          'email',
+          emailLower,
+          (qSnap) => {
+            emailQWalletsFromCache = qSnap.metadata.fromCache;
+            emailQueryWalletsRaw = qSnap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Record<string, unknown>),
+            }));
+            emitMerged();
+          },
+          () => {}
+        ),
+        subscribeSharedEmailQuery(
+          'userWallets',
+          'userEmail',
+          emailLower,
+          (qSnap) => {
+            userEmailQWalletsFromCache = qSnap.metadata.fromCache;
+            userEmailQueryWalletsRaw = qSnap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Record<string, unknown>),
+            }));
+            emitMerged();
+          },
+          () => {}
+        ),
+        subscribeSharedEmailQuery(
+          'wallets',
+          'email',
+          emailLower,
+          (qSnap) => {
+            emailQLegacyWalletsFromCache = qSnap.metadata.fromCache;
+            emailQueryLegacyWalletsRaw = qSnap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Record<string, unknown>),
+            }));
+            emitMerged();
+          },
+          () => {}
+        ),
+        subscribeSharedEmailQuery(
+          'wallets',
+          'userEmail',
+          emailLower,
+          (qSnap) => {
+            userEmailQLegacyWalletsFromCache = qSnap.metadata.fromCache;
+            userEmailQueryLegacyWalletsRaw = qSnap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Record<string, unknown>),
+            }));
+            emitMerged();
+          },
+          () => {}
         )
       );
     }
@@ -6240,7 +6386,9 @@ export function observeUserAccount(
     let usrAccRaw: Record<string, unknown> | null = null;
     let usrUserRaw: Record<string, unknown> | null = null;
     let emailQueryUsersRaw: Array<Record<string, unknown>> = [];
+    let userEmailQueryUsersRaw: Array<Record<string, unknown>> = [];
     let emailQueryAccsRaw: Array<Record<string, unknown>> = [];
+    let userEmailQueryAccsRaw: Array<Record<string, unknown>> = [];
     let accFromCache = false;
     let userFromCache = false;
     let authAccFromCache = false;
@@ -6248,7 +6396,9 @@ export function observeUserAccount(
     let usrAccFromCache = false;
     let usrUserFromCache = false;
     let emailUsersFromCache = false;
+    let userEmailUsersFromCache = false;
     let emailAccsFromCache = false;
+    let userEmailAccsFromCache = false;
     let serverBlockVerifyInFlight = false;
     let serverBlockVerifyDone = false;
     let accountObserverDisposed = false;
@@ -6329,7 +6479,9 @@ export function observeUserAccount(
       const safeUsrAcc = docMatchesExpectedEmail(usrAccRaw, authEmailLower) ? usrAccRaw : null;
       const safeUsrUser = docMatchesExpectedEmail(usrUserRaw, authEmailLower) ? usrUserRaw : null;
       const safeEmailUsers = emailQueryUsersRaw.filter((d) => docMatchesExpectedEmail(d, authEmailLower));
+      const safeUserEmailUsers = userEmailQueryUsersRaw.filter((d) => docMatchesExpectedEmail(d, authEmailLower));
       const safeEmailAccs = emailQueryAccsRaw.filter((d) => docMatchesExpectedEmail(d, authEmailLower));
+      const safeUserEmailAccs = userEmailQueryAccsRaw.filter((d) => docMatchesExpectedEmail(d, authEmailLower));
 
       const accDocsList = [
         safeUser,
@@ -6339,7 +6491,9 @@ export function observeUserAccount(
         safeUsrUser,
         safeUsrAcc,
         ...safeEmailUsers,
+        ...safeUserEmailUsers,
         ...safeEmailAccs,
+        ...safeUserEmailAccs,
       ].filter((d): d is Record<string, unknown> => Boolean(d));
 
       if (accDocsList.length === 0) {
@@ -6354,8 +6508,8 @@ export function observeUserAccount(
         safeAcc || safeUser || safeAuthAcc || safeAuthUser || safeUsrAcc || safeUsrUser || accDocsList[1] || {};
       const extraAccDocs = accDocsList.filter((d) => d !== primary && d !== secondary);
       const blockResolution = resolveAccountSuspensionState({
-        userDoc: safeUser || safeAuthUser || safeEmailUsers[0] || null,
-        accountDoc: safeAcc || safeAuthAcc || safeEmailAccs[0] || null,
+        userDoc: safeUser || safeAuthUser || safeEmailUsers[0] || safeUserEmailUsers[0] || null,
+        accountDoc: safeAcc || safeAuthAcc || safeEmailAccs[0] || safeUserEmailAccs[0] || null,
         extraPrimaryDocs: extraAccDocs,
       });
       const forceLogoutAtMs = resolveDocsForceLogoutMs(accDocsList);
@@ -6368,7 +6522,9 @@ export function observeUserAccount(
         { doc: safeUsrUser, fromCache: usrUserFromCache },
         { doc: safeUsrAcc, fromCache: usrAccFromCache },
         ...(safeEmailUsers.length > 0 ? [{ doc: safeEmailUsers[0], fromCache: emailUsersFromCache }] : []),
+        ...(safeUserEmailUsers.length > 0 ? [{ doc: safeUserEmailUsers[0], fromCache: userEmailUsersFromCache }] : []),
         ...(safeEmailAccs.length > 0 ? [{ doc: safeEmailAccs[0], fromCache: emailAccsFromCache }] : []),
+        ...(safeUserEmailAccs.length > 0 ? [{ doc: safeUserEmailAccs[0], fromCache: userEmailAccsFromCache }] : []),
       ].filter((p) => Boolean(p.doc));
 
       const allSourcesFromCache = docPairs.length > 0 && docPairs.every((p) => p.fromCache);
@@ -6660,12 +6816,34 @@ export function observeUserAccount(
           () => {}
         ),
         subscribeSharedEmailQuery(
+          'users',
+          'userEmail',
+          authEmailLower,
+          (qSnap) => {
+            userEmailUsersFromCache = qSnap.metadata.fromCache;
+            userEmailQueryUsersRaw = qSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }));
+            emitMerged();
+          },
+          () => {}
+        ),
+        subscribeSharedEmailQuery(
           'userAccounts',
           'email',
           authEmailLower,
           (qSnap) => {
             emailAccsFromCache = qSnap.metadata.fromCache;
             emailQueryAccsRaw = qSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }));
+            emitMerged();
+          },
+          () => {}
+        ),
+        subscribeSharedEmailQuery(
+          'userAccounts',
+          'userEmail',
+          authEmailLower,
+          (qSnap) => {
+            userEmailAccsFromCache = qSnap.metadata.fromCache;
+            userEmailQueryAccsRaw = qSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }));
             emitMerged();
           },
           () => {}
